@@ -47,6 +47,13 @@ from pipeline.config import (
     ALL_ISI_COUNTRIES,
 )
 
+SIPRI_RAW = PROJECT_ROOT / "data" / "raw" / "sipri" / "trade-register.csv"
+
+requires_sipri_raw = pytest.mark.skipif(
+    not SIPRI_RAW.is_file(),
+    reason="needs data/raw/sipri/trade-register.csv, which is not committed",
+)
+
 
 def make_record(
     reporter: str = "JP",
@@ -807,6 +814,7 @@ class TestSIPRIIngestion:
         assert result is None
         assert stats["status"] == "FILE_NOT_FOUND"
 
+    @requires_sipri_raw
     def test_non_eu_countries_produce_data(self):
         """Non-EU reporters get real data from the global SIPRI register."""
         from pipeline.ingest.sipri import ingest_sipri
@@ -1185,6 +1193,7 @@ class TestSIPRICoverageGuard:
         result, stats = ingest_sipri("DE")
         assert stats["status"] not in ("STRUCTURAL_LIMITATION", "IMPLEMENTATION_LIMITATION")
 
+    @requires_sipri_raw
     def test_non_eu_no_implementation_limitation(self):
         """Non-EU countries must NOT get IMPLEMENTATION_LIMITATION with global data."""
         from pipeline.ingest.sipri import ingest_sipri

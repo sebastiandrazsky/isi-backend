@@ -22,6 +22,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
 SIPRI_RAW = RAW_DIR / "sipri" / "trade-register.csv"
 
+requires_sipri_raw = pytest.mark.skipif(
+    not SIPRI_RAW.is_file(),
+    reason="needs data/raw/sipri/trade-register.csv, which is not committed",
+)
+
 
 class TestEndToEndReproducibility:
     @pytest.fixture(autouse=True)
@@ -30,6 +35,7 @@ class TestEndToEndReproducibility:
         yield
         logging.disable(logging.NOTSET)
 
+    @requires_sipri_raw
     def test_sipri_japan_deterministic_hash(self):
         from pipeline.ingest.sipri import ingest_sipri
 
@@ -44,6 +50,7 @@ class TestEndToEndReproducibility:
             f"Pipeline is non-deterministic."
         )
 
+    @requires_sipri_raw
     def test_sipri_japan_record_count_stable(self):
         from pipeline.ingest.sipri import ingest_sipri
 
@@ -54,6 +61,7 @@ class TestEndToEndReproducibility:
 
         assert len(set(counts)) == 1, f"Record counts differ: {counts}"
 
+    @requires_sipri_raw
     def test_sipri_japan_total_value_stable(self):
         """Total TIV must be bitwise identical across runs."""
         from pipeline.ingest.sipri import ingest_sipri
@@ -78,6 +86,7 @@ class TestEndToEndReproducibility:
                     f"hash1={ds1.data_hash[:16]} hash2={ds2.data_hash[:16]}"
                 )
 
+    @requires_sipri_raw
     def test_sipri_japan_known_hash(self):
         """Regression anchor. A new hash means the raw file or the transformation changed."""
         from pipeline.ingest.sipri import ingest_sipri
@@ -91,6 +100,7 @@ class TestEndToEndReproducibility:
             f"got={ds.data_hash[:16]}... — raw data or transformation modified?"
         )
 
+    @requires_sipri_raw
     def test_sipri_japan_known_partner_count(self):
         from pipeline.ingest.sipri import ingest_sipri
 
@@ -98,6 +108,7 @@ class TestEndToEndReproducibility:
         assert ds is not None
         assert ds.n_partners == 6, f"Expected 6 partners, got {ds.n_partners}"
 
+    @requires_sipri_raw
     def test_sipri_japan_known_total_tiv(self):
         from pipeline.ingest.sipri import ingest_sipri
 
@@ -107,6 +118,7 @@ class TestEndToEndReproducibility:
             f"Japan total TIV: expected ~7014.25, got {ds.total_value}"
         )
 
+    @requires_sipri_raw
     def test_sipri_raw_file_hash_stable(self):
         """Raw file hash anchors reproducibility. If it changes, all outputs change."""
         assert SIPRI_RAW.is_file(), "Canonical SIPRI raw file missing"
@@ -561,6 +573,7 @@ class TestOutputPlausibility:
         assert ds is not None, "Japan must produce SIPRI data"
         return ds, stats
 
+    @requires_sipri_raw
     def test_japan_has_us_as_top_partner(self, japan_dataset):
         ds, _ = japan_dataset
         pv = {}
@@ -572,6 +585,7 @@ class TestOutputPlausibility:
             f"Either data is wrong or the world changed."
         )
 
+    @requires_sipri_raw
     def test_japan_us_share_high(self, japan_dataset):
         ds, _ = japan_dataset
         pv = {}
@@ -583,6 +597,7 @@ class TestOutputPlausibility:
             f"Plausibility check failed."
         )
 
+    @requires_sipri_raw
     def test_germany_not_dominated_by_single_supplier(self, ):
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri("DE")
@@ -596,6 +611,7 @@ class TestOutputPlausibility:
             f"Expected <90% (Germany has diversified procurement)."
         )
 
+    @requires_sipri_raw
     def test_us_has_multiple_defense_suppliers(self):
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri("US")
@@ -635,6 +651,7 @@ class TestOutputPlausibility:
                         f"Invalid partner code '{r.partner}' in {cc}"
                     )
 
+    @requires_sipri_raw
     def test_total_tiv_positive_for_major_importers(self):
         from pipeline.ingest.sipri import ingest_sipri
         for cc in ["JP", "DE", "FR", "US", "GB", "PL", "IT"]:
@@ -848,6 +865,7 @@ class TestValidationCorrectness:
         result = check_dominance(ds)
         assert result.warnings, "96% concentration should produce a warning"
 
+    @requires_sipri_raw
     def test_real_japan_validates(self):
         from pipeline.ingest.sipri import ingest_sipri
         from pipeline.validate import validate_dataset
@@ -989,6 +1007,7 @@ class TestEntrypointGuarantee:
             )
 
 
+@requires_sipri_raw
 class TestReferenceDataAnchors:
     """Known-good outputs pinned as regression anchors.
 

@@ -325,7 +325,8 @@ class TestLogSanitizer:
 
     def test_sanitize_project_path(self):
         """Project-internal paths are made relative."""
-        result = sanitize_path("/Users/sebastiandrazsky/Panargus-isi/backend/snapshots/v1.0")
+        project_root = Path(__file__).resolve().parent.parent
+        result = sanitize_path(str(project_root / "backend" / "snapshots" / "v1.0"))
         assert not result.startswith("/")
         assert "backend/snapshots" in result
 

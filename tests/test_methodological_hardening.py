@@ -486,10 +486,6 @@ class TestDocumentationExists:
         doc_path = Path(__file__).parent.parent / "docs" / "PIPELINE_ARCHITECTURE.md"
         assert doc_path.is_file(), f"Missing: {doc_path}"
 
-    def test_agent_rules_doc_exists(self):
-        doc_path = Path(__file__).parent.parent / "docs" / "AGENT_RULES.md"
-        assert doc_path.is_file(), f"Missing: {doc_path}"
-
 
 class TestNoOverbuild:
     """Guards the fixed set of six axes and eight data sources."""

@@ -13,6 +13,13 @@ from pathlib import Path
 
 import pytest
 
+SIPRI_RAW = Path(__file__).resolve().parent.parent / "data" / "raw" / "sipri" / "trade-register.csv"
+
+requires_sipri_raw = pytest.mark.skipif(
+    not SIPRI_RAW.is_file(),
+    reason="needs data/raw/sipri/trade-register.csv, which is not committed",
+)
+
 
 class TestSIPRICountryMappings:
     def test_turkiye_mapped(self):
@@ -395,6 +402,7 @@ class TestSIPRICanonicalFile:
         assert isinstance(SIPRI_CANONICAL_FILE, str)
         assert SIPRI_CANONICAL_FILE.endswith(".csv")
 
+    @requires_sipri_raw
     def test_canonical_file_exists(self):
         from pipeline.ingest.sipri import SIPRI_CANONICAL_FILE
         from pipeline.config import RAW_DIR
@@ -612,6 +620,7 @@ class TestSIPRIGlobalCoverage:
                 f"EU country {country} should not hit any limitation, got {stats['status']}"
             )
 
+    @requires_sipri_raw
     def test_non_eu_countries_no_limitation(self):
         from pipeline.ingest.sipri import ingest_sipri
         for country in ["JP", "US", "CN", "AU", "KR", "NO", "GB"]:
@@ -624,6 +633,7 @@ class TestSIPRIGlobalCoverage:
                 assert result is not None, f"{country}: expected data in global register"
                 assert stats["status"] == "OK"
 
+    @requires_sipri_raw
     def test_japan_produces_real_data(self):
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("JP")
@@ -713,6 +723,7 @@ class TestSIPRINonStateEntities:
 class TestSIPRIRealDataSanity:
     """Sanity checks using the actual SIPRI raw data file (trade-register.csv)."""
 
+    @requires_sipri_raw
     def test_germany_has_partners(self):
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("DE")
@@ -722,6 +733,7 @@ class TestSIPRIRealDataSanity:
             f"DE: expected ≥5 partners, got {result.n_partners}"
         )
 
+    @requires_sipri_raw
     def test_france_has_us_partner(self):
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("FR")
@@ -762,6 +774,7 @@ class TestSIPRIRealDataSanity:
             for r in result.records:
                 assert r.source == "sipri"
 
+    @requires_sipri_raw
     def test_japan_real_data_ok(self):
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("JP")
@@ -778,6 +791,7 @@ class TestSIPRIRealDataSanity:
         assert "US" in partners, "JP must have US as partner"
         assert "GB" in partners, "JP must have GB as partner"
 
+    @requires_sipri_raw
     def test_japan_us_dominance(self):
         from pipeline.ingest.sipri import ingest_sipri
         result, _ = ingest_sipri("JP")
@@ -789,6 +803,7 @@ class TestSIPRIRealDataSanity:
             f"(US TIV={us_tiv:.2f}, total={result.total_value:.2f})"
         )
 
+    @requires_sipri_raw
     def test_japan_partial_year_flagged(self):
         from pipeline.ingest.sipri import ingest_sipri
         _, stats = ingest_sipri("JP")
