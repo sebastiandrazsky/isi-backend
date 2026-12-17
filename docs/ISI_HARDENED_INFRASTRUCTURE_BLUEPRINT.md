@@ -1,34 +1,29 @@
-# ISI Hardened Statistical Infrastructure Blueprint
+# ISI snapshot infrastructure spec
 
-**Document class:** Infrastructure Security Specification  
-**Classification:** INTERNAL — Architecture-Critical  
-**Date:** 2026-02-21  
-**Status:** AUTHORITATIVE — Supersedes soft guidance in TIME_DIMENSION_V2_ARCHITECTURE.md  
-**Audience:** Backend engineers, CI/CD pipeline operators, data integrity auditors  
-**Companion:** `docs/TIME_DIMENSION_V2_ARCHITECTURE.md` (functional design)
+Internal design spec, dated 2026-02-21, for backend engineers, CI/CD pipeline operators and data integrity auditors. `docs/TIME_DIMENSION_V2_ARCHITECTURE.md` has the functional design. Where the two differ, this document wins.
 
 ---
 
-## 0. Codebase Invariant Audit — Findings
+## 0. Defects in the current code
 
-Before specifying the hardened architecture, the following defects were identified in the current codebase. All must be resolved before or during the v2 migration.
+These defects were found in the code as it stood. All of them must be fixed before or during the v2 migration.
 
 | ID | Defect | Location | Severity |
 |----|--------|----------|----------|
-| **D-1** | **Rounding precision inconsistency.** Exporter uses `round(x, 8)`. Scenario engine uses `round(x, 10)`. Two different precision domains for the same logical values. | `export_isi_backend_v01.py` lines 839, 900, 984 vs `scenario.py` lines 389–391, 414–426 | **HIGH** — Breaks cross-module hash determinism |
-| **D-2** | **Sort instability in exporter.** `build_isi_composite()` sorts by `-(composite)` only: `rows.sort(key=lambda x: -(x["isi_composite"] ...))`. No alphabetical tie-break. `build_axis_detail()` same pattern. `scenario.py` correctly uses `(-x[0], x[1])` for tie-break. | `export_isi_backend_v01.py` lines 944, 1008 vs `scenario.py` line 318 | **HIGH** — Non-deterministic rank for tied composites |
-| **D-3** | **Non-atomic file writes.** `write_json()` writes directly to the final path via `open(filepath, "w")`. A crash mid-write produces a corrupt partial JSON file in the target directory. | `export_isi_backend_v01.py` line 513 | **HIGH** — Partial snapshot corruption |
-| **D-4** | **JSON key order not canonicalized.** `json.dump(..., sort_keys=False)`. Key order depends on CPython dict insertion order. Not guaranteed across Python versions for hashing purposes. | `export_isi_backend_v01.py` line 515 | **MEDIUM** — File-level SHA-256 not reproducible across interpreter versions |
-| **D-5** | **No computation hash.** No per-country computation hash exists anywhere. MANIFEST.json only contains file-level SHA-256 of serialized JSON. No mechanism to detect if the same source data + methodology produces the same result. | Entire codebase | **HIGH** — No reproducibility verification |
-| **D-6** | **No methodology registry.** Classification thresholds and aggregation formula are hardcoded in two files (`export_isi_backend_v01.py` line 524: `classify_score()`, `scenario.py` lines 79–84: `_CLASSIFICATION_THRESHOLDS`). No frozen registry. A developer can change one and forget the other. | `export_isi_backend_v01.py`, `scenario.py` | **CRITICAL** — Dual-source-of-truth for thresholds |
-| **D-7** | **"Latest" is implicit.** No registry file declares which year and methodology version is "latest." The API serves whatever files exist in `backend/v01/`. | `isi_api_v01.py` | **MEDIUM** — Implicit state |
-| **D-8** | **MANIFEST has no snapshot-level provenance.** MANIFEST.json records file hashes but no methodology version, year, computation hashes, or pipeline version. | `scripts/generate_manifest.py` | **MEDIUM** — Insufficient provenance |
+| D-1 | Rounding precision inconsistency. Exporter uses `round(x, 8)`. Scenario engine uses `round(x, 10)`. Two different precision domains for the same logical values. | `export_isi_backend_v01.py` lines 839, 900, 984 vs `scenario.py` lines 389-391, 414-426 | HIGH: breaks cross-module hash determinism |
+| D-2 | Sort instability in exporter. `build_isi_composite()` sorts by `-(composite)` only: `rows.sort(key=lambda x: -(x["isi_composite"] ...))`. No alphabetical tie-break. `build_axis_detail()` same pattern. `scenario.py` correctly uses `(-x[0], x[1])` for tie-break. | `export_isi_backend_v01.py` lines 944, 1008 vs `scenario.py` line 318 | HIGH: non-deterministic rank for tied composites |
+| D-3 | Non-atomic file writes. `write_json()` writes directly to the final path via `open(filepath, "w")`. A crash mid-write produces a corrupt partial JSON file in the target directory. | `export_isi_backend_v01.py` line 513 | HIGH: partial snapshot corruption |
+| D-4 | JSON key order not canonicalized. `json.dump(..., sort_keys=False)`. Key order depends on CPython dict insertion order. Not guaranteed across Python versions for hashing purposes. | `export_isi_backend_v01.py` line 515 | MEDIUM: file-level SHA-256 not reproducible across interpreter versions |
+| D-5 | No computation hash. No per-country computation hash exists anywhere. MANIFEST.json only contains file-level SHA-256 of serialized JSON. No mechanism to detect if the same source data + methodology produces the same result. | Entire codebase | HIGH: no reproducibility verification |
+| D-6 | No methodology registry. Classification thresholds and aggregation formula are hardcoded in two files (`export_isi_backend_v01.py` line 524: `classify_score()`, `scenario.py` lines 79-84: `_CLASSIFICATION_THRESHOLDS`). No frozen registry. A developer can change one and forget the other. | `export_isi_backend_v01.py`, `scenario.py` | CRITICAL: dual-source-of-truth for thresholds |
+| D-7 | "Latest" is implicit. No registry file declares which year and methodology version is "latest." The API serves whatever files exist in `backend/v01/`. | `isi_api_v01.py` | MEDIUM: implicit state |
+| D-8 | MANIFEST has no snapshot-level provenance. MANIFEST.json records file hashes but no methodology version, year, computation hashes, or pipeline version. | `scripts/generate_manifest.py` | MEDIUM: insufficient provenance |
 
 ---
 
-## 1. Determinism Specification
+## 1. Determinism
 
-### 1.1 Global Rounding Constant
+### 1.1 Global rounding constant
 
 ```python
 # backend/constants.py — SINGLE SOURCE OF TRUTH
@@ -44,14 +39,14 @@ ROUND_PRECISION: int = 8
 # This resolves D-1.
 ```
 
-**Migration requirement:** `scenario.py` must change from `round(x, 10)` to `round(x, ROUND_PRECISION)`. The exporter already uses `round(x, 8)` — it must import `ROUND_PRECISION` instead of using the literal.
+Migration: `scenario.py` must change from `round(x, 10)` to `round(x, ROUND_PRECISION)`. The exporter already uses `round(x, 8)`, but it must import `ROUND_PRECISION` instead of using the literal.
 
-**Rounding rule:**
+Rounding rules:
 - Python's `round()` uses banker's rounding (round-half-to-even). This is acceptable and deterministic.
-- **All rounding happens ONCE, at the earliest point where the value is finalized.** No double-rounding.
-- Values are rounded BEFORE classification, BEFORE sorting, BEFORE hashing, BEFORE JSON serialization.
+- Each value is rounded once, at the earliest point where it is final. Nothing is rounded twice.
+- Values are rounded before classification, sorting, hashing and JSON serialization.
 
-**Rounding order of operations (mandatory):**
+Required order of operations:
 ```
 1. Raw float from CSV parse
 2. round(raw_float, ROUND_PRECISION) → axis_score
@@ -64,7 +59,7 @@ ROUND_PRECISION: int = 8
 9. JSON serialization
 ```
 
-### 1.2 Canonical Float Formatting for Hashing
+### 1.2 Float formatting for hashing
 
 ```python
 def canonical_float(value: float) -> str:
@@ -82,11 +77,11 @@ def canonical_float(value: float) -> str:
     return f"{value:.{ROUND_PRECISION}f}"
 ```
 
-**Invariant:** `canonical_float(round(x, ROUND_PRECISION))` produces identical output on CPython 3.10, 3.11, 3.12, 3.13, and 3.14. This is guaranteed because IEEE 754 double-precision can exactly represent all values with ≤8 significant decimal digits after rounding, and Python's `f"{x:.8f}"` uses the same `dtoa` implementation across versions.
+`canonical_float(round(x, ROUND_PRECISION))` gives identical output on CPython 3.10 through 3.14. This is guaranteed because IEEE 754 double-precision can exactly represent all values with ≤8 significant decimal digits after rounding, and Python's `f"{x:.8f}"` uses the same `dtoa` implementation across versions.
 
-### 1.3 Stable Sort Rules
+### 1.3 Sort order and tie-breaks
 
-**All ranked lists** (countries by composite, countries by axis score, partners by share) must use a **deterministic tie-break**:
+All ranked lists (countries by composite, countries by axis score, partners by share) must break ties deterministically:
 
 ```python
 # Primary: score descending (highest dependency first)
@@ -94,11 +89,11 @@ def canonical_float(value: float) -> str:
 countries.sort(key=lambda x: (-x["isi_composite"], x["country"]))
 ```
 
-**This resolves D-2.** The exporter currently omits the tie-break.
+This resolves D-2. The exporter currently omits the tie-break.
 
-**Sort stability guarantee:** Python's `list.sort()` is a stable sort (Timsort). The two-key sort above is fully deterministic for any input.
+Python's `list.sort()` is stable (Timsort), so the two-key sort above is deterministic for any input.
 
-### 1.4 Deterministic JSON Serialization
+### 1.4 JSON serialization
 
 ```python
 def write_canonical_json(filepath: Path, data: object) -> None:
@@ -118,22 +113,19 @@ def write_canonical_json(filepath: Path, data: object) -> None:
     _atomic_write(filepath, content.encode("utf-8"))
 ```
 
-**This resolves D-4.** Changing from `sort_keys=False` to `sort_keys=True`.
+Switching from `sort_keys=False` to `sort_keys=True` resolves D-4.
 
-**Impact analysis:** This changes the byte content of existing JSON files. Therefore:
-- All MANIFEST.json SHA-256 hashes will change.
-- This is acceptable — the v1.0/2024 snapshot is re-materialized once under the new canonical serialization, and that becomes the frozen truth.
-- Old `backend/v01/` files are NOT retroactively changed. They remain as-is for backward compatibility. The canonical form applies only to `backend/snapshots/` directories.
+This changes the byte content of existing JSON files, so every SHA-256 in MANIFEST.json will change. That is acceptable: the v1.0/2024 snapshot is re-materialized once under the new canonical serialization, and that copy becomes the frozen truth. The old `backend/v01/` files are left as they are for backward compatibility. The canonical form applies only to `backend/snapshots/` directories.
 
-### 1.5 Hash Input Specification
+### 1.5 Hash input
 
 See §2 for the full hash specification.
 
 ---
 
-## 2. Hash Specification
+## 2. Hashes
 
-### 2.1 Per-Country Computation Hash
+### 2.1 Per-country computation hash
 
 Each country within a snapshot has a deterministic computation hash:
 
@@ -185,14 +177,9 @@ def compute_country_hash(
     return hashlib.sha256(hash_input.encode("utf-8")).hexdigest()
 ```
 
-**Properties:**
-- **Canonical order:** All keys sorted alphabetically. Thresholds sorted descending by value.
-- **No hidden parameters:** Every value that affects the computation is in the hash input.
-- **Text-based:** Hash input is a human-readable text block, inspectable for debugging.
-- **Newline-terminated:** Every field on its own line, final newline included.
-- **Encoding:** UTF-8, explicitly specified.
+All keys are sorted alphabetically, and thresholds by descending value. Every value that affects the computation is in the hash input. That input is a plain text block with one field per line and a final newline, so it can be read when debugging. The encoding is set explicitly to UTF-8.
 
-### 2.2 Snapshot-Level Hash
+### 2.2 Snapshot hash
 
 The snapshot hash covers all 27 countries:
 
@@ -224,7 +211,7 @@ Each snapshot directory contains a `HASH_SUMMARY.json`:
   "methodology_version": "v1.0",
   "snapshot_hash": "a1b2c3d4...",
   "computed_at": "2026-02-21T00:00:00+00:00",
-  "computed_by": "export_isi_backend_v02.py@abc1234",
+  "computed_by": "export_snapshot.py",
   "round_precision": 8,
   "country_hashes": {
     "AT": "e5f6a7b8...",
@@ -234,15 +221,15 @@ Each snapshot directory contains a `HASH_SUMMARY.json`:
 }
 ```
 
-**Invariant:** This file is written LAST, after all other snapshot files. Its presence signals a complete, verified snapshot.
+This file is written last, after all other snapshot files, so its presence means the snapshot is complete and verified.
 
 ---
 
-## 3. Atomic Snapshot Writing Protocol
+## 3. Atomic snapshot writes
 
-### 3.1 Problem Statement (D-3)
+### 3.1 Problem (D-3)
 
-Current `write_json()` writes directly to the final path. A crash, disk full, or kill -9 during the write loop produces a partial snapshot directory — some files written, others missing or truncated.
+`write_json()` currently writes straight to the final path. A crash, a full disk or a kill -9 during the write loop leaves a partial snapshot directory, with some files written and others missing or truncated.
 
 ### 3.2 Protocol
 
@@ -264,7 +251,7 @@ Current `write_json()` writes directly to the final path. A crash, disk full, or
 8. Log success with snapshot_hash.
 ```
 
-### 3.3 Implementation Pseudocode
+### 3.3 Pseudocode
 
 ```python
 import os
@@ -322,9 +309,9 @@ def materialize_snapshot(
         raise
 ```
 
-### 3.4 Crash Recovery
+### 3.4 Crash recovery
 
-On startup, the exporter or a separate cleanup script scans `backend/snapshots/` for directories matching `.tmp_*`. These are remnants of failed materializations. They are **deleted unconditionally** — they never contain a complete, verified snapshot.
+On startup, the exporter or a separate cleanup script scans `backend/snapshots/` for directories matching `.tmp_*`. These are left over from failed materializations. They are deleted unconditionally, because they never hold a complete, verified snapshot.
 
 ```python
 def cleanup_partial_snapshots() -> int:
@@ -339,18 +326,18 @@ def cleanup_partial_snapshots() -> int:
 
 ---
 
-## 4. Methodology Registry Enforcement Mechanism
+## 4. Methodology registry
 
-### 4.1 Problem Statement (D-6)
+### 4.1 Problem (D-6)
 
-Classification thresholds and the aggregation formula currently exist in **two independent locations**:
+Classification thresholds and the aggregation formula are currently defined in two separate places:
 
 - `export_isi_backend_v01.py`: `classify_score()` with hardcoded thresholds
 - `scenario.py`: `_CLASSIFICATION_THRESHOLDS` with hardcoded thresholds
 
-A developer can change one and forget the other. There is no enforcement.
+A developer can change one and forget the other, and nothing would catch it.
 
-### 4.2 Single Source of Truth
+### 4.2 One module for methodology parameters
 
 ```python
 # backend/methodology.py — THE ONLY PLACE methodology parameters exist
@@ -452,7 +439,7 @@ def compute_composite(axis_scores: dict[str, float], methodology_version: str) -
         raise ValueError(f"Unknown aggregation rule: {rule}")
 ```
 
-### 4.3 Registry File Format
+### 4.3 Registry file format
 
 `backend/snapshots/registry.json`:
 
@@ -496,18 +483,18 @@ def compute_composite(axis_scores: dict[str, float], methodology_version: str) -
 }
 ```
 
-### 4.4 Enforcement Rules
+### 4.4 Enforcement rules
 
 | Rule | Mechanism |
 |------|-----------|
-| **No duplicate methodology versions.** | `_load_registry()` validates uniqueness. |
-| **No modification of frozen methodologies.** | Registry file is checked into git. CI rejects PRs that modify any methodology entry where `frozen_at` is in the past. |
-| **Classification thresholds are read-only from registry.** | `export_isi_backend_v01.py` and `scenario.py` must import `classify()` from `methodology.py`. Their local `classify_score()` and `_CLASSIFICATION_THRESHOLDS` are DELETED. |
-| **Composite formula is read-only from registry.** | Both modules must import `compute_composite()` from `methodology.py`. |
-| **CI check: no hardcoded thresholds.** | A grep-based CI check scans all Python files for `0.50`, `0.25`, `0.15` threshold literals outside `methodology.py` and `registry.json`. Fail on match. |
-| **Registry hash.** | The registry file itself has a SHA-256 in MANIFEST.json. Any modification is detectable. |
+| No duplicate methodology versions. | `_load_registry()` validates uniqueness. |
+| No modification of frozen methodologies. | Registry file is checked into git. CI rejects PRs that modify any methodology entry where `frozen_at` is in the past. |
+| Classification thresholds are read-only from registry. | `export_isi_backend_v01.py` and `scenario.py` must import `classify()` from `methodology.py`. Their local `classify_score()` and `_CLASSIFICATION_THRESHOLDS` are deleted. |
+| Composite formula is read-only from registry. | Both modules must import `compute_composite()` from `methodology.py`. |
+| CI check: no hardcoded thresholds. | A grep-based CI check scans all Python files for `0.50`, `0.25`, `0.15` threshold literals outside `methodology.py` and `registry.json`. Fail on match. |
+| Registry hash. | The registry file itself has a SHA-256 in MANIFEST.json. Any modification is detectable. |
 
-### 4.5 Methodology Drift Detection
+### 4.5 Drift detection
 
 ```python
 def verify_methodology_consistency(methodology_version: str) -> list[str]:
@@ -540,9 +527,9 @@ def verify_methodology_consistency(methodology_version: str) -> list[str]:
 
 ---
 
-## 5. Cache System Redesign
+## 5. Cache redesign
 
-### 5.1 Current Cache (Deficient)
+### 5.1 Current cache
 
 ```python
 # Current: unkeyed, unbounded, preload-on-access
@@ -552,10 +539,10 @@ _cache: dict[str, Any] = {}  # key examples: "isi", "country:SE", "axis:1"
 Problems:
 - No year dimension
 - No methodology dimension
-- Unbounded — no eviction
-- Implicit "latest" — whatever is loaded is the truth
+- Unbounded, with no eviction
+- "Latest" is implicit: whatever is loaded is taken as the truth
 
-### 5.2 Redesigned Cache
+### 5.2 New cache
 
 ```python
 from collections import OrderedDict
@@ -667,7 +654,7 @@ class SnapshotCache:
             }
 ```
 
-### 5.3 Backward Compatibility Shim
+### 5.3 Backward compatibility shim
 
 Existing endpoints (`GET /isi`, `GET /country/{code}`, etc.) must continue to work without specifying year or methodology. They resolve to the latest:
 
@@ -686,9 +673,9 @@ def _get_latest(artifact: str) -> Any | None:
     return _snapshot_cache.get_or_load(methodology, year, artifact)
 ```
 
-All existing endpoint handlers change from `_get_or_load("isi", BACKEND_ROOT / "isi.json")` to `_get_latest("isi")`. No behavior change. No response shape change.
+All existing endpoint handlers change from `_get_or_load("isi", BACKEND_ROOT / "isi.json")` to `_get_latest("isi")`, with no change in behavior or response shape.
 
-### 5.4 Memory Bounds
+### 5.4 Memory use
 
 | Scenario | Cached Pairs | Estimated RSS |
 |----------|-------------|---------------|
@@ -702,19 +689,15 @@ Railway instances have 512 MB. Even at `MAX_CACHED_YEARS=10`, cache is <6% of av
 
 ---
 
-## 6. Freeze Policy Enforcement Logic
+## 6. Freeze policy
 
-### 6.1 Core Rule
+### 6.1 The rule
 
-> **Once a snapshot directory `backend/snapshots/{methodology}/{year}/` exists, it is IMMUTABLE.**
->
-> No file within it may be modified, added, or deleted.
->
-> No exception. No override flag. No force mode.
+Once a snapshot directory `backend/snapshots/{methodology}/{year}/` exists, it is immutable. No file in it may be modified, added or deleted. There are no exceptions, and there is no override flag or force mode.
 
-### 6.2 Enforcement Points
+### 6.2 Where it is enforced
 
-#### 6.2.1 Exporter (Materialization Time)
+#### 6.2.1 Exporter, at materialization
 
 ```python
 def materialize_snapshot(year: int, methodology: str, data: SnapshotData) -> None:
@@ -730,13 +713,13 @@ def materialize_snapshot(year: int, methodology: str, data: SnapshotData) -> Non
     # ... atomic write protocol (§3) ...
 ```
 
-**No `--force` flag.** No `--overwrite` flag. The code physically cannot overwrite a snapshot. A developer who needs to correct data must:
+There is no `--force` or `--overwrite` flag, so the code cannot overwrite a snapshot. A developer who needs to correct data must:
 
 1. Register a new methodology version (e.g., `v1.0-rev1` or `v1.1`).
 2. Materialize the correction as a new snapshot under the new version.
 3. Old snapshot remains queryable.
 
-#### 6.2.2 CI/CD Pipeline
+#### 6.2.2 CI
 
 ```yaml
 # .github/workflows/freeze_check.yml
@@ -752,7 +735,7 @@ def materialize_snapshot(year: int, methodology: str, data: SnapshotData) -> Non
     fi
 ```
 
-#### 6.2.3 Runtime (API Startup)
+#### 6.2.3 API startup
 
 ```python
 # During lifespan startup
@@ -769,7 +752,7 @@ for methodology_dir in SNAPSHOTS_ROOT.iterdir():
             # Do not serve this snapshot
 ```
 
-#### 6.2.4 Filesystem Permissions (Defense in Depth)
+#### 6.2.4 Filesystem permissions
 
 After successful materialization:
 
@@ -787,69 +770,69 @@ def make_readonly(directory: Path) -> None:
 
 This is defense-in-depth. The primary protection is the code-level freeze check. The filesystem permissions are a secondary barrier against accidental `echo "oops" > backend/snapshots/v1.0/2024/isi.json`.
 
-### 6.3 Revision Policy
+### 6.3 Revisions
 
 | Scenario | Allowed? | Procedure |
 |----------|----------|-----------|
-| Correct a typo in a country name | ❌ No. Snapshot is immutable. | Register new methodology version. |
-| Revise 2022 data because BIS corrected their dataset | ❌ No overwrite. | Register `v1.0-rev1` with notes documenting the BIS revision. Materialize new snapshots. |
-| Add a 7th axis | ❌ Incompatible with v1.0 schema. | Register `v2.0` with `axis_count: 7`. Old snapshots remain 6-axis under v1.0. |
-| Fix a bug in the composite formula | ❌ Formula change = methodology change. | Register new version. Backfill all years under new version. |
-| Add a new year (2025) | ✅ Yes. | Materialize `v1.0/2025/` snapshot. Does not modify any existing snapshot. |
+| Correct a typo in a country name | No. The snapshot is immutable. | Register new methodology version. |
+| Revise 2022 data because BIS corrected their dataset | No overwrite. | Register `v1.0-rev1` with notes documenting the BIS revision. Materialize new snapshots. |
+| Add a 7th axis | No. It is incompatible with the v1.0 schema. | Register `v2.0` with `axis_count: 7`. Old snapshots remain 6-axis under v1.0. |
+| Fix a bug in the composite formula | No. A formula change is a methodology change. | Register new version. Backfill all years under new version. |
+| Add a new year (2025) | Yes. | Materialize `v1.0/2025/` snapshot. Does not modify any existing snapshot. |
 
 ---
 
-## 7. Attack Surface Audit Table
+## 7. Threats
 
 | # | Adversarial Event | Detection | Prevention | Recovery |
 |---|------------------|-----------|------------|----------|
-| **T-1** | CSV file for 2022 changes silently in 2028 | `verify_snapshot.py --year 2022 --methodology v1.0` recomputes from CSV → hash mismatch detected | Git versioning of source CSVs. CI rejects CSV changes without methodology version bump. | Frozen snapshot is unaffected. CSV change only affects future materializations under new methodology. |
-| **T-2** | Developer modifies classification thresholds but forgets to bump methodology version | CI grep check: scan for threshold literals outside `registry.json` and `methodology.py`. Fail on match. | Single-source classify() in `methodology.py`. No hardcoded thresholds anywhere else (D-6 resolution). | `verify_methodology_consistency()` detects parameter mismatch at pipeline runtime. |
-| **T-3** | Python 3.12→3.14 produces slightly different float ordering | Fixed-precision `canonical_float()` with `round(x, 8)` + `f"{x:.8f}"` formatting eliminates platform variance. Hash is over formatted strings, not raw floats. | `ROUND_PRECISION=8` is within IEEE 754 exact-representation range. `f"{x:.8f}"` is deterministic across CPython versions. | Computation hash detects any divergence. |
-| **T-4** | Snapshot directory partially written before crash | Atomic write protocol (§3): write to `.tmp_*` dir, then `os.rename()`. | `os.rename()` is atomic on POSIX for same-filesystem renames. | Startup cleanup deletes `.tmp_*` directories. Incomplete snapshots never reach final path. |
-| **T-5** | Cache memory exhaustion | `MAX_CACHED_YEARS` env var bounds cache size. `SnapshotCache.stats()` exposed on `/ready`. | LRU eviction in `SnapshotCache`. Default limit: 5 year-methodology pairs (~15 MB). | Reduce `MAX_CACHED_YEARS`. Or increase Railway instance memory. |
-| **T-6** | User manually edits a JSON snapshot file | MANIFEST.json SHA-256 check at API startup via `verify_manifest()`. Hash mismatch → log error, refuse to serve. | Filesystem permissions `chmod 0o444` on snapshot files (§6.2.4). | Re-materialize from source CSVs if needed (but never into the same snapshot directory — freeze policy). |
-| **T-7** | Hash mismatch during recomputation (verify_snapshot.py) | CLI tool exits non-zero. Reports which countries/fields diverged. | This IS the detection mechanism. Causes are: CSV changed (T-1), methodology changed (T-2), or platform float issue (T-3). | Investigate root cause. If CSV revision: register new methodology. If platform issue: pin Python version. |
-| **T-8** | Methodology removes or adds an axis | `methodology_registry.axis_count` changes → incompatible with existing snapshots. | Registry enforces axis_count per version. Old versions retain their axis_count. `compute_composite()` dynamically reads axis list from methodology. | New methodology version handles new axis set. Old snapshots remain valid under old methodology. |
-| **T-9** | Two pipeline runs race to materialize the same (year, methodology) | First `os.rename()` succeeds. Second `os.rename()` fails because target exists (POSIX: `rename()` on existing directory fails with `OSError` unless target is empty). | Pre-check `final_dir.exists()` before writing. Second runner sees it and aborts. | No corruption. First-writer wins. |
-| **T-10** | Registry.json itself is corrupted or manually edited | SHA-256 of `registry.json` in the root-level MANIFEST. Startup validation of registry structure. | Git tracking. CI validation. | Revert from git history. |
+| T-1 | CSV file for 2022 changes silently in 2028 | `verify_snapshot.py --year 2022 --methodology v1.0` recomputes from CSV → hash mismatch detected | Git versioning of source CSVs. CI rejects CSV changes without methodology version bump. | Frozen snapshot is unaffected. CSV change only affects future materializations under new methodology. |
+| T-2 | Developer modifies classification thresholds but forgets to bump methodology version | CI grep check: scan for threshold literals outside `registry.json` and `methodology.py`. Fail on match. | Single-source classify() in `methodology.py`. No hardcoded thresholds anywhere else (D-6 resolution). | `verify_methodology_consistency()` detects parameter mismatch at pipeline runtime. |
+| T-3 | Python 3.12→3.14 produces slightly different float ordering | Fixed-precision `canonical_float()` with `round(x, 8)` + `f"{x:.8f}"` formatting eliminates platform variance. Hash is over formatted strings, not raw floats. | `ROUND_PRECISION=8` is within IEEE 754 exact-representation range. `f"{x:.8f}"` is deterministic across CPython versions. | Computation hash detects any divergence. |
+| T-4 | Snapshot directory partially written before crash | Atomic write protocol (§3): write to `.tmp_*` dir, then `os.rename()`. | `os.rename()` is atomic on POSIX for same-filesystem renames. | Startup cleanup deletes `.tmp_*` directories. Incomplete snapshots never reach final path. |
+| T-5 | Cache memory exhaustion | `MAX_CACHED_YEARS` env var bounds cache size. `SnapshotCache.stats()` exposed on `/ready`. | LRU eviction in `SnapshotCache`. Default limit: 5 year-methodology pairs (~15 MB). | Reduce `MAX_CACHED_YEARS`. Or increase Railway instance memory. |
+| T-6 | User manually edits a JSON snapshot file | MANIFEST.json SHA-256 check at API startup via `verify_manifest()`. Hash mismatch → log error, refuse to serve. | Filesystem permissions `chmod 0o444` on snapshot files (§6.2.4). | Re-materialize from source CSVs if needed (but never into the same snapshot directory, under the freeze policy). |
+| T-7 | Hash mismatch during recomputation (verify_snapshot.py) | CLI tool exits non-zero. Reports which countries/fields diverged. | This is the detection mechanism. Causes are: CSV changed (T-1), methodology changed (T-2), or platform float issue (T-3). | Investigate root cause. If CSV revision: register new methodology. If platform issue: pin Python version. |
+| T-8 | Methodology removes or adds an axis | `methodology_registry.axis_count` changes → incompatible with existing snapshots. | Registry enforces axis_count per version. Old versions retain their axis_count. `compute_composite()` dynamically reads axis list from methodology. | New methodology version handles new axis set. Old snapshots remain valid under old methodology. |
+| T-9 | Two pipeline runs race to materialize the same (year, methodology) | First `os.rename()` succeeds. Second `os.rename()` fails because target exists (POSIX: `rename()` on existing directory fails with `OSError` unless target is empty). | Pre-check `final_dir.exists()` before writing. Second runner sees it and aborts. | No corruption. First-writer wins. |
+| T-10 | Registry.json itself is corrupted or manually edited | SHA-256 of `registry.json` in the root-level MANIFEST. Startup validation of registry structure. | Git tracking. CI validation. | Revert from git history. |
 
 ---
 
-## 8. Failure Mode Handling
+## 8. Failure modes
 
-### 8.1 Failure Taxonomy
+### 8.1 Failures and responses
 
 | Failure Mode | Symptoms | System Response | Operator Action |
 |-------------|----------|----------------|-----------------|
-| **Snapshot directory missing for requested (year, methodology)** | API returns 404 for year-specific queries. Latest-year endpoints may fail if latest snapshot is missing. | Cache miss → disk load → file not found → 404 or 503. | Run materializer for the missing year. |
-| **HASH_SUMMARY.json missing from snapshot directory** | API refuses to serve that snapshot. Logged as INCOMPLETE SNAPSHOT. | Snapshot treated as non-existent. | Re-materialize (if snapshot dir was from a failed atomic write, delete it first — it shouldn't exist without HASH_SUMMARY). |
-| **MANIFEST.json hash mismatch** | API logs `manifest_error` event. If `REQUIRE_DATA=1`, API refuses to start. | Degraded mode or startup abort. | Run `verify_snapshot.py`. Investigate cause. |
-| **Registry.json missing** | API fails to start. `methodology.py` raises `FileNotFoundError`. | Hard startup failure. | Restore `registry.json` from git. |
-| **Registry.json contains unknown methodology referenced by request** | `get_methodology()` raises `KeyError` → API returns 400. | Clean error response. | Register the methodology version in registry.json, or reject the request. |
-| **Out-of-memory from cache** | Process killed by OOM killer. Railway restarts container. | Restart + empty cache (clean start). | Reduce `MAX_CACHED_YEARS`. |
-| **Source CSV has NaN/Inf values** | `parse_float()` calls `fatal()` → exporter exits non-zero. | Materialization aborted. No snapshot produced. | Fix source data. Re-run exporter. |
-| **Two exporters running simultaneously** | Second exporter's `os.rename()` fails. | First snapshot wins. Second aborts cleanly. Temp dir cleaned up. | No action needed. Idempotent outcome. |
+| Snapshot directory missing for requested (year, methodology) | API returns 404 for year-specific queries. Latest-year endpoints may fail if latest snapshot is missing. | Cache miss → disk load → file not found → 404 or 503. | Run materializer for the missing year. |
+| HASH_SUMMARY.json missing from snapshot directory | API refuses to serve that snapshot. Logged as INCOMPLETE SNAPSHOT. | Snapshot treated as non-existent. | Re-materialize (if the snapshot dir came from a failed atomic write, delete it first, since it shouldn't exist without HASH_SUMMARY). |
+| MANIFEST.json hash mismatch | API logs `manifest_error` event. If `REQUIRE_DATA=1`, API refuses to start. | Degraded mode or startup abort. | Run `verify_snapshot.py`. Investigate cause. |
+| Registry.json missing | API fails to start. `methodology.py` raises `FileNotFoundError`. | Hard startup failure. | Restore `registry.json` from git. |
+| Registry.json contains unknown methodology referenced by request | `get_methodology()` raises `KeyError` → API returns 400. | Clean error response. | Register the methodology version in registry.json, or reject the request. |
+| Out-of-memory from cache | Process killed by OOM killer. Railway restarts container. | Restart + empty cache (clean start). | Reduce `MAX_CACHED_YEARS`. |
+| Source CSV has NaN/Inf values | `parse_float()` calls `fatal()` → exporter exits non-zero. | Materialization aborted. No snapshot produced. | Fix source data. Re-run exporter. |
+| Two exporters running simultaneously | Second exporter's `os.rename()` fails. | First snapshot wins. Second aborts cleanly. Temp dir cleaned up. | No action needed. Idempotent outcome. |
 
-### 8.2 Degraded Mode Definition
+### 8.2 Degraded mode
 
-The API can operate in degraded mode when:
+The API can run in degraded mode when:
 
-1. **Some snapshots are missing but the latest is available.** Historical endpoints return 404. Current endpoints work.
-2. **MANIFEST hash mismatch but `REQUIRE_DATA=0`.** API serves data but logs warnings. `/ready` reports `integrity_verified: false`.
-3. **Cache eviction under memory pressure.** Evicted snapshots are re-loaded from disk on next access. Slightly higher latency, no data loss.
+1. Some snapshots are missing but the latest is available. Historical endpoints return 404 and current endpoints work.
+2. A MANIFEST hash does not match and `REQUIRE_DATA=0`. The API serves data but logs warnings, and `/ready` reports `integrity_verified: false`.
+3. The cache evicts snapshots under memory pressure. They are reloaded from disk on next access, which adds a little latency and loses no data.
 
-The API **cannot** operate when:
+The API cannot run when:
 
-1. **Registry.json is missing.** Hard dependency. No fallback.
-2. **Latest snapshot is missing.** All existing endpoints (GET /isi, GET /country/...) depend on it.
-3. **REQUIRE_DATA=1 and any integrity check fails.** Designed for production — fail loud.
+1. `registry.json` is missing. It is a hard dependency with no fallback.
+2. The latest snapshot is missing, since all existing endpoints (GET /isi, GET /country/...) depend on it.
+3. `REQUIRE_DATA=1` is set and any integrity check fails. That setting is meant for production, where the API should fail loudly.
 
 ---
 
-## 9. CLI Verification Specification
+## 9. Verification CLI
 
-### 9.1 Tool: `verify_snapshot.py`
+### 9.1 `verify_snapshot.py`
 
 ```
 Usage:
@@ -871,9 +854,9 @@ Exit codes:
     4   Source data error (CSV missing, parse failure)
 ```
 
-### 9.2 Verification Levels
+### 9.2 Verification levels
 
-**Level 1 — Structural integrity (default)**
+Level 1 checks structural integrity and is the default:
 ```
 1. Verify snapshot directory exists.
 2. Verify HASH_SUMMARY.json exists (completeness marker).
@@ -882,7 +865,7 @@ Exit codes:
 5. Verify HASH_SUMMARY.json.snapshot_hash matches recomputation from country_hashes.
 ```
 
-**Level 2 — Content integrity (`--recompute`)**
+Level 2 checks content integrity and runs with `--recompute`:
 ```
 All Level 1 checks, plus:
 6. Load source CSVs for the given year from data/processed/.
@@ -894,7 +877,7 @@ All Level 1 checks, plus:
 12. Report any mismatches with full field-level diff.
 ```
 
-### 9.3 Output Format
+### 9.3 Output
 
 ```
 $ python verify_snapshot.py --year 2024 --methodology v1.0 --verbose
@@ -923,7 +906,7 @@ $ python verify_snapshot.py --year 2024 --methodology v1.0 --verbose
 ═══════════════════════════════════════════════════
 ```
 
-**On failure:**
+On failure:
 
 ```
 $ python verify_snapshot.py --year 2022 --methodology v1.0 --recompute
@@ -951,7 +934,7 @@ $ python verify_snapshot.py --year 2022 --methodology v1.0 --recompute
 ═══════════════════════════════════════════════════
 ```
 
-### 9.4 CI Integration
+### 9.4 CI job
 
 ```yaml
 # .github/workflows/snapshot_verify.yml
@@ -978,99 +961,99 @@ jobs:
 
 ---
 
-## 10. Implementation Order
+## 10. Implementation order
 
-### 10.0 Pre-requisites (Before Any v2 Work)
+### 10.0 Prerequisites, before any v2 work
 
 | Step | Description | Resolves | Risk if skipped |
 |------|-------------|----------|-----------------|
-| **P-0** | Create `backend/constants.py` with `ROUND_PRECISION = 8`. | D-1 foundation | No single source of truth for precision |
-| **P-1** | Fix exporter sort to include alphabetical tie-break: `key=lambda x: (-x["isi_composite"], x["country"])`. Same for axis detail sort. | D-2 | Non-deterministic rank for countries with identical composites |
-| **P-2** | Update `scenario.py` to use `round(x, ROUND_PRECISION)` instead of `round(x, 10)`. Import from `constants.py`. | D-1 | Cross-module hash mismatch |
-| **P-3** | Run full test suite. All 74 tests must pass. If any fail due to rounding change, update expected values. | — | Regression |
+| P-0 | Create `backend/constants.py` with `ROUND_PRECISION = 8`. | D-1 foundation | No single source of truth for precision |
+| P-1 | Fix exporter sort to include alphabetical tie-break: `key=lambda x: (-x["isi_composite"], x["country"])`. Same for axis detail sort. | D-2 | Non-deterministic rank for countries with identical composites |
+| P-2 | Update `scenario.py` to use `round(x, ROUND_PRECISION)` instead of `round(x, 10)`. Import from `constants.py`. | D-1 | Cross-module hash mismatch |
+| P-3 | Run full test suite. All 74 tests must pass. If any fail due to rounding change, update expected values. | none | Regression |
 
-**These four steps are blocking. Nothing in the v2 work may proceed until P-0 through P-3 are complete and merged.**
+These four steps block everything else. No v2 work starts until P-0 through P-3 are complete and merged.
 
-### 10.1 Foundation Layer (Weeks 1–2)
-
-| Step | Description | Dependency |
-|------|-------------|------------|
-| **F-1** | Create `backend/methodology.py` with `classify()`, `compute_composite()`, registry loader. | P-0 |
-| **F-2** | Create `backend/snapshots/registry.json` with v1.0 methodology. | — |
-| **F-3** | Delete `classify_score()` from `export_isi_backend_v01.py`. Import from `methodology.py`. | F-1 |
-| **F-4** | Delete `_CLASSIFICATION_THRESHOLDS` and `classify()` from `scenario.py`. Import from `methodology.py`. | F-1 |
-| **F-5** | Delete local `compute_composite()` from both modules. Import from `methodology.py`. | F-1 |
-| **F-6** | Add `canonical_float()` and `compute_country_hash()` to a new `backend/hashing.py`. | P-0 |
-| **F-7** | Create `write_canonical_json()` with `sort_keys=True` + atomic write pattern. | — |
-| **F-8** | Create CI grep check for hardcoded threshold literals. | F-3, F-4 |
-| **F-9** | Run test suite. All 74 tests must pass. | F-1 through F-5 |
-
-### 10.2 Materialization Layer (Weeks 2–3)
+### 10.1 Foundation (weeks 1 to 2)
 
 | Step | Description | Dependency |
 |------|-------------|------------|
-| **M-1** | Extend exporter: `--year` and `--methodology` CLI args. | F-1 |
-| **M-2** | Implement atomic snapshot write protocol (§3). | F-7 |
-| **M-3** | Implement `HASH_SUMMARY.json` generation. | F-6 |
-| **M-4** | Materialize `backend/snapshots/v1.0/2024/` from current data. | M-1, M-2, M-3 |
-| **M-5** | Verify byte-level equivalence with `backend/v01/` (modulo key order change). | M-4 |
-| **M-6** | Implement `make_readonly()` for snapshot directories (§6.2.4). | M-4 |
-| **M-7** | Implement `.tmp_*` cleanup on startup. | M-2 |
+| F-1 | Create `backend/methodology.py` with `classify()`, `compute_composite()`, registry loader. | P-0 |
+| F-2 | Create `backend/snapshots/registry.json` with v1.0 methodology. | none |
+| F-3 | Delete `classify_score()` from `export_isi_backend_v01.py`. Import from `methodology.py`. | F-1 |
+| F-4 | Delete `_CLASSIFICATION_THRESHOLDS` and `classify()` from `scenario.py`. Import from `methodology.py`. | F-1 |
+| F-5 | Delete local `compute_composite()` from both modules. Import from `methodology.py`. | F-1 |
+| F-6 | Add `canonical_float()` and `compute_country_hash()` to a new `backend/hashing.py`. | P-0 |
+| F-7 | Create `write_canonical_json()` with `sort_keys=True` + atomic write pattern. | none |
+| F-8 | Create CI grep check for hardcoded threshold literals. | F-3, F-4 |
+| F-9 | Run test suite. All 74 tests must pass. | F-1 through F-5 |
 
-### 10.3 Cache Layer (Week 3)
-
-| Step | Description | Dependency |
-|------|-------------|------------|
-| **C-1** | Implement `SnapshotCache` class (§5.2). | — |
-| **C-2** | Replace `_cache` dict and `_get_or_load()` in API with `SnapshotCache`. | C-1, M-4 |
-| **C-3** | Add `_get_latest()` shim for existing endpoints. | C-2 |
-| **C-4** | Expose cache stats on `/ready`. | C-1 |
-| **C-5** | Run test suite. All 74 tests pass. Existing endpoint behavior unchanged. | C-2, C-3 |
-
-### 10.4 Verification Layer (Weeks 3–4)
+### 10.2 Materialization (weeks 2 to 3)
 
 | Step | Description | Dependency |
 |------|-------------|------------|
-| **V-1** | Implement `verify_snapshot.py` Level 1 (structural). | M-3 |
-| **V-2** | Implement `verify_snapshot.py` Level 2 (`--recompute`). | M-1, F-6 |
-| **V-3** | Add CI workflow for weekly recomputation check. | V-2 |
-| **V-4** | Test: verify 2024 snapshot → PASS. Tamper a file → verify detects → FAIL. | V-1 |
+| M-1 | Extend exporter: `--year` and `--methodology` CLI args. | F-1 |
+| M-2 | Implement atomic snapshot write protocol (§3). | F-7 |
+| M-3 | Implement `HASH_SUMMARY.json` generation. | F-6 |
+| M-4 | Materialize `backend/snapshots/v1.0/2024/` from current data. | M-1, M-2, M-3 |
+| M-5 | Verify byte-level equivalence with `backend/v01/` (modulo key order change). | M-4 |
+| M-6 | Implement `make_readonly()` for snapshot directories (§6.2.4). | M-4 |
+| M-7 | Implement `.tmp_*` cleanup on startup. | M-2 |
 
-### 10.5 Historical Backfill (Weeks 4–6)
-
-| Step | Description | Dependency |
-|------|-------------|------------|
-| **H-1** | Prepare year-specific CSVs for Axes 1,2,3,5,6 (2022, 2023). | External data work |
-| **H-2** | Parameterize SIPRI window for Axis 4 historical data. | External data work |
-| **H-3** | Materialize `v1.0/2022/` and `v1.0/2023/` snapshots. | M-1, H-1, H-2 |
-| **H-4** | Update `registry.json` with `years_available: [2022, 2023, 2024]`. | H-3 |
-| **H-5** | Run `verify_snapshot.py --all` → all pass. | V-2, H-3 |
-
-### 10.6 API Extension (Weeks 5–7)
+### 10.3 Cache (week 3)
 
 | Step | Description | Dependency |
 |------|-------------|------------|
-| **A-1** | Implement `/methodology/versions` endpoint. | F-2 |
-| **A-2** | Implement `/country/{code}/history` endpoint (behind `ENABLE_TIME_SERIES` flag). | C-2, H-3 |
-| **A-3** | Implement `/country/{code}/axis/{slug}/history` endpoint. | C-2, H-3 |
-| **A-4** | Implement `/eu/history` endpoint. | C-2, H-3 |
-| **A-5** | Extend `ScenarioRequest` with optional `year`/`methodology`. | C-2 |
-| **A-6** | Extend scenario handler to load year-specific baselines. | A-5 |
-| **A-7** | Add `hash_of_baseline_used` to scenario meta response. | A-6, F-6 |
-| **A-8** | New endpoint tests. Existing 74 tests unchanged. | A-1 through A-7 |
+| C-1 | Implement `SnapshotCache` class (§5.2). | none |
+| C-2 | Replace `_cache` dict and `_get_or_load()` in API with `SnapshotCache`. | C-1, M-4 |
+| C-3 | Add `_get_latest()` shim for existing endpoints. | C-2 |
+| C-4 | Expose cache stats on `/ready`. | C-1 |
+| C-5 | Run test suite. All 74 tests pass. Existing endpoint behavior unchanged. | C-2, C-3 |
 
-### 10.7 Hardening & Launch (Weeks 7–8)
+### 10.4 Verification (weeks 3 to 4)
 
 | Step | Description | Dependency |
 |------|-------------|------------|
-| **L-1** | Add CI freeze check for `backend/snapshots/` modifications. | — |
-| **L-2** | Add CI check: no threshold literals outside methodology.py + registry.json. | F-8 |
-| **L-3** | Deploy with `ENABLE_TIME_SERIES=0`. Monitor 48h. | All above |
-| **L-4** | Enable `ENABLE_TIME_SERIES=1`. Monitor 48h. | L-3 |
-| **L-5** | Remove feature flag. Time-series endpoints always available. | L-4 |
-| **L-6** | Update `/ready` to include snapshot inventory and verification status. | L-5 |
+| V-1 | Implement `verify_snapshot.py` Level 1 (structural). | M-3 |
+| V-2 | Implement `verify_snapshot.py` Level 2 (`--recompute`). | M-1, F-6 |
+| V-3 | Add CI workflow for weekly recomputation check. | V-2 |
+| V-4 | Test: verify 2024 snapshot → PASS. Tamper a file → verify detects → FAIL. | V-1 |
 
-### 10.8 Critical Path
+### 10.5 Historical backfill (weeks 4 to 6)
+
+| Step | Description | Dependency |
+|------|-------------|------------|
+| H-1 | Prepare year-specific CSVs for Axes 1,2,3,5,6 (2022, 2023). | External data work |
+| H-2 | Parameterize SIPRI window for Axis 4 historical data. | External data work |
+| H-3 | Materialize `v1.0/2022/` and `v1.0/2023/` snapshots. | M-1, H-1, H-2 |
+| H-4 | Update `registry.json` with `years_available: [2022, 2023, 2024]`. | H-3 |
+| H-5 | Run `verify_snapshot.py --all` → all pass. | V-2, H-3 |
+
+### 10.6 API extension (weeks 5 to 7)
+
+| Step | Description | Dependency |
+|------|-------------|------------|
+| A-1 | Implement `/methodology/versions` endpoint. | F-2 |
+| A-2 | Implement `/country/{code}/history` endpoint (behind `ENABLE_TIME_SERIES` flag). | C-2, H-3 |
+| A-3 | Implement `/country/{code}/axis/{slug}/history` endpoint. | C-2, H-3 |
+| A-4 | Implement `/eu/history` endpoint. | C-2, H-3 |
+| A-5 | Extend `ScenarioRequest` with optional `year`/`methodology`. | C-2 |
+| A-6 | Extend scenario handler to load year-specific baselines. | A-5 |
+| A-7 | Add `hash_of_baseline_used` to scenario meta response. | A-6, F-6 |
+| A-8 | New endpoint tests. Existing 74 tests unchanged. | A-1 through A-7 |
+
+### 10.7 CI checks and launch (weeks 7 to 8)
+
+| Step | Description | Dependency |
+|------|-------------|------------|
+| L-1 | Add CI freeze check for `backend/snapshots/` modifications. | none |
+| L-2 | Add CI check: no threshold literals outside methodology.py + registry.json. | F-8 |
+| L-3 | Deploy with `ENABLE_TIME_SERIES=0`. Monitor 48h. | All above |
+| L-4 | Enable `ENABLE_TIME_SERIES=1`. Monitor 48h. | L-3 |
+| L-5 | Remove feature flag. Time-series endpoints always available. | L-4 |
+| L-6 | Update `/ready` to include snapshot inventory and verification status. | L-5 |
+
+### 10.8 Critical path
 
 ```
 P-0 → P-1 → P-2 → P-3 → F-1 → F-3/F-4/F-5 → F-9
@@ -1084,12 +1067,11 @@ P-0 → P-1 → P-2 → P-3 → F-1 → F-3/F-4/F-5 → F-9
                                      H-3 → H-5 → A-2 → A-8 → L-3 → L-4 → L-5
 ```
 
-**Minimum time to production-ready time series: 7 weeks.**  
-**Risk-adjusted: 9 weeks** (SIPRI window parameterization).
+The minimum time to a production-ready time series is 7 weeks. The risk-adjusted estimate is 9 weeks, the main risk being the SIPRI window parameterization.
 
 ---
 
-## Appendix A: Constants Consolidated
+## Appendix A: Constants
 
 ```python
 # backend/constants.py
@@ -1105,7 +1087,7 @@ EU27_CODES: frozenset[str] = frozenset([
 ])
 ```
 
-## Appendix B: Snapshot Directory File Inventory
+## Appendix B: Files in a snapshot directory
 
 ```
 backend/snapshots/{methodology}/{year}/
@@ -1124,10 +1106,9 @@ backend/snapshots/{methodology}/{year}/
 └── HASH_SUMMARY.json           # Computation hashes for all 27 countries + snapshot hash
 ```
 
-**Total files per snapshot: 36** (1 + 27 + 6 + 1 + 1)  
-**Total files for 3 years × 1 methodology: 108** + registry.json
+That makes 36 files per snapshot (1 + 27 + 6 + 1 + 1), and 108 for 3 years under one methodology, plus `registry.json`.
 
-## Appendix C: Scenario Engine v2 Hash Extension
+## Appendix C: Baseline hash in scenario output
 
 The scenario `MetaBlock` must include a `baseline_hash` field:
 
@@ -1148,15 +1129,11 @@ This makes scenario output traceable to a specific frozen baseline. If the basel
 
 | Term | Definition |
 |------|-----------|
-| **Snapshot** | A complete set of materialized JSON files for one (year, methodology) pair. Immutable once created. |
-| **Methodology** | A frozen, versioned definition of how ISI scores are computed (aggregation rule, weights, thresholds). |
-| **Computation hash** | SHA-256 of the deterministic input vector (rounded scores + methodology parameters) for one country in one snapshot. |
-| **Snapshot hash** | SHA-256 of all 27 computation hashes for one snapshot. |
-| **Freeze** | The immutability guarantee: historical snapshots are never modified. |
-| **Materialization** | The process of computing scores from source CSVs and writing them as JSON snapshot files. |
-| **Atomic write** | Write to temp directory, verify, then `os.rename()` to final path. No partial writes possible. |
-| **Canonical form** | JSON with `sort_keys=True`, floats formatted via `canonical_float()`. Deterministic byte representation. |
-
----
-
-*End of document.*
+| Snapshot | A complete set of materialized JSON files for one (year, methodology) pair. Immutable once created. |
+| Methodology | A frozen, versioned definition of how ISI scores are computed (aggregation rule, weights, thresholds). |
+| Computation hash | SHA-256 of the deterministic input vector (rounded scores + methodology parameters) for one country in one snapshot. |
+| Snapshot hash | SHA-256 of all 27 computation hashes for one snapshot. |
+| Freeze | The immutability guarantee: historical snapshots are never modified. |
+| Materialization | The process of computing scores from source CSVs and writing them as JSON snapshot files. |
+| Atomic write | Write to temp directory, verify, then `os.rename()` to final path. No partial writes possible. |
+| Canonical form | JSON with `sort_keys=True`, floats formatted via `canonical_float()`. Deterministic byte representation. |
