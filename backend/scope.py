@@ -1,37 +1,25 @@
 """
-backend.scope — Configurable country scope for ISI computation.
+Country scopes for ISI computation.
 
-This module replaces all hardcoded EU-27 references in global-capable
-pipeline paths. v1.0 EU-27 logic remains untouched in its frozen scripts.
+Global-capable pipeline paths take their country list from here instead of
+hardcoding EU-27; the frozen v1.0 scripts keep their own EU-27 logic. Each
+scope in SCOPE_REGISTRY is a frozenset of ISO-2 codes, and the validate_*
+functions raise on any violation.
 
-Design contract:
-    - get_scope() returns the canonical scope for a methodology version.
-    - SCOPE_REGISTRY is the single source of truth for scope definitions.
-    - All scope sets are frozensets of ISO-2 country codes.
-    - No scope may be modified after module load.
-    - validate_scope() hard-fails on any scope violation.
-
-Constraint spec reference: Section 6.1 (Scope Abstraction).
+See Section 6.1 (Scope Abstraction) of docs/ISI_CONSTRAINT_SPECIFICATION.md.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from backend.constants import EU27_CODES  # noqa: F401 — re-exported
-
-# ---------------------------------------------------------------------------
-# Scope definitions — frozen, deterministic, no runtime mutation
-# ---------------------------------------------------------------------------
+from backend.constants import EU27_CODES  # noqa: F401 (re-exported)
 
 PHASE1_EXPANSION_CODES: frozenset[str] = frozenset([
     "AU", "CN", "GB", "JP", "KR", "NO", "US",
 ])
 
-# ---------------------------------------------------------------------------
-# Country names — expansion countries only (EU-27 names in constants.py)
-# ---------------------------------------------------------------------------
-
+# EU-27 names are in backend.constants.COUNTRY_NAMES.
 EXPANSION_COUNTRY_NAMES: dict[str, str] = {
     "AU": "Australia",
     "CN": "China",
@@ -42,23 +30,14 @@ EXPANSION_COUNTRY_NAMES: dict[str, str] = {
     "US": "United States",
 }
 
-# ---------------------------------------------------------------------------
-# Scope registry — maps scope identifier to country code set
-# ---------------------------------------------------------------------------
-
 SCOPE_REGISTRY: dict[str, frozenset[str]] = {
     "EU-27": EU27_CODES,
     "PHASE1-7": PHASE1_EXPANSION_CODES,
     "GLOBAL-34": EU27_CODES | PHASE1_EXPANSION_CODES,
 }
 
-# ---------------------------------------------------------------------------
-# BIS country code mapping — expansion countries
-#
-# BIS uses standard ISO-2 for all expansion countries.
-# No GR/EL-style conflicts exist in the expansion set.
-# ---------------------------------------------------------------------------
-
+# BIS uses standard ISO-2 codes for every expansion country, so there is
+# no GR/EL-style mismatch to correct.
 BIS_TO_CANONICAL_EXPANSION: dict[str, str] = {
     "AU": "AU",
     "CN": "CN",
@@ -68,10 +47,6 @@ BIS_TO_CANONICAL_EXPANSION: dict[str, str] = {
     "NO": "NO",
     "US": "US",
 }
-
-# ---------------------------------------------------------------------------
-# CPIS (ISO-3) mapping — expansion countries
-# ---------------------------------------------------------------------------
 
 CPIS_TO_CANONICAL_EXPANSION: dict[str, str] = {
     "AUS": "AU",
@@ -86,13 +61,8 @@ CPIS_TO_CANONICAL_EXPANSION: dict[str, str] = {
 # CPIS non-participants (constraint spec LIM-005)
 CPIS_NON_PARTICIPANTS: frozenset[str] = frozenset(["CN"])
 
-# ---------------------------------------------------------------------------
-# SIPRI recipient mapping — expansion countries
-#
-# Extends SIPRI_TO_EUROSTAT from parse_defense_sipri_raw.py.
-# Supplier map already contains all 7 countries.
-# ---------------------------------------------------------------------------
-
+# SIPRI recipient names, extending SIPRI_TO_EUROSTAT in
+# parse_defense_sipri_raw.py. The supplier map already has all 7 countries.
 SIPRI_TO_CANONICAL_EXPANSION: dict[str, str] = {
     "Australia": "AU",
     "China": "CN",
@@ -105,26 +75,19 @@ SIPRI_TO_CANONICAL_EXPANSION: dict[str, str] = {
     "United States": "US",
 }
 
-# ---------------------------------------------------------------------------
-# Top-5 global exporters by axis (for DEGRADED/W-PRODUCER-INVERSION flagging)
-#
-# Source: latest available rankings (SIPRI, IEA, USGS, UN Comtrade).
-# Used ONLY for axis validity labeling, never for score modification.
-# ---------------------------------------------------------------------------
-
+# Top-5 global exporters per axis, for W-PRODUCER-INVERSION flagging.
+# Source: latest SIPRI, IEA, USGS and UN Comtrade rankings. Used only for
+# labels (axis validity and the structural class in backend.severity),
+# never to change scores.
 PRODUCER_INVERSION_FLAGS: dict[int, frozenset[str]] = {
-    # Axis 2 — Energy: top exporters
+    # Axis 2: energy
     2: frozenset(["US", "RU", "SA", "AU", "NO"]),
-    # Axis 4 — Defence: top arms exporters
+    # Axis 4: defence (arms exporters)
     4: frozenset(["US", "RU", "FR", "CN", "DE"]),
-    # Axis 5 — Critical Inputs: top mineral/material exporters
+    # Axis 5: critical inputs (mineral and material exporters)
     5: frozenset(["CN", "AU", "ZA", "BR", "RU"]),
 }
 
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 def get_scope(scope_id: str) -> frozenset[str]:
     """Return the frozen country code set for a scope identifier.
@@ -140,19 +103,13 @@ def get_scope(scope_id: str) -> frozenset[str]:
 
 
 def get_scope_sorted(scope_id: str) -> list[str]:
-    """Return alphabetically sorted country list for a scope."""
     return sorted(get_scope(scope_id))
 
 
 def get_country_name(code: str) -> str:
-    """Return country name for any ISI country code.
-
-    Checks expansion names first, then falls back to EU-27 names
-    from backend.constants.
-    """
+    """Return the country name for an ISI code, or the code itself if unknown."""
     if code in EXPANSION_COUNTRY_NAMES:
         return EXPANSION_COUNTRY_NAMES[code]
-    # Defer import to avoid circular dependency
     from backend.constants import COUNTRY_NAMES
     return COUNTRY_NAMES.get(code, code)
 
@@ -162,9 +119,7 @@ def validate_scope_coverage(
     scope_id: str,
     context: str,
 ) -> None:
-    """Validate that a set of countries matches expected scope exactly.
-
-    Hard-fails (raises ValueError) on mismatch.
+    """Raise ValueError unless countries match the scope exactly.
 
     Args:
         countries: Actual country codes found in data.
@@ -191,7 +146,7 @@ def validate_scope_minimum(
     """Validate that countries are a subset of expected scope.
 
     Returns the set of missing countries (may be empty).
-    Raises ValueError if any country is NOT in the scope.
+    Raises ValueError if any country is outside the scope.
 
     Used for axes where not all countries may have data,
     but no country outside scope should appear.
@@ -207,20 +162,15 @@ def validate_scope_minimum(
 
 
 def is_producer_inverted(country: str, axis_num: int) -> bool:
-    """Check if a country is a known major exporter on a given axis.
+    """Return True if the country is a top exporter on the axis.
 
-    Returns True if the country should receive W-PRODUCER-INVERSION warning.
-    This does NOT modify scores — it only flags for validity labeling.
+    Such countries get a W-PRODUCER-INVERSION warning. Scores are unchanged.
     """
     return country in PRODUCER_INVERSION_FLAGS.get(axis_num, frozenset())
 
 
 def scope_id_for_methodology(methodology_version: str) -> str:
-    """Map methodology version to scope identifier.
-
-    v1.0 → EU-27
-    v1.1 → PHASE1-7
-    """
+    """Map a methodology version to its scope. Raises KeyError if unknown."""
     mapping = {
         "v1.0": "EU-27",
         "v1.1": "PHASE1-7",

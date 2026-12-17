@@ -1,20 +1,6 @@
-"""
-tests/test_correctness_hardening.py — Correctness hardening tests for ISI.
+"""Correctness tests for SIPRI ingestion, validation and output contracts.
 
-NOT structural tests. NOT cosmetic tests.
-
-These tests verify:
-1. End-to-end reproducibility (deterministic rebuild from raw data)
-2. Ingestion correctness under adversarial inputs
-3. Transformation correctness (aggregation, dedup, year filtering)
-4. Output plausibility (sanity checks on real data)
-5. Archive containment (deprecated code cannot leak)
-6. Data contract enforcement (malformed objects rejected)
-7. Self-falsification (adversarial scenarios)
-8. Source-of-truth enforcement (raw → derived direction enforced)
-
-If any of these tests can pass when the system produces wrong output,
-the test itself is broken.
+A test here that can pass while the system produces wrong output is broken.
 """
 
 from __future__ import annotations
@@ -32,25 +18,12 @@ from typing import Any
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Project paths
-# ---------------------------------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
 SIPRI_RAW = RAW_DIR / "sipri" / "trade-register.csv"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: END-TO-END REPRODUCIBILITY PROOF
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEndToEndReproducibility:
-    """Verify that pipeline output is fully deterministic from raw input.
-
-    If these tests fail, the system has non-determinism — a fatal flaw
-    for an institutional-grade research pipeline.
-    """
-
     @pytest.fixture(autouse=True)
     def _silence_logging(self):
         logging.disable(logging.WARNING)
@@ -58,7 +31,6 @@ class TestEndToEndReproducibility:
         logging.disable(logging.NOTSET)
 
     def test_sipri_japan_deterministic_hash(self):
-        """Same raw file → same dataset hash, every time."""
         from pipeline.ingest.sipri import ingest_sipri
 
         hashes = []
@@ -73,7 +45,6 @@ class TestEndToEndReproducibility:
         )
 
     def test_sipri_japan_record_count_stable(self):
-        """Record count must be identical across runs."""
         from pipeline.ingest.sipri import ingest_sipri
 
         counts = []
@@ -95,7 +66,6 @@ class TestEndToEndReproducibility:
         assert len(set(values)) == 1, f"Total values differ: {values}"
 
     def test_sipri_multiple_countries_deterministic(self):
-        """All ISI-relevant countries produce deterministic hashes."""
         from pipeline.ingest.sipri import ingest_sipri
 
         test_countries = ["JP", "DE", "FR", "US", "GB", "SE", "PL"]
@@ -109,13 +79,7 @@ class TestEndToEndReproducibility:
                 )
 
     def test_sipri_japan_known_hash(self):
-        """Japan hash must match known-good reference value.
-
-        This is a REGRESSION anchor. If the hash changes, either:
-        (a) the raw data file changed, or
-        (b) the transformation logic changed.
-        Both require explicit acknowledgment.
-        """
+        """Regression anchor. A new hash means the raw file or the transformation changed."""
         from pipeline.ingest.sipri import ingest_sipri
 
         ds, _ = ingest_sipri("JP")
@@ -128,7 +92,6 @@ class TestEndToEndReproducibility:
         )
 
     def test_sipri_japan_known_partner_count(self):
-        """Japan must have exactly 6 defense suppliers in current data."""
         from pipeline.ingest.sipri import ingest_sipri
 
         ds, _ = ingest_sipri("JP")
@@ -136,7 +99,6 @@ class TestEndToEndReproducibility:
         assert ds.n_partners == 6, f"Expected 6 partners, got {ds.n_partners}"
 
     def test_sipri_japan_known_total_tiv(self):
-        """Japan total TIV must match known reference value."""
         from pipeline.ingest.sipri import ingest_sipri
 
         ds, _ = ingest_sipri("JP")
@@ -149,7 +111,6 @@ class TestEndToEndReproducibility:
         """Raw file hash anchors reproducibility. If it changes, all outputs change."""
         assert SIPRI_RAW.is_file(), "Canonical SIPRI raw file missing"
         actual_hash = hashlib.sha256(SIPRI_RAW.read_bytes()).hexdigest()
-        # Load from manifest
         manifest_path = PROJECT_ROOT / "data" / "meta" / "sipri_manifest.json"
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text())
@@ -161,18 +122,15 @@ class TestEndToEndReproducibility:
                         f"actual={actual_hash[:16]}... — file modified?"
                     )
                     return
-        # If no manifest, just record the hash
+        # No manifest entry to compare against: only check a hash was computed.
         assert len(actual_hash) == 64, "Hash computation failed"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: SIPRI INGESTION STRESS TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _make_sipri_csv(rows: list[list[str]], preamble_lines: int = 11) -> Path:
-    """Create a synthetic SIPRI CSV with proper preamble for testing.
+    """Write a synthetic SIPRI export to a temp file and return its path.
 
-    Returns a temporary file path.
+    Real exports have preamble lines above the header, so this writes them too.
+    The caller must delete the file.
     """
     header = [
         "SIPRI AT Database ID", "Supplier", "Recipient", "Designation",
@@ -187,12 +145,9 @@ def _make_sipri_csv(rows: list[list[str]], preamble_lines: int = 11) -> Path:
         mode="w", suffix=".csv", delete=False, encoding="utf-8", newline=""
     )
     writer = csv.writer(tmp)
-    # Preamble
     for i in range(preamble_lines):
         writer.writerow([f"Preamble line {i}"])
-    # Header
     writer.writerow(header)
-    # Data
     for row in rows:
         writer.writerow(row)
     tmp.flush()
@@ -209,7 +164,6 @@ def _sipri_row(
     description: str = "combat aircraft",
     category: str = "Aircraft",
 ) -> list[str]:
-    """Build one canonical SIPRI row."""
     return [
         "99999", supplier, recipient, designation, description, category,
         "2020", "No", "1", "No", str(year), "No", "New", "100.0", "100.0",
@@ -218,11 +172,6 @@ def _sipri_row(
 
 
 class TestSipriIngestionStress:
-    """Adversarial input tests for SIPRI ingestion.
-
-    These verify the system fails loudly or handles edge cases correctly.
-    """
-
     @pytest.fixture(autouse=True)
     def _silence_logging(self):
         logging.disable(logging.WARNING)
@@ -238,12 +187,12 @@ class TestSipriIngestionStress:
             os.unlink(path)
 
     def test_empty_file_returns_malformed(self):
-        """File with only preamble (no header) → MALFORMED_FILE."""
+        """A file with preamble lines but no header is MALFORMED_FILE."""
         from pipeline.status import IngestionStatus
         tmp = tempfile.NamedTemporaryFile(
             mode="w", suffix=".csv", delete=False, encoding="utf-8"
         )
-        # Only 5 lines (less than 11 preamble)
+        # 5 lines, fewer than the 11-line preamble.
         for i in range(5):
             tmp.write(f"preamble {i}\n")
         tmp.flush()
@@ -255,7 +204,6 @@ class TestSipriIngestionStress:
         assert stats["status"] == IngestionStatus.MALFORMED_FILE
 
     def test_missing_required_columns(self):
-        """CSV with wrong header → MALFORMED_FILE."""
         from pipeline.status import IngestionStatus
         tmp = tempfile.NamedTemporaryFile(
             mode="w", suffix=".csv", delete=False, encoding="utf-8", newline=""
@@ -263,7 +211,7 @@ class TestSipriIngestionStress:
         writer = csv.writer(tmp)
         for i in range(11):
             writer.writerow([f"preamble {i}"])
-        writer.writerow(["Col_A", "Col_B", "Col_C"])  # Wrong header
+        writer.writerow(["Col_A", "Col_B", "Col_C"])
         writer.writerow(["a", "b", "c"])
         tmp.flush()
         tmp.close()
@@ -281,14 +229,12 @@ class TestSipriIngestionStress:
         ]
         ds, stats = self._ingest(rows)
         assert ds is not None
-        # After normalization, duplicates with same key are aggregated (summed)
         total = sum(r.value for r in ds.records)
         assert abs(total - 300.0) < 0.01, (
             f"Duplicates not properly aggregated: expected 300, got {total}"
         )
 
     def test_self_trade_removed(self):
-        """Japan importing from Japan → dropped."""
         rows = [
             _sipri_row(supplier="Japan", recipient="Japan", year=2022, tiv="500.0"),
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="100.0"),
@@ -296,7 +242,6 @@ class TestSipriIngestionStress:
         ds, stats = self._ingest(rows)
         assert ds is not None
         assert stats["rows_self_trade"] == 1
-        # Only the US record should survive
         partners = {r.partner for r in ds.records}
         assert "JP" not in partners, "Self-trade record leaked through"
         assert "US" in partners
@@ -312,12 +257,10 @@ class TestSipriIngestionStress:
         assert stats["rows_zero_tiv"] >= 1
         partners = {r.partner for r in ds.records}
         assert "FR" in partners
-        # US row with TIV=0 should be dropped
         us_total = sum(r.value for r in ds.records if r.partner == "US")
         assert us_total == 0.0
 
     def test_negative_tiv_dropped(self):
-        """Negative TIV values are dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="-100.0"),
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
@@ -349,12 +292,10 @@ class TestSipriIngestionStress:
         assert ds is not None
         partners = {r.partner for r in ds.records}
         assert "US" in partners
-        # NATO should be gone
         for p in partners:
             assert p != "__MULTINATIONAL__", "Multinational sentinel leaked"
 
     def test_unknown_entity_dropped(self):
-        """Unknown entities are dropped."""
         rows = [
             _sipri_row(supplier="Unknown recipient(s)", recipient="Japan", year=2022, tiv="100.0"),
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="50.0"),
@@ -366,7 +307,6 @@ class TestSipriIngestionStress:
         assert len(partners) == 1
 
     def test_unmapped_supplier_dropped(self):
-        """Supplier with no ISO-2 mapping is dropped."""
         rows = [
             _sipri_row(supplier="Planet Mars", recipient="Japan", year=2022, tiv="100.0"),
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="50.0"),
@@ -378,7 +318,6 @@ class TestSipriIngestionStress:
         assert len(partners) == 1
 
     def test_year_out_of_range_dropped(self):
-        """Rows outside year_range are dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2019, tiv="100.0"),
             _sipri_row(supplier="United States", recipient="Japan", year=2026, tiv="100.0"),
@@ -392,7 +331,7 @@ class TestSipriIngestionStress:
         assert 2022 in years
 
     def test_question_marks_in_tiv_handled(self):
-        """SIPRI uses '?' to indicate uncertainty — must be stripped."""
+        """SIPRI marks uncertain TIV values with '?', which must be stripped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="100.0?"),
         ]
@@ -402,30 +341,26 @@ class TestSipriIngestionStress:
         assert abs(ds.records[0].value - 100.0) < 0.01
 
     def test_empty_tiv_treated_as_zero(self):
-        """Empty TIV field → 0 → dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv=""),
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
         ]
         ds, stats = self._ingest(rows)
         assert ds is not None
-        # Only France should have records
         partners = {r.partner for r in ds.records}
         assert "FR" in partners
 
     def test_whitespace_only_tiv_treated_as_zero(self):
-        """Whitespace-only TIV → 0 → dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="   "),
         ]
         ds, stats = self._ingest(rows)
-        # Should be empty or only the zero is dropped
+        # The only row is dropped, so ingestion may return no dataset.
         if ds is not None:
             us_total = sum(r.value for r in ds.records if r.partner == "US")
             assert us_total == 0.0
 
     def test_reporter_mismatch_dropped(self):
-        """Rows for other recipients are dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Germany", year=2022, tiv="100.0"),
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
@@ -436,24 +371,22 @@ class TestSipriIngestionStress:
         assert reporters == {"JP"}
 
     def test_short_rows_skipped(self):
-        """Rows with fewer columns than expected are skipped silently."""
         rows = [
-            ["99999", "United States", "Japan"],  # Only 3 columns
+            ["99999", "United States", "Japan"],
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
         ]
         ds, stats = self._ingest(rows)
         assert ds is not None
-        assert len(ds.records) >= 1  # France row should still work
+        assert len(ds.records) >= 1
 
     def test_corrupted_year_skipped(self):
-        """Non-integer year → row dropped."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="100.0"),
         ]
-        # Corrupt the year field
+        # Column 10 is the delivery year.
         rows[0][10] = "abc"
         ds, stats = self._ingest(rows)
-        # Should produce no records or skip the corrupted row
+        # The only row is dropped, so ingestion may return no dataset.
         if ds is not None:
             for r in ds.records:
                 assert isinstance(r.year, int)
@@ -461,14 +394,11 @@ class TestSipriIngestionStress:
     def test_mixed_case_country_names(self):
         """Country name resolution is case-insensitive for fallback."""
         from pipeline.ingest.sipri import _resolve_sipri_country
-        # Exact case
         assert _resolve_sipri_country("United States") == "US"
-        # Different case should still resolve
         assert _resolve_sipri_country("united states") == "US"
         assert _resolve_sipri_country("UNITED STATES") == "US"
 
     def test_file_not_found_returns_error(self):
-        """Nonexistent file → FILE_NOT_FOUND status."""
         from pipeline.ingest.sipri import ingest_sipri
         from pipeline.status import IngestionStatus
         ds, stats = ingest_sipri("JP", raw_path=Path("/nonexistent/path.csv"))
@@ -476,7 +406,6 @@ class TestSipriIngestionStress:
         assert stats["status"] == IngestionStatus.FILE_NOT_FOUND
 
     def test_all_records_have_defense_axis(self):
-        """Every record must have axis='defense'."""
         rows = [
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
             _sipri_row(supplier="United States", recipient="Japan", year=2023, tiv="100.0"),
@@ -487,7 +416,6 @@ class TestSipriIngestionStress:
             assert r.axis == "defense", f"Record has axis={r.axis}, expected 'defense'"
 
     def test_all_records_have_sipri_source(self):
-        """Every record must have source='sipri'."""
         rows = [
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
         ]
@@ -497,7 +425,6 @@ class TestSipriIngestionStress:
             assert r.source == "sipri", f"Record has source={r.source}"
 
     def test_all_records_have_tiv_unit(self):
-        """Every record must have unit='TIV_MN'."""
         rows = [
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="50.0"),
         ]
@@ -507,16 +434,8 @@ class TestSipriIngestionStress:
             assert r.unit == "TIV_MN", f"Record has unit={r.unit}"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: SIPRI TRANSFORMATION CORRECTNESS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestSipriTransformationCorrectness:
-    """Verify SIPRI → ISI transformation rules are actually correct.
-
-    Each test encodes a specific transformation rule from the module docstring
-    and verifies it produces the expected output on synthetic data.
-    """
+    """SIPRI-to-ISI transformation rules, each checked on synthetic data."""
 
     @pytest.fixture(autouse=True)
     def _silence_logging(self):
@@ -551,20 +470,14 @@ class TestSipriTransformationCorrectness:
         assert all(r.partner == "US" for r in ds.records)
 
     def test_tiv_split_across_years(self):
-        """Multi-year rows split TIV equally across delivery years.
-
-        If a row has delivery years "2022;2023" and TIV=100,
-        each year gets TIV=50.
-        """
-        # The global register has one year per row, so splitting only
-        # applies to old-format test CSVs with semicolons.
-        # But we test the mechanism anyway:
+        """Multi-year rows split TIV equally: "2022;2023" with TIV=100 gives 50 per year."""
+        # The global register has one year per row, so splitting only applies
+        # to old-format CSVs with semicolons. Only the year parser is tested here.
         from pipeline.ingest.sipri import _parse_delivery_years
         years = _parse_delivery_years("2022;2023")
         assert years == [2022, 2023]
 
     def test_aggregation_by_partner_year(self):
-        """Multiple rows for same supplier-year are aggregated (summed)."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022,
                        tiv="100.0", designation="F-35A"),
@@ -573,7 +486,6 @@ class TestSipriTransformationCorrectness:
         ]
         ds, _ = self._ingest(rows, reporter="JP")
         assert ds is not None
-        # US records for 2022 should be summed
         us_2022 = sum(r.value for r in ds.records if r.partner == "US" and r.year == 2022)
         assert abs(us_2022 - 300.0) < 0.01, f"Expected 300, got {us_2022}"
 
@@ -594,7 +506,7 @@ class TestSipriTransformationCorrectness:
         assert 2025 in years
 
     def test_top_partner_share_mathematically_correct(self):
-        """Top partner share is value / total, computed correctly."""
+        """Top partner share is partner value / total value."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2022, tiv="900.0"),
             _sipri_row(supplier="France", recipient="Japan", year=2022, tiv="100.0"),
@@ -609,7 +521,7 @@ class TestSipriTransformationCorrectness:
         )
 
     def test_partial_year_metadata_propagated(self):
-        """Latest year in range flagged as partial-risk."""
+        """The last year in range may be incomplete, so it is flagged as partial."""
         rows = [
             _sipri_row(supplier="United States", recipient="Japan", year=2025, tiv="100.0"),
         ]
@@ -619,27 +531,21 @@ class TestSipriTransformationCorrectness:
         assert stats.get("partial_year") == 2025
 
     def test_country_resolution_turkiye(self):
-        """Both 'Turkey' and 'Turkiye' resolve to TR."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("Turkey") == "TR"
         assert _resolve_sipri_country("Turkiye") == "TR"
 
     def test_country_resolution_korea_variants(self):
-        """All Korea variants resolve to KR."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         for name in ["Korea, South", "Korea South", "South Korea", "Republic of Korea"]:
             assert _resolve_sipri_country(name) == "KR", f"{name} did not resolve to KR"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: OUTPUT PLAUSIBILITY / SANITY CHECKS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOutputPlausibility:
-    """Sanity checks on real SIPRI data outputs.
+    """Sanity checks on real SIPRI data.
 
-    These are NOT about forcing outputs to match expectations.
-    They flag suspicious outputs that deserve human review.
+    The thresholds are not targets to tune the pipeline toward. A failure marks
+    an output that needs a human look.
     """
 
     @pytest.fixture(autouse=True)
@@ -656,7 +562,6 @@ class TestOutputPlausibility:
         return ds, stats
 
     def test_japan_has_us_as_top_partner(self, japan_dataset):
-        """Japan's top defense supplier must be the US (known fact)."""
         ds, _ = japan_dataset
         pv = {}
         for r in ds.records:
@@ -668,7 +573,6 @@ class TestOutputPlausibility:
         )
 
     def test_japan_us_share_high(self, japan_dataset):
-        """Japan's US dependency should be >80% (known structural fact)."""
         ds, _ = japan_dataset
         pv = {}
         for r in ds.records:
@@ -680,7 +584,6 @@ class TestOutputPlausibility:
         )
 
     def test_germany_not_dominated_by_single_supplier(self, ):
-        """Germany should have a diversified supplier base."""
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri("DE")
         assert ds is not None
@@ -694,7 +597,6 @@ class TestOutputPlausibility:
         )
 
     def test_us_has_multiple_defense_suppliers(self):
-        """US should import from >10 countries (known large diversified importer)."""
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri("US")
         assert ds is not None
@@ -704,7 +606,6 @@ class TestOutputPlausibility:
         )
 
     def test_no_negative_values_in_real_data(self):
-        """No negative TIV values should exist in any output."""
         from pipeline.ingest.sipri import ingest_sipri
         for cc in ["JP", "DE", "FR", "US"]:
             ds, _ = ingest_sipri(cc)
@@ -715,7 +616,6 @@ class TestOutputPlausibility:
                     )
 
     def test_no_self_trade_in_real_data(self):
-        """No country should appear as both reporter and partner."""
         from pipeline.ingest.sipri import ingest_sipri
         for cc in ["JP", "DE", "FR", "US", "GB"]:
             ds, _ = ingest_sipri(cc)
@@ -726,7 +626,6 @@ class TestOutputPlausibility:
                     )
 
     def test_all_partner_codes_are_valid_iso2(self):
-        """All partner codes must be 2-letter uppercase."""
         from pipeline.ingest.sipri import ingest_sipri
         for cc in ["JP", "DE", "FR", "US", "GB", "SE", "PL"]:
             ds, _ = ingest_sipri(cc)
@@ -737,7 +636,6 @@ class TestOutputPlausibility:
                     )
 
     def test_total_tiv_positive_for_major_importers(self):
-        """Major arms importers must have positive total TIV."""
         from pipeline.ingest.sipri import ingest_sipri
         for cc in ["JP", "DE", "FR", "US", "GB", "PL", "IT"]:
             ds, _ = ingest_sipri(cc)
@@ -745,7 +643,6 @@ class TestOutputPlausibility:
             assert ds.total_value > 0, f"{cc} total TIV = {ds.total_value}"
 
     def test_years_within_expected_range(self):
-        """All years in output must be within configured range."""
         from pipeline.ingest.sipri import ingest_sipri
         from pipeline.config import SIPRI_YEAR_RANGE
         lo, hi = SIPRI_YEAR_RANGE
@@ -758,30 +655,20 @@ class TestOutputPlausibility:
                     )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: ARCHIVE CONTAINMENT PROOF
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArchiveContainment:
-    """Prove that archived code cannot contaminate execution."""
-
     def test_archive_import_raises(self):
-        """Importing _archive must raise ImportError."""
         with pytest.raises(ImportError, match="quarantined legacy"):
             import _archive  # noqa: F401
 
     def test_archive_subpackage_import_raises(self):
-        """Importing _archive subpackages must raise ImportError."""
         with pytest.raises(ImportError, match="quarantined legacy"):
             from _archive import scripts_global_v11  # noqa: F401
 
     def test_archive_deep_import_raises(self):
-        """Deep imports into archive must raise ImportError."""
         with pytest.raises(ImportError):
             from _archive.scripts_global_v11.global_v11 import run_pipeline  # noqa: F401
 
     def test_no_live_code_imports_archive(self):
-        """No file in backend/ or pipeline/ imports from _archive."""
         import ast
         for root in ["backend", "pipeline"]:
             root_path = PROJECT_ROOT / root
@@ -802,7 +689,6 @@ class TestArchiveContainment:
                             )
 
     def test_no_test_imports_archive(self):
-        """No test file imports from _archive (except this one which tests the block)."""
         import ast
         tests_dir = PROJECT_ROOT / "tests"
         this_file = Path(__file__).resolve()
@@ -820,13 +706,7 @@ class TestArchiveContainment:
                     )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: DATA CONTRACT ENFORCEMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDataContractEnforcement:
-    """Verify schema contracts are impossible to violate silently."""
-
     def test_bilateral_record_rejects_empty_reporter(self):
         from pipeline.schema import BilateralRecord
         with pytest.raises(ValueError, match="Invalid reporter"):
@@ -918,13 +798,7 @@ class TestDataContractEnforcement:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: VALIDATION CORRECTNESS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestValidationCorrectness:
-    """Verify validation catches real problems, not just structural issues."""
-
     @pytest.fixture(autouse=True)
     def _silence_logging(self):
         logging.disable(logging.WARNING)
@@ -972,20 +846,17 @@ class TestValidationCorrectness:
         ]
         ds = self._make_dataset(records)
         result = check_dominance(ds)
-        # 96% concentration should trigger warning
         assert result.warnings, "96% concentration should produce a warning"
 
     def test_real_japan_validates(self):
-        """Real Japan SIPRI data should pass validation."""
         from pipeline.ingest.sipri import ingest_sipri
         from pipeline.validate import validate_dataset
         ds, _ = ingest_sipri("JP")
         assert ds is not None
         results = validate_dataset(ds)
-        # Defense axis with sparse partners is expected to have warnings,
-        # but should NOT have hard failures
         failures = [r for r in results if r.status == "FAIL"]
-        # Filter out expected failures (partner count for defense is structurally low)
+        # Japan buys arms from only a few suppliers, so the partner-count and
+        # key-partner checks fail by design. Any other FAIL is a real problem.
         real_failures = [
             f for f in failures
             if "partner_count" not in f.check_name
@@ -996,15 +867,8 @@ class TestValidationCorrectness:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: SELF-FALSIFICATION (ADVERSARIAL SCENARIOS)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestSelfFalsification:
-    """Adversarial scenarios designed to break the system.
-
-    If any of these pass silently with wrong output, we have a bug.
-    """
+    """Adversarial inputs. Silent wrong output on any of them is a bug."""
 
     @pytest.fixture(autouse=True)
     def _silence_logging(self):
@@ -1013,16 +877,13 @@ class TestSelfFalsification:
         logging.disable(logging.NOTSET)
 
     def test_inconsistent_country_code_case(self):
-        """Country codes must be normalized to uppercase."""
         from pipeline.normalize import normalize_country_code
-        # Lowercase input should be normalized
         result = normalize_country_code("jp", source="generic")
         assert result == "JP", f"Expected 'JP', got '{result}'"
         result = normalize_country_code("us", source="generic")
         assert result == "US"
 
     def test_aggregate_names_cannot_sneak_through(self):
-        """All known aggregate names must be rejected."""
         from pipeline.normalize import is_aggregate_partner
         aggregates = [
             "World", "WORLD", "world", "Total", "TOTAL",
@@ -1036,7 +897,6 @@ class TestSelfFalsification:
             )
 
     def test_aggregate_codes_cannot_sneak_through(self):
-        """Aggregate ISO codes must be rejected."""
         from pipeline.normalize import is_aggregate_partner
         for code in ["XX", "XZ", "WL", "W0", "__AGGREGATE__", "__UNKNOWN__"]:
             assert is_aggregate_partner(code), (
@@ -1044,7 +904,6 @@ class TestSelfFalsification:
             )
 
     def test_normalization_removes_self_trade(self):
-        """Self-trade records must be removed during normalization."""
         from pipeline.schema import BilateralRecord
         from pipeline.normalize import normalize_records
         records = [
@@ -1059,7 +918,6 @@ class TestSelfFalsification:
         assert audit.self_trades_removed >= 1
 
     def test_normalization_removes_zero_values(self):
-        """Zero-value records must be removed."""
         from pipeline.schema import BilateralRecord
         from pipeline.normalize import normalize_records
         records = [
@@ -1074,68 +932,52 @@ class TestSelfFalsification:
         assert audit.zero_values_removed >= 1
 
     def test_stale_manifest_detected(self):
-        """If manifest hash doesn't match file, warning is logged."""
+        """_verify_manifest must not raise on a file that matches no manifest entry."""
         from pipeline.ingest.sipri import _verify_manifest
-        # Create a temp file whose hash won't match any manifest
         tmp = tempfile.NamedTemporaryFile(
             mode="w", suffix=".csv", delete=False, encoding="utf-8"
         )
         tmp.write("fake data\n")
         tmp.flush()
         tmp.close()
-        # _verify_manifest should handle gracefully (return None for non-matching)
         result = _verify_manifest(Path(tmp.name))
         os.unlink(tmp.name)
-        # If manifest exists but file is different, result should be None or contain warning
-        # This is a defensive check — the function should not crash
 
     def test_source_of_truth_is_raw(self):
         """Pipeline must read from data/raw/, not data/processed/."""
         from pipeline.config import RAW_DIR, STAGING_DIR, VALIDATED_DIR
         from pipeline.ingest.sipri import SIPRI_CANONICAL_FILE
-        # Canonical file must be in raw dir
         canonical_path = RAW_DIR / "sipri" / SIPRI_CANONICAL_FILE
         assert canonical_path.parent.parts[-2] == "raw", (
             f"SIPRI canonical file not in raw/ directory: {canonical_path}"
         )
-        # processed/ should not be referenced as source
         assert "processed" not in str(RAW_DIR)
         assert "processed" not in str(canonical_path)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: ENTRYPOINT / EXECUTION GUARANTEE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEntrypointGuarantee:
-    """Verify execution paths are unambiguous."""
-
     def test_single_production_entrypoint(self):
         """run_pipeline in orchestrator.py is the only production entrypoint."""
         from pipeline.orchestrator import run_pipeline
         assert callable(run_pipeline)
 
     def test_orchestrator_has_main(self):
-        """Orchestrator has a CLI main() function."""
         from pipeline.orchestrator import main
         assert callable(main)
 
     def test_smoke_test_is_clearly_labeled(self):
-        """Smoke test script has 'smoke' in its name and docstring."""
         script = PROJECT_ROOT / "scripts" / "smoke_test.py"
         assert script.is_file()
         content = script.read_text()
         assert "smoke" in content.lower()
 
     def test_manifest_generator_is_clearly_labeled(self):
-        """Manifest generator is clearly a utility, not a runner."""
         script = PROJECT_ROOT / "scripts" / "generate_manifest.py"
         assert script.is_file()
         content = script.read_text()
         assert "manifest" in content.lower()
 
     def test_no_if_name_main_in_ingest_modules(self):
-        """Ingestion modules should not have __main__ blocks."""
         ingest_dir = PROJECT_ROOT / "pipeline" / "ingest"
         for py_file in ingest_dir.glob("*.py"):
             if py_file.name == "__init__.py":
@@ -1147,15 +989,10 @@ class TestEntrypointGuarantee:
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 10: REFERENCE DATA REGRESSION ANCHORS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestReferenceDataAnchors:
-    """Pin known-good output values as regression anchors.
+    """Known-good outputs pinned as regression anchors.
 
-    If any of these change, the pipeline logic or raw data has been
-    modified. Both require explicit acknowledgment.
+    A change here means the raw data or the pipeline logic changed.
     """
 
     @pytest.fixture(autouse=True)
@@ -1179,7 +1016,6 @@ class TestReferenceDataAnchors:
 
     @pytest.mark.parametrize("country_code", ["JP", "DE", "FR", "US", "GB", "SE", "PL"])
     def test_reference_hash(self, country_code):
-        """Dataset hash matches known-good reference."""
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri(country_code)
         assert ds is not None, f"{country_code} must produce data"
@@ -1192,7 +1028,6 @@ class TestReferenceDataAnchors:
 
     @pytest.mark.parametrize("country_code", ["JP", "DE", "FR", "US", "GB", "SE", "PL"])
     def test_reference_partner_count(self, country_code):
-        """Partner count matches known-good reference."""
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri(country_code)
         assert ds is not None
@@ -1204,7 +1039,6 @@ class TestReferenceDataAnchors:
 
     @pytest.mark.parametrize("country_code", ["JP", "DE", "FR", "US", "GB", "SE", "PL"])
     def test_reference_total_tiv(self, country_code):
-        """Total TIV matches known-good reference within tolerance."""
         from pipeline.ingest.sipri import ingest_sipri
         ds, _ = ingest_sipri(country_code)
         assert ds is not None
@@ -1215,20 +1049,13 @@ class TestReferenceDataAnchors:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 10: OUTPUT TRUTHFULNESS HARDENING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOutputTruthfulness:
-    """Verify that API-facing outputs never silently strip truthfulness metadata.
+    """API outputs must carry data-quality metadata alongside scores.
 
-    If a consumer can receive axis scores without visibility into data quality
-    degradation, the output is misleading. These tests enforce that all output
-    paths carry the minimum truthfulness envelope.
+    A score shown without its degradation flags is misleading.
     """
 
     def test_axis_result_to_dict_includes_quality_flags(self):
-        """AxisResult.to_dict() MUST include data_quality_flags."""
         from backend.axis_result import AxisResult
         r = AxisResult(
             country="JP", axis_id=4, axis_slug="defense",
@@ -1245,7 +1072,6 @@ class TestOutputTruthfulness:
         )
 
     def test_axis_result_to_dict_includes_severity(self):
-        """AxisResult.to_dict() MUST include degradation_severity."""
         from backend.axis_result import AxisResult
         r = AxisResult(
             country="DE", axis_id=1, axis_slug="financial",
@@ -1259,7 +1085,6 @@ class TestOutputTruthfulness:
         assert isinstance(d["degradation_severity"], (int, float))
 
     def test_axis_result_to_dict_includes_constraints(self):
-        """AxisResult.to_dict() MUST include axis_constraints."""
         from backend.axis_result import AxisResult
         r = AxisResult(
             country="FR", axis_id=2, axis_slug="energy",
@@ -1274,7 +1099,6 @@ class TestOutputTruthfulness:
         assert "value_type" in d["axis_constraints"]
 
     def test_composite_to_dict_includes_interpretation(self):
-        """CompositeResult.to_dict() MUST include interpretation metadata."""
         from backend.axis_result import AxisResult, CompositeResult
         axes = []
         for i, slug in enumerate(["financial", "energy", "technology",
@@ -1307,7 +1131,6 @@ class TestOutputTruthfulness:
     def test_composite_tier4_nullification_enforced(self):
         """TIER_4 countries MUST have composite_adjusted=NULL and exclude_from_rankings=TRUE."""
         from backend.severity import enforce_output_integrity
-        # Simulate a TIER_4 output that violates nullification
         fake_output = {
             "country": "XX",
             "strict_comparability_tier": "TIER_4",
@@ -1337,7 +1160,6 @@ class TestOutputTruthfulness:
         )
 
     def test_validate_check_13_exists_and_callable(self):
-        """CHECK 13 (output_plausibility_check) must exist in ALL_CHECKS."""
         from pipeline.validate import ALL_CHECKS
         names = [c.__name__ for c in ALL_CHECKS]
         assert "check_output_plausibility" in names, (
@@ -1345,10 +1167,8 @@ class TestOutputTruthfulness:
         )
 
     def test_validate_check_13_returns_annotations(self):
-        """CHECK 13 must produce a ValidationResult with status."""
         from pipeline.schema import BilateralRecord, BilateralDataset
         from pipeline.validate import check_output_plausibility, ValidationResult
-        # Build a minimal dataset
         records = [
             BilateralRecord(
                 reporter="JP", partner="US", year=2020, value=100.0,

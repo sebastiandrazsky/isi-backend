@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — UN Comtrade Parser: Bilateral Trade Data for Non-EU Countries
+"""ISI v1.1 parser for UN Comtrade bulk downloads (non-EU bilateral trade).
 
-Parses UN Comtrade bulk download CSV files into the same normalized flat
-format used by the existing Eurostat Comext pipelines. This allows the
-global axis computations (Technology, Critical Inputs) to consume Comtrade
-data with identical schema expectations.
+Writes the same flat format as the Eurostat Comext pipelines, so the global
+axis scripts can read Comtrade data with the same schema.
 
 UN Comtrade CSV schema (bulk download):
   Classification, Year, Period, PeriodDesc, AggLevel,
@@ -18,17 +16,10 @@ UN Comtrade CSV schema (bulk download):
 
 Output (normalized flat CSV):
   reporter,partner,product_code,hs_level,year,value
-  (matching the Comext flat file schema expected by tech/critical_inputs scripts)
 
-Country code handling:
-  - Comtrade uses ISO-3 numeric codes (ReporterCode) and ISO-3 alpha (ReporterISO)
-  - We convert to ISO-2 alpha using the mapping table
-  - Partners with ISO-2 = "XX" or unmapped are preserved as-is
-    (they represent aggregates like "World" and are filtered downstream)
-
-Scope:
-  This parser processes ALL reporters and partners in the input file.
-  Scope filtering to Phase 1 countries happens downstream.
+ISO-3 alpha codes (ReporterISO, PartnerISO) are mapped to ISO-2 through
+ISO3_TO_ISO2. Unmapped codes, including aggregates such as World, pass
+through unchanged and are filtered downstream, as is the Phase 1 scope.
 
 Constraint spec references:
   - Section 7.4 (HS-6 granularity limitation for non-EU)
@@ -46,8 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# ISO-3 alpha → ISO-2 alpha mapping for Phase 1 + common partners
-# This covers reporters AND partners that may appear in Comtrade data.
+# Phase 1 reporters plus common partners. Codes not listed pass through.
 ISO3_TO_ISO2: dict[str, str] = {
     # Phase 1 expansion countries
     "AUS": "AU",
@@ -57,7 +47,7 @@ ISO3_TO_ISO2: dict[str, str] = {
     "KOR": "KR",
     "NOR": "NO",
     "USA": "US",
-    # Common trade partners (for partner column resolution)
+    # EU-27 partners
     "DEU": "DE",
     "FRA": "FR",
     "ITA": "IT",
@@ -84,7 +74,7 @@ ISO3_TO_ISO2: dict[str, str] = {
     "CYP": "CY",
     "LUX": "LU",
     "MLT": "MT",
-    "GRC": "GR",  # Greece: ISO-3 GRC → ISO-2 GR (not Eurostat "EL")
+    "GRC": "GR",  # ISO-2 GR, not the Eurostat "EL"
     # Major non-EU trade partners
     "TWN": "TW",
     "SGP": "SG",
@@ -157,13 +147,11 @@ def parse_comtrade_bulk(
         for row in reader:
             stats["rows_read"] += 1
 
-            # Flow filter (imports only by default)
             flow_code = row.get("FlowCode", row.get("flowCode", ""))
             if flow_filter and str(flow_code) not in (flow_filter, _flow_code_numeric(flow_filter)):
                 stats["rows_filtered_flow"] += 1
                 continue
 
-            # Year filter
             year_str = row.get("Year", row.get("year", ""))
             try:
                 year = int(year_str)
@@ -173,7 +161,6 @@ def parse_comtrade_bulk(
                 stats["rows_filtered_year"] += 1
                 continue
 
-            # HS code filter
             cmd_code = row.get("CmdCode", row.get("cmdCode", "")).strip()
             if hs_codes:
                 matched = False
@@ -185,7 +172,6 @@ def parse_comtrade_bulk(
                     stats["rows_filtered_hs"] += 1
                     continue
 
-            # Country code resolution
             reporter_iso3 = row.get("ReporterISO", row.get("reporterISO", "")).strip()
             partner_iso3 = row.get("PartnerISO", row.get("partnerISO", "")).strip()
 
@@ -195,7 +181,6 @@ def parse_comtrade_bulk(
             if reporter_iso2 == reporter_iso3 and len(reporter_iso3) == 3:
                 stats["rows_unmapped_reporter"] += 1
 
-            # Value resolution (prefer PrimaryValue, fallback Cifvalue)
             value_str = row.get("PrimaryValue", row.get("primaryValue", ""))
             if not value_str or value_str.strip() == "":
                 value_str = row.get("Cifvalue", row.get("cifvalue", "0"))
@@ -229,21 +214,16 @@ def parse_comtrade_bulk(
 
 
 def _flow_code_numeric(flow_str: str) -> str:
-    """Map flow letter to Comtrade numeric code."""
     return {"M": "1", "X": "2", "R": "3"}.get(flow_str, flow_str)
 
-
-# ---------------------------------------------------------------------------
-# Axis-specific entry points
-# ---------------------------------------------------------------------------
 
 def parse_comtrade_for_tech(
     input_path: Path | None = None,
     output_dir: Path | None = None,
 ) -> Path:
-    """Parse Comtrade data for Technology axis (HS 8541, 8542 — semiconductors).
+    """Parse semiconductor imports (HS 8541, 8542) for the technology axis.
 
-    Uses HS-6 level. LIM-002 applies: CN8 granularity not available.
+    HS-6 only, so LIM-002 applies.
     """
     if input_path is None:
         input_path = (
@@ -276,10 +256,9 @@ def parse_comtrade_for_critical_inputs(
     input_path: Path | None = None,
     output_dir: Path | None = None,
 ) -> Path:
-    """Parse Comtrade data for Critical Inputs axis.
+    """Parse critical materials imports for the critical inputs axis.
 
-    Uses HS-6 level. Material group mapping must use HS-6 prefixes
-    since CN8 is not available. LIM-002 applies.
+    HS-6 only, so material groups come from HS-6 prefixes (LIM-002).
     """
     if input_path is None:
         input_path = (
@@ -295,14 +274,13 @@ def parse_comtrade_for_critical_inputs(
     print(f"  Input:  {input_path}")
     print(f"  Output: {out_path}")
 
-    # No HS filter — the raw file should already be pre-filtered to
-    # critical materials HS codes. If not, a mapping filter is applied
-    # downstream.
+    # No HS filter: the raw file should already be limited to critical
+    # materials codes, and the axis script drops unmapped codes anyway.
     stats = parse_comtrade_bulk(
         input_path=input_path,
         output_path=out_path,
         flow_filter="M",
-        hs_codes=None,  # rely on pre-filtered raw file
+        hs_codes=None,
         hs_level=6,
         year_range=(2022, 2024),
     )
@@ -315,11 +293,10 @@ def parse_comtrade_for_energy(
     input_path: Path | None = None,
     output_dir: Path | None = None,
 ) -> Path:
-    """Parse Comtrade data for Energy axis (fuel imports).
+    """Parse fuel imports for the energy axis.
 
-    Energy axis uses fuel-category trade flows.
-    HS codes: 2701 (coal), 2709 (crude oil), 2710 (petroleum products),
-              2711 (natural gas), 2716 (electricity).
+    HS 2701 coal, 2709 crude oil, 2710 petroleum products, 2711 natural gas,
+    2716 electricity.
     """
     if input_path is None:
         input_path = (

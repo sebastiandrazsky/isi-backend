@@ -1,14 +1,5 @@
-"""
-tests/test_reality_conflicts.py — Tests for Reality Conflict Detection Engine
-
-Covers Section 3 of the Institutionalization Pass:
-    - Governance-alignment mismatch detection
-    - Confidence-alignment mismatch detection
-    - Usability-alignment mismatch detection
-    - Ranking eligibility divergence detection
-    - Full detection engine integration
-    - Export integration (reality_conflicts key in country JSON)
-    - Invariant enforcement for reality conflicts (RC-001, RC-002, RC-003)
+"""Reality conflict detection (internal governance vs external alignment), its
+export wiring, and invariants RC-001 to RC-003.
 """
 
 from __future__ import annotations
@@ -17,14 +8,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.1: CONFLICT TYPES AND SEVERITY
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestConflictClassifications:
-    """Tests for conflict type and severity enumerations."""
-
     def test_conflict_severity_values(self):
         from backend.reality_conflicts import ConflictSeverity
         assert ConflictSeverity.WARNING == "WARNING"
@@ -69,14 +53,7 @@ class TestConflictClassifications:
         assert "resolution_guidance" in record
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.2: GOVERNANCE-ALIGNMENT MISMATCH
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestGovernanceAlignmentMismatch:
-    """Tests for governance tier vs external alignment conflicts."""
-
     def test_fully_comparable_divergent_is_critical(self):
         from backend.reality_conflicts import detect_governance_alignment_mismatch
         conflicts = detect_governance_alignment_mismatch(
@@ -113,7 +90,7 @@ class TestGovernanceAlignmentMismatch:
         assert len(conflicts) == 0
 
     def test_low_confidence_divergent_no_conflict(self):
-        """LOW_CONFIDENCE + DIVERGENT is not a conflict — already degraded."""
+        """LOW_CONFIDENCE + DIVERGENT is not a conflict: the tier is already degraded."""
         from backend.reality_conflicts import detect_governance_alignment_mismatch
         conflicts = detect_governance_alignment_mismatch(
             "MT", "LOW_CONFIDENCE", "DIVERGENT", 3,
@@ -135,14 +112,7 @@ class TestGovernanceAlignmentMismatch:
         assert len(conflicts) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.3: CONFIDENCE-ALIGNMENT MISMATCH
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestConfidenceAlignmentMismatch:
-    """Tests for high internal confidence vs divergent external alignment."""
-
     def test_high_confidence_divergent_is_error(self):
         from backend.reality_conflicts import detect_confidence_alignment_mismatch
         conflicts = detect_confidence_alignment_mismatch(
@@ -182,14 +152,7 @@ class TestConfidenceAlignmentMismatch:
         assert len(conflicts) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.4: USABILITY-ALIGNMENT MISMATCH
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestUsabilityAlignmentMismatch:
-    """Tests for decision usability vs empirical alignment conflicts."""
-
     def test_trusted_contradicted_is_critical(self):
         from backend.reality_conflicts import detect_usability_alignment_mismatch
         conflicts = detect_usability_alignment_mismatch(
@@ -237,14 +200,7 @@ class TestUsabilityAlignmentMismatch:
         assert len(conflicts) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.5: RANKING ELIGIBILITY DIVERGENCE
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestRankingEligibilityDivergence:
-    """Tests for ranking-eligible countries with divergent alignment."""
-
     def test_ranking_eligible_divergent_is_error(self):
         from backend.reality_conflicts import detect_ranking_eligibility_divergence
         conflicts = detect_ranking_eligibility_divergence(
@@ -276,14 +232,7 @@ class TestRankingEligibilityDivergence:
         assert len(conflicts) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.6: FULL DETECTION ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestDetectRealityConflicts:
-    """Tests for the main detect_reality_conflicts() engine."""
-
     def _make_governance(
         self,
         tier: str = "FULLY_COMPARABLE",
@@ -333,8 +282,6 @@ class TestDetectRealityConflicts:
         assert result["has_critical"] is False
 
     def test_full_conflict_scenario(self):
-        """FULLY_COMPARABLE + ranking_eligible + high confidence + DIVERGENT
-        should produce multiple conflicts."""
         from backend.reality_conflicts import detect_reality_conflicts
         result = detect_reality_conflicts(
             "DE",
@@ -350,7 +297,7 @@ class TestDetectRealityConflicts:
                 n_divergent=3,
             ),
         )
-        # Should have:
+        # Expected:
         # 1. GOVERNANCE_ALIGNMENT_MISMATCH (CRITICAL)
         # 2. CONFIDENCE_ALIGNMENT_MISMATCH (ERROR)
         # 3. RANKING_ELIGIBILITY_DIVERGENCE (ERROR)
@@ -423,7 +370,7 @@ class TestDetectRealityConflicts:
                 overall="STRONGLY_ALIGNED", n_compared=4,
             ),
         )
-        # Should have a WARNING for NON_COMPARABLE + STRONGLY_ALIGNED
+        # NON_COMPARABLE + STRONGLY_ALIGNED is a WARNING.
         assert result["n_warnings"] >= 1
         assert any(
             c["conflict_type"] == "GOVERNANCE_ALIGNMENT_MISMATCH"
@@ -431,14 +378,7 @@ class TestDetectRealityConflicts:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.7: INVARIANT ENFORCEMENT (RC-001, RC-002, RC-003)
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestRealityConflictInvariants:
-    """Tests for reality conflict invariants in invariants.py."""
-
     def test_reality_conflict_invariant_type_exists(self):
         from backend.invariants import InvariantType, VALID_INVARIANT_TYPES
         assert hasattr(InvariantType, "REALITY_CONFLICT")
@@ -481,7 +421,6 @@ class TestRealityConflictInvariants:
         assert rc001[0]["severity"] == "CRITICAL"
 
     def test_rc001_passes_when_conflict_present(self):
-        """RC-001: No violation when reality_conflicts block correctly contains the conflict."""
         from backend.invariants import check_reality_conflict_invariants
         violations = check_reality_conflict_invariants(
             country="DE",
@@ -594,7 +533,6 @@ class TestRealityConflictInvariants:
         assert rc003[0]["severity"] == "CRITICAL"
 
     def test_rc_no_violations_when_aligned(self):
-        """No RC violations when governance and alignment agree."""
         from backend.invariants import check_reality_conflict_invariants
         violations = check_reality_conflict_invariants(
             country="DE",
@@ -611,26 +549,20 @@ class TestRealityConflictInvariants:
         assert len(violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.8: EXPORT INTEGRATION
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestExportIntegration:
-    """Tests for reality_conflicts wiring into export_snapshot.py."""
+    """reality_conflicts wiring in export_snapshot.py."""
 
     def test_compute_reality_conflicts_helper_exists(self):
         from backend.export_snapshot import _compute_reality_conflicts
         assert callable(_compute_reality_conflicts)
 
     def test_compute_reality_conflicts_graceful_error(self):
-        """Helper should not raise on bad input."""
         from backend.export_snapshot import _compute_reality_conflicts
         result = _compute_reality_conflicts(
             "INVALID",
             governance={},
         )
-        # Should return structured result, not raise
+        # Bad input returns a structured result instead of raising.
         assert "country" in result
         assert "n_conflicts" in result or "error" in result
 
@@ -646,10 +578,7 @@ class TestExportIntegration:
         assert result["n_conflicts"] == 0
 
     def test_build_country_json_has_reality_conflicts_key(self):
-        """build_country_json() must include 'reality_conflicts' in output."""
         from backend.export_snapshot import build_country_json
-        # Need to construct minimal valid input
-        # DE is a known EU27 country
         all_scores = {i: {"DE": 0.5} for i in range(1, 7)}
         result = build_country_json(
             country="DE",
@@ -680,18 +609,9 @@ class TestExportIntegration:
         assert rc["conflicts"] == []
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3.9: ASSESS_COUNTRY_INVARIANTS INTEGRATION
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestAssessCountryInvariantsIntegration:
-    """Tests that reality conflict invariants are wired into assess_country_invariants."""
-
     def test_reality_conflicts_block_param_accepted(self):
-        """assess_country_invariants accepts reality_conflicts_block param."""
         from backend.invariants import assess_country_invariants
-        # Should not raise
         result = assess_country_invariants(
             country="DE",
             axis_scores={i: 0.5 for i in range(1, 7)},
@@ -716,7 +636,6 @@ class TestAssessCountryInvariantsIntegration:
         assert "n_violations" in result
 
     def test_rc_invariants_fire_in_assess(self):
-        """RC invariants fire through assess_country_invariants when conditions met."""
         from backend.invariants import assess_country_invariants
         result = assess_country_invariants(
             country="DE",
@@ -756,7 +675,7 @@ class TestAssessCountryInvariantsIntegration:
                 "authority_conflicts": [],
                 "alignment_confidence": 0.5,
             },
-            reality_conflicts_block=None,  # no block → should fire RC-001
+            reality_conflicts_block=None,  # no block, so RC-001 should fire
         )
         rc_violations = [
             v for v in result["violations"]

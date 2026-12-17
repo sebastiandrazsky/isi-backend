@@ -1,28 +1,8 @@
-"""
-backend.invariants — Structural Invariants Engine
+"""Structural invariant checks for ISI outputs.
 
-SYSTEM 1: Detects when the system produces internally inconsistent outputs,
-even when all computations are technically correct.
-
-Three classes of invariants:
-    1. CROSS_AXIS — logical contradictions across axes
-    2. GOVERNANCE — governance output consistency
-    3. TEMPORAL — cross-version snapshot consistency
-
-Each violation produces a structured record with:
-    invariant_id, type, severity, description, affected_country, evidence
-
-Design contract:
-    - Invariant checks are PURE FUNCTIONS — no side effects.
-    - All checks are deterministic and auditable.
-    - CRITICAL violations automatically downgrade DecisionUsabilityClass.
-    - Invariant results are attached to country JSON and ISI export.
-    - This module does NOT modify scores.
-
-Honesty note:
-    Invariants verify INTERNAL CONSISTENCY, not external validity.
-    A system can be perfectly internally consistent and still wrong.
-    Invariants catch structural anomalies — they do not validate truth.
+Checks are pure functions that return violation records and never modify
+scores. They test internal consistency only, so output can pass every
+check and still be wrong.
 """
 
 from __future__ import annotations
@@ -30,12 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INVARIANT TYPES AND SEVERITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class InvariantType:
-    """Classification of invariant checks."""
     CROSS_AXIS = "CROSS_AXIS"
     GOVERNANCE = "GOVERNANCE"
     TEMPORAL = "TEMPORAL"
@@ -65,7 +40,6 @@ VALID_INVARIANT_TYPES = frozenset({
 
 
 class InvariantSeverity:
-    """Severity of an invariant violation."""
     WARNING = "WARNING"
     ERROR = "ERROR"
     CRITICAL = "CRITICAL"
@@ -78,12 +52,7 @@ VALID_SEVERITIES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INVARIANT REGISTRY — every invariant has a unique ID and rule
-# ═══════════════════════════════════════════════════════════════════════════
-
 INVARIANT_REGISTRY: list[dict[str, str]] = [
-    # ── Cross-Axis Invariants ──
     {
         "invariant_id": "CA-001",
         "type": InvariantType.CROSS_AXIS,
@@ -123,7 +92,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "different constructs should not produce identical values."
         ),
     },
-    # ── Governance Consistency Invariants ──
     {
         "invariant_id": "GOV-001",
         "type": InvariantType.GOVERNANCE,
@@ -178,7 +146,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "must not be FULLY_COMPARABLE or PARTIALLY_COMPARABLE."
         ),
     },
-    # ── Temporal / Snapshot Invariants ──
     {
         "invariant_id": "TEMP-001",
         "type": InvariantType.TEMPORAL,
@@ -206,7 +173,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "axis confidence change, inversion change, or severity change."
         ),
     },
-    # ── External Validity Invariants ──
     {
         "invariant_id": "EXT-001",
         "type": InvariantType.EXTERNAL_VALIDITY,
@@ -249,7 +215,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "that country is empirically suspect."
         ),
     },
-    # ── Construct Enforcement Invariants (Final Hardening) ──
     {
         "invariant_id": "CE-INV-001",
         "type": InvariantType.CONSTRUCT_ENFORCEMENT,
@@ -292,7 +257,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "decision usability of TRUSTED_COMPARABLE."
         ),
     },
-    # ── Failure Visibility Invariants (Institutionalization Pass) ──
     {
         "invariant_id": "FV-001",
         "type": InvariantType.FAILURE_VISIBILITY,
@@ -312,7 +276,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "decision_usability_class. DO_NOT_USE → INVALID_FOR_COMPARISON."
         ),
     },
-    # ── Authority Consistency Invariants (Institutionalization Pass) ──
     {
         "invariant_id": "AUTH-001",
         "type": InvariantType.AUTHORITY_CONSISTENCY,
@@ -333,7 +296,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "Any deviation is a hierarchy violation."
         ),
     },
-    # ── Reality Conflict Invariants (Institutionalization Pass) ──
     {
         "invariant_id": "RC-001",
         "type": InvariantType.REALITY_CONFLICT,
@@ -365,7 +327,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "as a CRITICAL reality conflict."
         ),
     },
-    # ── Pipeline Integrity Invariants (Final Closure Pass) ──
     {
         "invariant_id": "INV-PIPELINE-001",
         "type": InvariantType.PIPELINE_INTEGRITY,
@@ -419,7 +380,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "but is never called is decorative."
         ),
     },
-    # ── Runtime Invariants (Production Hardening Pass) ──
     {
         "invariant_id": "INV-RUNTIME-001",
         "type": InvariantType.RUNTIME,
@@ -463,7 +423,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
             "is structurally incomplete."
         ),
     },
-    # ── Endgame Pass v2: Epistemic Monotonicity Invariants ──
     {
         "invariant_id": "EMI-001",
         "type": InvariantType.EPISTEMIC_MONOTONICITY,
@@ -558,10 +517,6 @@ INVARIANT_REGISTRY: list[dict[str, str]] = [
 ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# VIOLATION CONSTRUCTOR
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _violation(
     invariant_id: str,
     inv_type: str,
@@ -570,7 +525,6 @@ def _violation(
     country: str,
     evidence: dict[str, Any],
 ) -> dict[str, Any]:
-    """Construct a canonical invariant violation record."""
     return {
         "invariant_id": invariant_id,
         "type": inv_type,
@@ -580,10 +534,6 @@ def _violation(
         "evidence": evidence,
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CROSS-AXIS INVARIANT CHECKS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def check_cross_axis_invariants(
     country: str,
@@ -606,13 +556,11 @@ def check_cross_axis_invariants(
     if len(present) < 3:
         return violations  # Not enough data for cross-axis checks
 
-    # ── CA-001: Logistics divergence from goods-based axes ──
     logistics = axis_scores.get(6)
     goods_axes = [axis_scores.get(a) for a in (2, 3, 5)]
     goods_valid = [s for s in goods_axes if s is not None]
     if logistics is not None and len(goods_valid) >= 2:
         goods_mean = sum(goods_valid) / len(goods_valid)
-        # If logistics is > 2x goods mean and goods mean is very low
         if goods_mean < 0.10 and logistics > 0.30:
             violations.append(_violation(
                 invariant_id="CA-001",
@@ -631,7 +579,6 @@ def check_cross_axis_invariants(
                 },
             ))
 
-    # ── CA-002: Producer country high-import anomaly ──
     if governance_result:
         inverted_axes = governance_result.get("producer_inverted_axes", [])
         for ax_id in inverted_axes:
@@ -655,7 +602,6 @@ def check_cross_axis_invariants(
                     },
                 ))
 
-    # ── CA-003: Low axis majority with high composite ──
     all_scores = [v for v in present.values()]
     if len(all_scores) >= 4:
         n_low = sum(1 for s in all_scores if s < 0.15)
@@ -678,7 +624,6 @@ def check_cross_axis_invariants(
                 },
             ))
 
-    # ── CA-004: Uniform score anomaly ──
     if len(all_scores) == 6:
         score_range = max(all_scores) - min(all_scores)
         if score_range < 0.02:
@@ -702,10 +647,6 @@ def check_cross_axis_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# GOVERNANCE CONSISTENCY INVARIANT CHECKS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_governance_invariants(
     country: str,
     governance_result: dict[str, Any],
@@ -728,13 +669,11 @@ def check_governance_invariants(
     n_inverted = governance_result.get("n_producer_inverted_axes", 0)
     mean_conf = governance_result.get("mean_axis_confidence", 0)
 
-    # Import thresholds
     from backend.governance import (
         MAX_INVERTED_AXES_FOR_COMPARABLE,
         MIN_MEAN_CONFIDENCE_FOR_RANKING,
     )
 
-    # ── GOV-001: ranking_eligible only for FULLY or PARTIALLY ──
     if ranking_eligible and tier not in ("FULLY_COMPARABLE", "PARTIALLY_COMPARABLE"):
         violations.append(_violation(
             invariant_id="GOV-001",
@@ -751,7 +690,6 @@ def check_governance_invariants(
             },
         ))
 
-    # ── GOV-002: cross_country_comparable with excessive inversions ──
     if comparable and n_inverted > MAX_INVERTED_AXES_FOR_COMPARABLE:
         violations.append(_violation(
             invariant_id="GOV-002",
@@ -769,7 +707,6 @@ def check_governance_invariants(
             },
         ))
 
-    # ── GOV-003: LOW_CONFIDENCE or NON_COMPARABLE must not be ranking-eligible ──
     if ranking_eligible and tier in ("LOW_CONFIDENCE", "NON_COMPARABLE"):
         violations.append(_violation(
             invariant_id="GOV-003",
@@ -786,7 +723,6 @@ def check_governance_invariants(
             },
         ))
 
-    # ── GOV-004: composite_defensible + NON_COMPARABLE ──
     if composite_defensible and tier == "NON_COMPARABLE":
         violations.append(_violation(
             invariant_id="GOV-004",
@@ -803,7 +739,6 @@ def check_governance_invariants(
             },
         ))
 
-    # ── GOV-005: confidence–tier mismatch ──
     if (tier == "FULLY_COMPARABLE"
             and mean_conf < MIN_MEAN_CONFIDENCE_FOR_RANKING):
         violations.append(_violation(
@@ -823,7 +758,6 @@ def check_governance_invariants(
             },
         ))
 
-    # ── GOV-006: sanctions flag but high tier ──
     axis_confs = governance_result.get("axis_confidences", [])
     has_sanctions = False
     for ac in axis_confs:
@@ -850,10 +784,6 @@ def check_governance_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TEMPORAL / SNAPSHOT INVARIANT CHECKS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_temporal_invariants(
     country: str,
     snapshot_a: dict[str, Any],
@@ -876,7 +806,6 @@ def check_temporal_invariants(
     rank_a = snapshot_a.get("rank")
     rank_b = snapshot_b.get("rank")
 
-    # Extract axis scores
     axes_a: dict[int, float | None] = {}
     axes_b: dict[int, float | None] = {}
     for ax in snapshot_a.get("axes", []):
@@ -884,13 +813,11 @@ def check_temporal_invariants(
     for ax in snapshot_b.get("axes", []):
         axes_b[ax["axis_id"]] = ax.get("score")
 
-    # Extract governance
     gov_a = snapshot_a.get("governance", {})
     gov_b = snapshot_b.get("governance", {})
     tier_a = gov_a.get("governance_tier", "UNKNOWN")
     tier_b = gov_b.get("governance_tier", "UNKNOWN")
 
-    # Compute max axis delta
     max_axis_delta = 0.0
     axis_deltas: dict[int, float] = {}
     for ax_id in range(1, 7):
@@ -902,7 +829,6 @@ def check_temporal_invariants(
             if delta > max_axis_delta:
                 max_axis_delta = delta
 
-    # ── TEMP-001: Large rank shift without input change ──
     if rank_a is not None and rank_b is not None:
         rank_shift = abs(rank_b - rank_a)
         if rank_shift > 5 and max_axis_delta < 0.05:
@@ -924,7 +850,6 @@ def check_temporal_invariants(
                 },
             ))
 
-    # ── TEMP-002: Composite change without axis change ──
     if composite_a is not None and composite_b is not None:
         composite_delta = abs(composite_b - composite_a)
         if composite_delta > 0.02 and max_axis_delta < 0.01:
@@ -947,7 +872,6 @@ def check_temporal_invariants(
                 },
             ))
 
-    # ── TEMP-003: Governance tier change without structural cause ──
     if tier_a != tier_b and tier_a != "UNKNOWN" and tier_b != "UNKNOWN":
         n_inv_a = gov_a.get("n_producer_inverted_axes", 0)
         n_inv_b = gov_b.get("n_producer_inverted_axes", 0)
@@ -955,7 +879,6 @@ def check_temporal_invariants(
         conf_b = gov_b.get("mean_axis_confidence", 0)
         conf_delta = abs(conf_b - conf_a)
 
-        # A tier change without inversion change or confidence change
         if n_inv_a == n_inv_b and conf_delta < 0.05 and max_axis_delta < 0.05:
             violations.append(_violation(
                 invariant_id="TEMP-003",
@@ -981,10 +904,6 @@ def check_temporal_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# UNIFIED INVARIANT ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_external_validity_invariants(
     country: str,
     governance_result: dict[str, Any],
@@ -1008,7 +927,6 @@ def check_external_validity_invariants(
     violations: list[dict[str, Any]] = []
 
     if alignment_result is None:
-        # No external data available — cannot check external validity
         return violations
 
     overall_alignment = alignment_result.get("overall_alignment", "NO_DATA")
@@ -1016,7 +934,6 @@ def check_external_validity_invariants(
     n_divergent = alignment_result.get("n_axes_divergent", 0)
     n_aligned = alignment_result.get("n_axes_aligned", 0)
 
-    # ── EXT-001: Benchmark divergence with HIGH confidence ──
     axis_alignments = alignment_result.get("axis_alignments", [])
     axis_confs = governance_result.get("axis_confidences", [])
     conf_by_axis: dict[int, str] = {
@@ -1049,7 +966,6 @@ def check_external_validity_invariants(
                     },
                 ))
 
-    # ── EXT-002: Trusted-Comparable without empirical grounding ──
     if (decision_usability_class == "TRUSTED_COMPARABLE"
             and n_compared == 0):
         violations.append(_violation(
@@ -1068,11 +984,10 @@ def check_external_validity_invariants(
             },
         ))
 
-    # ── EXT-003: Producer inversion unconfirmed ──
     from backend.governance import PRODUCER_INVERSION_REGISTRY
     producer_info = PRODUCER_INVERSION_REGISTRY.get(country)
     if producer_info and n_compared > 0:
-        # Check if any structural consistency benchmark confirmed the inversion
+        # Any STRUCTURAL_CONSISTENCY comparison with usable data counts as confirmation.
         inversion_confirmed = False
         for aa in axis_alignments:
             for br in aa.get("benchmark_results", []):
@@ -1097,7 +1012,6 @@ def check_external_validity_invariants(
                 },
             ))
 
-    # ── EXT-004: Majority axes divergent ──
     if n_compared >= 2 and n_divergent > n_compared / 2:
         violations.append(_violation(
             invariant_id="EXT-004",
@@ -1120,10 +1034,6 @@ def check_external_validity_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONSTRUCT ENFORCEMENT INVARIANT CHECKS (FINAL HARDENING)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_construct_enforcement_invariants(
     country: str,
     construct_enforcement: dict[str, Any] | None = None,
@@ -1132,7 +1042,7 @@ def check_construct_enforcement_invariants(
     decision_usability_class: str | None = None,
     alignment_result: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Check construct enforcement invariants (Final Hardening Pass).
+    """Check construct enforcement invariants.
 
     These invariants enforce consequences for:
     - Invalid constructs contributing to composites
@@ -1153,13 +1063,11 @@ def check_construct_enforcement_invariants(
     """
     violations: list[dict[str, Any]] = []
 
-    # ── CE-INV-001: No invalid construct in composite ──
     if construct_enforcement:
         composite_blocked = construct_enforcement.get("composite_blocked", False)
         n_invalid = construct_enforcement.get("n_invalid", 0)
         if n_invalid > 0 and not composite_blocked:
-            # Invalid axes exist but composite is NOT blocked —
-            # check if any invalid axis still contributes
+            # Composite is not blocked, so every invalid axis must carry zero weight.
             for ax_result in construct_enforcement.get("per_axis", []):
                 if (ax_result.get("construct_validity_class") == "CONSTRUCT_INVALID"
                         and ax_result.get("weight_factor", 0) > 0):
@@ -1180,13 +1088,11 @@ def check_construct_enforcement_invariants(
                         },
                     ))
 
-    # ── CE-INV-002: Logistics proxy requires alignment ──
     if construct_enforcement:
         for ax_result in construct_enforcement.get("per_axis", []):
             if (ax_result.get("axis_id") == 6
                     and ax_result.get("is_proxy", False)
                     and ax_result.get("construct_validity_class") == "CONSTRUCT_VALID"):
-                # Proxy on Axis 6 marked valid — check if alignment supports this
                 has_alignment_evidence = False
                 if alignment_result:
                     for aa in alignment_result.get("axis_alignments", []):
@@ -1216,7 +1122,6 @@ def check_construct_enforcement_invariants(
                         },
                     ))
 
-    # ── CE-INV-003: No alignment with invalid mapping ──
     if mapping_audit_results and alignment_result:
         for aa in alignment_result.get("axis_alignments", []):
             for br in aa.get("benchmark_results", []):
@@ -1245,7 +1150,6 @@ def check_construct_enforcement_invariants(
                         },
                     ))
 
-    # ── CE-INV-004: Alignment must be stable for high trust ──
     if sensitivity_result and decision_usability_class:
         stability = sensitivity_result.get("stability_class")
         if (stability == "ALIGNMENT_UNSTABLE"
@@ -1269,10 +1173,6 @@ def check_construct_enforcement_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FAILURE VISIBILITY INVARIANT CHECKS (INSTITUTIONALIZATION PASS)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_failure_visibility_invariants(
     country: str,
     visibility_block: dict[str, Any] | None = None,
@@ -1280,8 +1180,8 @@ def check_failure_visibility_invariants(
 ) -> list[dict[str, Any]]:
     """Check failure visibility invariants.
 
-    These invariants ensure that every exported country output
-    includes embedded limitation data that cannot be ignored.
+    These invariants check that every exported country output carries
+    its limitation data.
 
     Args:
         country: ISO-2 code.
@@ -1293,7 +1193,6 @@ def check_failure_visibility_invariants(
     """
     violations: list[dict[str, Any]] = []
 
-    # ── FV-001: Visibility block must be present ──
     if visibility_block is None:
         violations.append(_violation(
             invariant_id="FV-001",
@@ -1311,7 +1210,6 @@ def check_failure_visibility_invariants(
         ))
         return violations  # Can't check FV-002 without a block
 
-    # ── FV-002: Trust level consistent with usability ──
     trust_level = visibility_block.get("trust_level", "UNKNOWN")
     if (trust_level == "DO_NOT_USE"
             and decision_usability_class is not None
@@ -1335,10 +1233,6 @@ def check_failure_visibility_invariants(
     return violations
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AUTHORITY CONSISTENCY INVARIANT CHECKS (INSTITUTIONALIZATION PASS)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_authority_consistency_invariants(
     country: str,
     alignment_result: dict[str, Any] | None = None,
@@ -1360,7 +1254,6 @@ def check_authority_consistency_invariants(
     if alignment_result is None:
         return violations
 
-    # ── AUTH-001: Structural benchmark contradiction ──
     authority_conflicts = alignment_result.get("authority_conflicts", [])
     for conflict in authority_conflicts:
         if conflict.get("severity") == "CRITICAL":
@@ -1377,14 +1270,12 @@ def check_authority_consistency_invariants(
                 evidence=conflict,
             ))
 
-    # ── AUTH-002: Weighted score must reflect hierarchy ──
     weighted = alignment_result.get("weighted_alignment_score", {})
     composition = weighted.get("weight_composition", {}) if isinstance(weighted, dict) else {}
     if composition:
         structural_w = composition.get("STRUCTURAL", 0)
         high_conf_w = composition.get("HIGH_CONFIDENCE", 0)
         supporting_w = composition.get("SUPPORTING", 0)
-        # If any weight is present, verify it matches the expected values
         if (structural_w > 0 and abs(structural_w - 1.0) > 0.01):
             violations.append(_violation(
                 invariant_id="AUTH-002",
@@ -1446,9 +1337,8 @@ def check_reality_conflict_invariants(
 ) -> list[dict[str, Any]]:
     """Check reality conflict invariants.
 
-    These invariants enforce that when ISI's internal classification
-    contradicts external evidence, the contradiction is STRUCTURALLY
-    surfaced in the country output — not silently swallowed.
+    When ISI's internal classification contradicts external evidence,
+    the contradiction must appear in the country's reality_conflicts block.
 
     Args:
         country: ISO-2 code.
@@ -1470,12 +1360,8 @@ def check_reality_conflict_invariants(
     n_axes_compared = alignment_result.get("n_axes_compared", 0)
     ranking_eligible = governance_result.get("ranking_eligible", False)
 
-    # ── RC-001: Governance-alignment reality conflict ──
-    # If governance is high trust and alignment is divergent,
-    # the reality_conflicts block MUST contain the conflict
     high_trust = governance_tier in ("FULLY_COMPARABLE", "PARTIALLY_COMPARABLE")
     if (high_trust and overall_alignment == "DIVERGENT" and n_axes_compared > 0):
-        # Check that reality_conflicts_block actually captured this
         if reality_conflicts_block is None:
             violations.append(_violation(
                 invariant_id="RC-001",
@@ -1495,7 +1381,6 @@ def check_reality_conflict_invariants(
                 },
             ))
         else:
-            # Block exists — verify it contains the conflict
             conflicts = reality_conflicts_block.get("conflicts", [])
             has_gam = any(
                 c.get("conflict_type") == "GOVERNANCE_ALIGNMENT_MISMATCH"
@@ -1521,7 +1406,6 @@ def check_reality_conflict_invariants(
                     },
                 ))
 
-    # ── RC-002: Ranking-eligible with divergent alignment ──
     if (ranking_eligible and overall_alignment == "DIVERGENT"
             and n_axes_compared > 0):
         if reality_conflicts_block is not None:
@@ -1563,11 +1447,10 @@ def check_reality_conflict_invariants(
                 },
             ))
 
-    # ── RC-003: Usability-alignment contradiction ──
     if (decision_usability_class == "TRUSTED_COMPARABLE"
             and n_axes_compared > 0):
         n_divergent = alignment_result.get("n_axes_divergent", 0)
-        # If majority divergent, this is a TRUSTED + CONTRADICTED situation
+        # A divergent majority counts as EMPIRICALLY_CONTRADICTED.
         if n_divergent > n_axes_compared / 2:
             if reality_conflicts_block is None:
                 violations.append(_violation(
@@ -1597,10 +1480,11 @@ def check_pipeline_integrity_invariants(
     truth_result: dict[str, Any] | None = None,
     country_json: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Check pipeline integrity invariants (Final Closure Pass).
+    """Check pipeline integrity invariants.
 
-    These verify that the pipeline, enforcement matrix, and truth resolver
-    are structurally sound — no decorative flags, no conflicting states.
+    Every required layer must produce output, CRITICAL flags must lead to
+    at least one enforcement action, and the truth resolver's final state
+    must be self-consistent and match the export.
 
     Args:
         country: ISO-2 code.
@@ -1613,7 +1497,6 @@ def check_pipeline_integrity_invariants(
     """
     violations: list[dict[str, Any]] = []
 
-    # ── INV-PIPELINE-001: No missing layer outputs ──
     if country_json is not None:
         required_keys = [
             "governance", "decision_usability", "construct_enforcement",
@@ -1634,26 +1517,21 @@ def check_pipeline_integrity_invariants(
                 evidence={"missing_layers": missing},
             ))
 
-    # ── INV-ENFORCEMENT-001: CRITICAL flags must have consequences ──
     if enforcement_result is not None and country_json is not None:
         critical_flags_found = []
 
-        # Check reality_conflicts
         rc = country_json.get("reality_conflicts", {})
         if rc and rc.get("has_critical"):
             critical_flags_found.append("reality_conflicts.has_critical")
 
-        # Check failure_visibility
         fv = country_json.get("failure_visibility", {})
         if fv and fv.get("trust_level") == "DO_NOT_USE":
             critical_flags_found.append("failure_visibility.DO_NOT_USE")
 
-        # Check construct_enforcement
         ce = country_json.get("construct_enforcement", {})
         if ce and not ce.get("composite_producible", True):
             critical_flags_found.append("construct_enforcement.not_producible")
 
-        # Check invariant_assessment
         inv = country_json.get("invariant_assessment", {})
         if inv and inv.get("has_critical"):
             critical_flags_found.append("invariant_assessment.has_critical")
@@ -1677,7 +1555,6 @@ def check_pipeline_integrity_invariants(
                     },
                 ))
 
-    # ── INV-TRUTH-001: No conflicting final states ──
     if truth_result is not None:
         final_tier = truth_result.get("final_governance_tier")
         final_ranking = truth_result.get("final_ranking_eligible")
@@ -1734,7 +1611,6 @@ def check_pipeline_integrity_invariants(
                 },
             ))
 
-    # ── INV-EXPORT-001: Export must reflect truth resolver ──
     if truth_result is not None and country_json is not None:
         tr = country_json.get("truth_resolution")
         if tr is None:
@@ -1750,7 +1626,6 @@ def check_pipeline_integrity_invariants(
                 evidence={},
             ))
         else:
-            # Check composite suppression consistency
             if tr.get("final_composite_suppressed") and country_json.get("isi_composite") is not None:
                 violations.append(_violation(
                     invariant_id="INV-EXPORT-001",
@@ -1774,10 +1649,10 @@ def check_runtime_invariants(
     country: str,
     country_json: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Check runtime invariants (Production Hardening Pass).
+    """Check runtime invariants.
 
     These verify that runtime metadata (pipeline status, versions,
-    runtime_status) is structurally present and consistent.
+    runtime_status) is present and consistent.
 
     Args:
         country: ISO-2 code.
@@ -1791,13 +1666,11 @@ def check_runtime_invariants(
     if country_json is None:
         return violations
 
-    # ── INV-RUNTIME-001: No silent failures ──
     runtime_status = country_json.get("runtime_status")
     if runtime_status is not None:
         degraded = runtime_status.get("degraded_layers", [])
         failed = runtime_status.get("failed_layers", [])
 
-        # Check that layers with error fields are listed as degraded
         for layer_key in [
             "falsification", "decision_usability", "external_validation",
             "construct_enforcement", "alignment_sensitivity",
@@ -1824,7 +1697,6 @@ def check_runtime_invariants(
                         },
                     ))
 
-    # ── INV-RUNTIME-002: Degraded must propagate ──
     if runtime_status is not None:
         pipeline_status = runtime_status.get("pipeline_status")
         degraded = runtime_status.get("degraded_layers", [])
@@ -1863,7 +1735,6 @@ def check_runtime_invariants(
                 },
             ))
 
-    # ── INV-VERSION-001: Versions must be present ──
     version_info = country_json.get("version_info")
     if version_info is None:
         violations.append(_violation(
@@ -1896,7 +1767,6 @@ def check_runtime_invariants(
                 evidence={"missing_versions": missing},
             ))
 
-    # ── INV-EXPORT-002: Runtime status must be included ──
     if runtime_status is None:
         violations.append(_violation(
             invariant_id="INV-EXPORT-002",
@@ -1963,23 +1833,19 @@ def assess_country_invariants(
     """
     all_violations: list[dict[str, Any]] = []
 
-    # Cross-axis checks
     all_violations.extend(
         check_cross_axis_invariants(country, axis_scores, governance_result)
     )
 
-    # Governance consistency checks
     all_violations.extend(
         check_governance_invariants(country, governance_result)
     )
 
-    # Temporal checks (only if both snapshots provided)
     if previous_snapshot is not None and current_snapshot is not None:
         all_violations.extend(
             check_temporal_invariants(country, previous_snapshot, current_snapshot)
         )
 
-    # External validity checks (only if alignment data provided)
     if alignment_result is not None:
         all_violations.extend(
             check_external_validity_invariants(
@@ -1988,7 +1854,6 @@ def assess_country_invariants(
             )
         )
 
-    # Construct enforcement checks (Final Hardening Pass)
     if (construct_enforcement is not None
             or mapping_audit_results is not None
             or sensitivity_result is not None):
@@ -2003,9 +1868,8 @@ def assess_country_invariants(
             )
         )
 
-    # Failure visibility checks (Institutionalization Pass)
-    # Only check if visibility_block was explicitly provided
-    # (None means the caller didn't compute it — backward compatible)
+    # None means the caller built no visibility block. Skip rather than flag
+    # FV-001 so callers written before visibility blocks keep working.
     if visibility_block is not None:
         all_violations.extend(
             check_failure_visibility_invariants(
@@ -2015,7 +1879,6 @@ def assess_country_invariants(
             )
         )
 
-    # Authority consistency checks (Institutionalization Pass)
     if alignment_result is not None:
         all_violations.extend(
             check_authority_consistency_invariants(
@@ -2024,8 +1887,6 @@ def assess_country_invariants(
             )
         )
 
-    # Reality conflict checks (Institutionalization Pass)
-    # Only check if alignment data is available
     if alignment_result is not None:
         all_violations.extend(
             check_reality_conflict_invariants(
@@ -2037,7 +1898,6 @@ def assess_country_invariants(
             )
         )
 
-    # Severity counts
     n_warning = sum(1 for v in all_violations if v["severity"] == InvariantSeverity.WARNING)
     n_error = sum(1 for v in all_violations if v["severity"] == InvariantSeverity.ERROR)
     n_critical = sum(1 for v in all_violations if v["severity"] == InvariantSeverity.CRITICAL)
@@ -2130,15 +1990,11 @@ def get_invariant_summary(
 
 
 def get_invariant_registry() -> list[dict[str, str]]:
-    """Return the full invariant registry."""
     return list(INVARIANT_REGISTRY)
 
 
 def should_downgrade_usability(
     invariant_result: dict[str, Any],
 ) -> bool:
-    """Determine if invariant violations require usability downgrade.
-
-    CRITICAL invariant violations MUST downgrade DecisionUsabilityClass.
-    """
+    """CRITICAL violations always downgrade DecisionUsabilityClass."""
     return invariant_result.get("has_critical", False)

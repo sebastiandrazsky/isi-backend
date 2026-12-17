@@ -1,12 +1,4 @@
-"""
-tests.test_counterfactual_replay — Tests for Counterfactual Audit Replay
-
-Verifies:
-    - build_counterfactual_replay() identifies binding constraints.
-    - Produces minimal change recommendations.
-    - Handles missing data gracefully.
-    - Maps blocked capabilities correctly.
-"""
+"""Tests for build_counterfactual_replay() in backend.audit_replay."""
 
 from __future__ import annotations
 
@@ -15,13 +7,7 @@ from backend.audit_replay import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: BASIC BEHAVIOR
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCounterfactualBasic:
-    """Basic counterfactual replay behavior."""
-
     def test_no_data_is_unanalyzable(self):
         result = build_counterfactual_replay("DE", None)
         assert result["counterfactual_status"] == "UNANALYZABLE"
@@ -40,13 +26,7 @@ class TestCounterfactualBasic:
             assert field in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: BINDING CONSTRAINTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBindingConstraints:
-    """Binding constraints must be correctly identified."""
-
     def test_non_comparable_ranking_blocked(self):
         data = {
             "governance": {
@@ -115,13 +95,7 @@ class TestBindingConstraints:
         assert "high_confidence" in blocked
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: COUNTERFACTUAL RECOMMENDATIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCounterfactualRecommendations:
-    """Counterfactual recommendations must be actionable."""
-
     def test_recommendations_have_difficulty(self):
         data = {
             "governance": {

@@ -1,18 +1,8 @@
-"""
-backend.methodology — Single source of truth for ISI methodology parameters.
+"""Methodology parameters, read from snapshots/registry.json.
 
-THIS IS THE ONLY PLACE where classification thresholds, composite formulas,
-and methodology parameters exist. Both the exporter and the scenario engine
-MUST import from this module. No hardcoded thresholds elsewhere.
-
-Resolves D-6 (dual-source-of-truth for thresholds) permanently.
-
-Design contract:
-    - classify() is the ONLY classification function in the codebase.
-    - compute_composite() is the ONLY composite computation function.
-    - get_methodology() loads frozen, versioned methodology definitions.
-    - get_latest_methodology_version() / get_latest_year() resolve "latest".
-    - No implicit state. No mutability. No runtime modification of registry.
+classify() and compute_composite() are the only implementations of
+classification and the composite score. The exporter and the scenario
+engine both call them, so their results cannot drift apart.
 """
 
 from __future__ import annotations
@@ -24,29 +14,14 @@ from typing import Any
 
 from backend.constants import ROUND_PRECISION  # referenced in docstring
 
-# ---------------------------------------------------------------------------
-# Registry path — relative to this module
-# ---------------------------------------------------------------------------
-
 REGISTRY_PATH: Path = Path(__file__).resolve().parent / "snapshots" / "registry.json"
-
-# ---------------------------------------------------------------------------
-# Registry cache — loaded once, never mutated
-# ---------------------------------------------------------------------------
 
 _registry_cache: dict[str, Any] | None = None
 _latest_version_cache: str | None = None
 
 
-# ---------------------------------------------------------------------------
-# Validation
-# ---------------------------------------------------------------------------
-
 def _validate_methodology_entry(version: str, entry: dict) -> None:
-    """Validate a single methodology entry from the registry.
-
-    Raises ValueError on any structural or logical error.
-    """
+    """Raise ValueError if a registry entry is incomplete or inconsistent."""
     required_keys = {
         "methodology_version", "label", "frozen_at", "latest_year",
         "years_available", "aggregation_rule", "aggregation_formula",
@@ -60,20 +35,18 @@ def _validate_methodology_entry(version: str, entry: dict) -> None:
             f"Methodology '{version}': missing required keys: {sorted(missing)}"
         )
 
-    # axis_count matches axis_slugs
     if entry["axis_count"] != len(entry["axis_slugs"]):
         raise ValueError(
             f"Methodology '{version}': axis_count ({entry['axis_count']}) "
             f"!= len(axis_slugs) ({len(entry['axis_slugs'])})"
         )
 
-    # axis_weights covers all axes
     if set(entry["axis_weights"].keys()) != set(entry["axis_slugs"]):
         raise ValueError(
             f"Methodology '{version}': axis_weights keys do not match axis_slugs"
         )
 
-    # Thresholds are in descending order
+    # classify() returns the first threshold met, so order must be descending.
     thresholds = [t[0] for t in entry["classification_thresholds"]]
     if thresholds != sorted(thresholds, reverse=True):
         raise ValueError(
@@ -87,16 +60,11 @@ def _validate_methodology_entry(version: str, entry: dict) -> None:
                 f"Methodology '{version}': invalid threshold entry: {item}"
             )
 
-    # score_range
     if entry["score_range"] != [0.0, 1.0]:
         raise ValueError(
             f"Methodology '{version}': unexpected score_range: {entry['score_range']}"
         )
 
-
-# ---------------------------------------------------------------------------
-# Loading
-# ---------------------------------------------------------------------------
 
 def _load_registry() -> dict[str, Any]:
     """Load and validate the methodology registry. Cached after first call.
@@ -142,7 +110,6 @@ def _load_registry() -> dict[str, Any]:
         _validate_methodology_entry(version, entry)
         registry[version] = entry
 
-    # Validate latest pointer
     latest = raw["latest"]
     if latest not in registry:
         raise ValueError(
@@ -165,10 +132,6 @@ def reload_registry() -> None:
     _load_registry()
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
 def get_methodology(version: str) -> dict[str, Any]:
     """Get a specific methodology version.
 
@@ -181,13 +144,11 @@ def get_methodology(version: str) -> dict[str, Any]:
 
 
 def get_latest_methodology_version() -> str:
-    """Get the version string of the latest methodology."""
     reg = _load_registry()
     return reg["__latest__"]
 
 
 def get_latest_year() -> int:
-    """Get the latest year from the registry."""
     reg = _load_registry()
     return reg["__latest_year__"]
 
@@ -203,22 +164,16 @@ def get_years_available(methodology_version: str | None = None) -> list[int]:
     return sorted(m["years_available"])
 
 
-# ---------------------------------------------------------------------------
-# Classification — THE ONLY classify() in the codebase
-# ---------------------------------------------------------------------------
-
 def classify(score: float, methodology_version: str | None = None) -> str:
     """Classify a score using thresholds from the specified methodology.
-
-    THIS IS THE ONLY CLASSIFICATION FUNCTION. Both the exporter and the
-    scenario engine MUST call this. No hardcoded thresholds elsewhere.
 
     Args:
         score: A rounded float in [0.0, 1.0].
         methodology_version: Registry version to use. Defaults to latest.
 
     Returns:
-        Classification label string.
+        Label of the highest threshold the score reaches, or the
+        methodology's default_classification if it reaches none.
     """
     if methodology_version is None:
         methodology_version = get_latest_methodology_version()
@@ -229,18 +184,11 @@ def classify(score: float, methodology_version: str | None = None) -> str:
     return m["default_classification"]
 
 
-# ---------------------------------------------------------------------------
-# Composite computation — THE ONLY compute_composite() in the codebase
-# ---------------------------------------------------------------------------
-
 def compute_composite(
     axis_scores: dict[str, float],
     methodology_version: str | None = None,
 ) -> float:
     """Compute composite using the methodology's aggregation rule.
-
-    THIS IS THE ONLY COMPOSITE FUNCTION. Both the exporter and the
-    scenario engine MUST call this. No hardcoded formula elsewhere.
 
     Args:
         axis_scores: Dict mapping ISI axis keys to rounded scores.
@@ -248,7 +196,7 @@ def compute_composite(
         methodology_version: Registry version to use. Defaults to latest.
 
     Returns:
-        Composite score (NOT rounded — caller must round via ROUND_PRECISION).
+        Unrounded composite score. Callers round it to ROUND_PRECISION.
     """
     if methodology_version is None:
         methodology_version = get_latest_methodology_version()
@@ -261,11 +209,10 @@ def compute_composite(
         return sum(axis_scores.values()) / len(axis_scores)
     elif rule == "weighted_arithmetic_mean":
         weights = m["axis_weights"]
-        # Map ISI keys to slugs for weight lookup
         total_weight = 0.0
         weighted_sum = 0.0
         for key, score in axis_scores.items():
-            # Extract slug from key (e.g., "axis_1_financial" → "financial")
+            # Weights are keyed by slug: "axis_1_financial" -> "financial".
             parts = key.split("_", 2)
             slug = parts[2] if len(parts) > 2 else key
             w = weights.get(slug, 1.0)
@@ -278,17 +225,10 @@ def compute_composite(
         raise ValueError(f"Unknown aggregation rule: '{rule}'")
 
 
-# ---------------------------------------------------------------------------
-# Convenience: classification thresholds for backward compatibility
-# ---------------------------------------------------------------------------
-
 def get_classification_thresholds(
     methodology_version: str | None = None,
 ) -> list[tuple[float, str]]:
-    """Get classification thresholds as list of (threshold, label) tuples.
-
-    Useful for tests that need to inspect the threshold values.
-    """
+    """Return classification thresholds as (threshold, label) tuples, highest first."""
     if methodology_version is None:
         methodology_version = get_latest_methodology_version()
     m = get_methodology(methodology_version)

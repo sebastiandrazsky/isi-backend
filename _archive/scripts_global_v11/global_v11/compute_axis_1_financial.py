@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 1: Financial Sovereignty (Global Scope)
+"""ISI v1.1 Axis 1: Financial Sovereignty for the global (Phase 1) scope.
 
-Computes financial dependency for expansion countries using:
-  Channel A: BIS LBS (cross-border banking claims concentration)
-  Channel B: IMF CPIS (portfolio debt concentration)
+Channels:
+  A: BIS LBS (cross-border banking claims concentration)
+  B: IMF CPIS (portfolio debt concentration)
 
-This script reads the SAME intermediate BIS/CPIS concentration and volume
-files produced by the existing v1.0 parsers, which are country-agnostic.
-It then produces structured AxisResult outputs for the Phase 1 scope.
-
-The existing parsers (compute_finance_bis_concentration.py,
-compute_finance_cpis_concentration.py) process ALL countries in their
-input data — they do NOT filter to EU-27 at the concentration level.
-The EU-27 filter is only in the cross-channel aggregation script
-(aggregate_finance_cross_channel.py). Therefore, BIS/CPIS concentration
-data for expansion countries is already available in the existing output
-files if those countries appear in the raw data.
+Reads the BIS/CPIS concentration and volume files written by the v1.0
+parsers (compute_finance_bis_concentration.py,
+compute_finance_cpis_concentration.py). Those parsers keep every country in
+their input; only aggregate_finance_cross_channel.py filters to EU-27. So
+expansion countries present in the raw data are already in these files.
 
 Inputs:
   data/processed/finance/bis_lbs_inward_2024_concentration.csv
@@ -56,12 +50,6 @@ from backend.scope import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 PROC_DIR = PROJECT_ROOT / "data" / "processed" / "finance"
 OUT_DIR = PROJECT_ROOT / "data" / "processed" / "global_v11"
-
-# BIS uses ISO-2 codes. For expansion countries, no remapping needed
-# except the standard BIS convention (which has no conflicts for Phase 1).
-# The existing BIS parser uses "counterparty_country" as the key.
-
-# CPIS uses ISO-3 codes. The existing CPIS parser uses "reference_country".
 
 SCOPE_ID = "PHASE1-7"
 METHODOLOGY = "v1.1"
@@ -137,7 +125,7 @@ def compute_axis_1() -> list[AxisResult]:
             print(f"FATAL: BIS input not found: {fp}", file=sys.stderr)
             sys.exit(1)
 
-    # CPIS files may not exist — that's a known limitation, not a fatal error
+    # Missing CPIS files are a known limitation, not a fatal error.
     cpis_available = cpis_conc_path.is_file() and cpis_vol_path.is_file()
 
     bis_conc, bis_vol = load_bis_data(bis_conc_path, bis_vol_path)
@@ -161,7 +149,7 @@ def compute_axis_1() -> list[AxisResult]:
         has_a = c_a is not None and w_a > 0.0
         has_b = c_b is not None and w_b > 0.0
 
-        # CPIS non-participant check (constraint spec LIM-005)
+        # LIM-005: CPIS non-participants get no Channel B.
         if country in CPIS_NON_PARTICIPANTS:
             has_b = False
             warnings.append("F-CPIS-ABSENT")
@@ -244,7 +232,6 @@ def main() -> None:
         warns = f"  [{', '.join(r.warnings)}]" if r.warnings else ""
         print(f"  {r.country}  score={status}  basis={r.basis}  validity={r.validity}{warns}")
 
-    # Summary
     valid = sum(1 for r in results if r.validity == "VALID")
     a_only = sum(1 for r in results if r.validity == "A_ONLY")
     degraded = sum(1 for r in results if r.validity == "DEGRADED")

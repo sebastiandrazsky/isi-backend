@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Technology Channel B: Category-Weighted Supplier Concentration (2022-2024)
+"""ISI v0.1, technology Channel B: category-weighted supplier concentration, 2022-2024.
 
 Input:
   data/processed/tech/comext_semiconductor_2022_2024_flat.csv
@@ -18,7 +18,7 @@ Outputs:
   data/processed/tech/tech_channel_b_volumes.csv
   Schema: reporter,total_value
 
-Methodology (locked):
+Methodology:
   For each reporter i and category k in {legacy_discrete,
   legacy_components, integrated_circuits}:
     s_{i,j}^{B,k} = V_{i,j}^{B,k} / SUM_j V_{i,j}^{B,k}
@@ -32,18 +32,16 @@ Methodology (locked):
   Categories with zero value for a reporter are excluded
   from the weighted average.
 
-Categories (CN8 → capability, authoritative v0.1):
+Categories (CN8 → capability):
   85411000, 85412100, 85412900, 85413000 → "legacy_discrete"
   85416000, 85419000                     → "legacy_components"
   8542                                   → "integrated_circuits"
 
 Constraints:
-  - Shares sum to 1.0 per (reporter, category) — tolerance 1e-9
+  - Shares sum to 1.0 per (reporter, category), tolerance 1e-9
   - Hard-fail if share < 0 or > 1
   - Hard-fail if category HHI not in [0, 1]
   - Hard-fail if weighted HHI not in [0, 1]
-
-Task: ISI-TECH-CHANNEL-B
 """
 
 import csv
@@ -79,7 +77,6 @@ def main():
 
     print(f"Input:   {INPUT_FILE}")
 
-    # Accumulate value per (reporter, category, partner)
     triple_val = defaultdict(float)
     rows_read = 0
 
@@ -116,7 +113,6 @@ def main():
     cat_share_rows = 0
     cat_conc_rows = 0
 
-    # Per-reporter weighted concentration
     rec_weighted_conc = {}  # rec -> C_i^{B}
 
     with open(CAT_SHARES_FILE, "w", newline="") as fcs, \
@@ -137,7 +133,6 @@ def main():
                 if ct == 0.0:
                     continue
 
-                # Collect partners for this (rec, cat)
                 sup_list = sorted(
                     [(sup, val) for (r, c, sup), val in triple_val.items()
                      if r == rec and c == cat],
@@ -185,7 +180,6 @@ def main():
 
                 rec_weighted_conc[rec] = weighted_hhi
 
-    # Write aggregated concentration and volumes
     with open(CONC_FILE, "w", newline="") as fc, \
          open(VOL_FILE, "w", newline="") as fv:
 
@@ -201,11 +195,9 @@ def main():
             if rec in rec_weighted_conc:
                 cw.writerow([rec, rec_weighted_conc[rec]])
 
-    # Coverage
     present = sorted(EU27 & set(rec_totals.keys()))
     missing = sorted(EU27 - set(rec_totals.keys()))
 
-    # Category coverage per reporter
     print()
     print(f"Channel B results:")
     print(f"  Category shares:        {CAT_SHARES_FILE} ({cat_share_rows} rows)")
@@ -216,7 +208,6 @@ def main():
     if missing:
         print(f"  EU-27 missing: {missing}")
 
-    # Report category coverage per reporter
     print()
     print("  Category coverage per reporter:")
     for rec in sorted(rec_totals.keys()):

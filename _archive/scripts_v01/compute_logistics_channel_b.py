@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Script 4: Channel B — Partner Concentration per Transport Mode
+"""ISI v0.1, Axis 6 (logistics), Channel B: partner concentration per transport mode.
 
 Computes per-reporter, per-mode HHI across bilateral partner
 countries, then aggregates across modes using tonnage weights.
-
-Channel B answers:
-  "How concentrated are a country's freight partners,
-   conditional on transport mode?"
 
 Input:
   data/processed/logistics/logistics_freight_bilateral_flat.csv
@@ -26,7 +21,7 @@ Outputs:
   data/processed/logistics/logistics_channel_b_volumes.csv
   Schema: reporter,total_tonnes
 
-Methodology (locked, §6 of logistics_freight_axis_v01.md):
+Methodology (§6 of logistics_freight_axis_v01.md):
   For each reporter i and mode m ∈ {road, rail, maritime}:
     s_{i,j}^{m} = V_{i,j}^{m} / SUM_j V_{i,j}^{m}
     C_i^{(B,m)} = SUM_j (s_{i,j}^{m})^2       (partner HHI)
@@ -36,29 +31,26 @@ Methodology (locked, §6 of logistics_freight_axis_v01.md):
     C_i^{(B)} = SUM_m [C_i^{(B,m)} * V_i^{m}] / SUM_m V_i^{m}
     W_i^{(B)} = SUM_m V_i^{m}
 
-  IWW is EXCLUDED from Channel B (no bilateral partner data
-  in the original Eurostat dataset — §6.3). Even though the
-  parser may emit IWW rows, Channel B ignores mode == "iww".
+  IWW is left out of Channel B because the original Eurostat dataset
+  has no bilateral partner data for it (§6.3). The parser may still
+  emit IWW rows; they are skipped here.
 
-  Modes with zero tonnage for a reporter are excluded from
-  the weighted average.
+  Modes with zero tonnage for a reporter are left out of the
+  weighted average.
 
 Constraints:
-  - Shares sum to 1.0 per (reporter, mode) — tolerance 1e-9
+  - Shares sum to 1.0 per (reporter, mode), tolerance 1e-9
   - Hard-fail if share < 0 or > 1
   - Hard-fail if mode HHI not in [0, 1]
   - Hard-fail if weighted HHI not in [0, 1]
 
-Coverage constraints (structurally inherent):
-  MT:                      {maritime}        — island, no road/rail
-  CY:                      {road, maritime}  — no rail
-  AT, CZ, HU, LU, SK:     {road, rail}      — landlocked, no maritime
+Mode coverage is limited by geography:
+  MT:                      {maritime}        island, no road/rail
+  CY:                      {road, maritime}  no rail
+  AT, CZ, HU, LU, SK:      {road, rail}      landlocked
   20 remaining countries:  {road, rail, maritime}
 
-This script does NOT compute mode concentration (Channel A).
-This script does NOT aggregate across channels.
-
-Task: ISI-LOGISTICS-CHANNEL-B
+Channel A and the cross-channel aggregate are computed elsewhere.
 """
 
 import csv
@@ -86,7 +78,7 @@ EU27 = frozenset([
     "SE", "SI", "SK",
 ])
 
-# Channel B modes — IWW is EXCLUDED (§6.3)
+# IWW has no bilateral partner data, so Channel B leaves it out (§6.3).
 CHANNEL_B_MODES = ["road", "rail", "maritime"]
 
 SHARE_SUM_TOLERANCE = 1e-9
@@ -98,7 +90,6 @@ def main():
     print("=" * 68)
     print()
 
-    # ── 1. Read input ────────────────────────────────────────
     if not INPUT_FILE.exists():
         print(f"FATAL: input file not found: {INPUT_FILE}", file=sys.stderr)
         print(f"Run parse_logistics_freight_raw.py first.", file=sys.stderr)
@@ -106,7 +97,6 @@ def main():
 
     print(f"Input: {INPUT_FILE}")
 
-    # Accumulate tonnage per (reporter, mode, partner)
     triple_tonnes = defaultdict(float)  # (reporter, mode, partner) → tonnes
     rows_read = 0
     rows_skipped_iww = 0
@@ -114,7 +104,6 @@ def main():
     with open(INPUT_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
 
-        # Validate header
         required = {"reporter", "partner", "mode", "year", "tonnes"}
         if not required.issubset(set(reader.fieldnames)):
             missing = required - set(reader.fieldnames)
@@ -129,28 +118,23 @@ def main():
             partner = row["partner"].strip()
             tonnes_str = row["tonnes"].strip()
 
-            # Validate reporter
             if reporter not in EU27:
                 print(f"FATAL: non-EU-27 reporter in input: "
                       f"'{reporter}' (row {rows_read + 1})", file=sys.stderr)
                 sys.exit(1)
 
-            # Skip IWW — excluded from Channel B (§6.3)
             if mode == "iww":
                 rows_skipped_iww += 1
                 continue
 
-            # Validate mode
             if mode not in CHANNEL_B_MODES:
                 print(f"FATAL: invalid mode '{mode}' for Channel B, "
                       f"reporter {reporter} (row {rows_read + 1})", file=sys.stderr)
                 sys.exit(1)
 
-            # Skip empty partner
             if partner == "":
                 continue
 
-            # Parse tonnes
             try:
                 tonnes = float(tonnes_str)
             except (ValueError, TypeError):
@@ -166,7 +150,7 @@ def main():
                 sys.exit(1)
 
             if tonnes == 0:
-                continue  # skip zero-tonnage bilateral flows
+                continue
 
             triple_tonnes[(reporter, mode, partner)] += tonnes
 
@@ -179,13 +163,10 @@ def main():
         print("FATAL: input file contains zero data rows.", file=sys.stderr)
         sys.exit(1)
 
-    # ── 2. Derive mode totals and reporter totals ────────────
-    # mode_totals[(reporter, mode)] = total bilateral tonnes
     mode_totals = defaultdict(float)
     for (reporter, mode, partner), val in triple_tonnes.items():
         mode_totals[(reporter, mode)] += val
 
-    # reporter_totals[reporter] = total bilateral tonnes across all Channel B modes
     reporter_totals = defaultdict(float)
     for (reporter, mode), val in mode_totals.items():
         reporter_totals[reporter] += val
@@ -193,7 +174,6 @@ def main():
     reporters_with_data = frozenset(reporter_totals.keys())
     print(f"  Reporters with Channel B data: {len(reporters_with_data)}")
 
-    # ── 3. Verify all 27 EU reporters present ────────────────
     missing_reporters = EU27 - reporters_with_data
     extra_reporters = reporters_with_data - EU27
 
@@ -210,13 +190,11 @@ def main():
     print(f"  All 27 EU-27 reporters present: PASS")
     print()
 
-    # ── 4. Compute per-mode partner shares and HHI ───────────
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     mode_share_rows = 0
     mode_conc_rows = 0
 
-    # Per-reporter weighted concentration
     rec_weighted_conc = {}  # reporter → C_i^{(B)}
 
     with open(MODE_SHARES_FILE, "w", encoding="utf-8", newline="") as fms, \
@@ -237,7 +215,6 @@ def main():
                 if mt == 0.0:
                     continue  # mode not available for this reporter
 
-                # Collect partners for this (reporter, mode)
                 partners = sorted(
                     [(partner, val) for (r, m, partner), val
                      in triple_tonnes.items()
@@ -269,14 +246,12 @@ def main():
                     share_sum += share
                     hhi_mode += share * share
 
-                # Validate shares sum to 1.0
                 if abs(share_sum - 1.0) > SHARE_SUM_TOLERANCE:
                     print(f"FATAL: shares sum to {share_sum:.15f} for "
                           f"{reporter}/{mode} (expected 1.0)",
                           file=sys.stderr)
                     sys.exit(1)
 
-                # Validate mode HHI
                 if hhi_mode < 0.0 or hhi_mode > 1.0 + SHARE_SUM_TOLERANCE:
                     print(f"FATAL: mode HHI out of bounds "
                           f"({hhi_mode:.10f}) for {reporter}/{mode}",
@@ -291,7 +266,6 @@ def main():
                 numerator += hhi_mode * mt
                 denominator += mt
 
-            # Weighted aggregate HHI for this reporter
             if denominator > 0.0:
                 weighted_hhi = numerator / denominator
 
@@ -308,7 +282,6 @@ def main():
                       file=sys.stderr)
                 sys.exit(1)
 
-    # ── 5. Write aggregated concentration and volumes ────────
     with open(CONC_FILE, "w", encoding="utf-8", newline="") as fc, \
          open(VOL_FILE, "w", encoding="utf-8", newline="") as fv:
 
@@ -325,13 +298,11 @@ def main():
                 cw.writerow([reporter,
                              f"{rec_weighted_conc[reporter]:.10f}"])
 
-    # ── 6. Validation & Audit ────────────────────────────────
     print("-" * 68)
     print("VALIDATION & AUDIT")
     print("-" * 68)
     print()
 
-    # A. Output file summary
     print("A. Output files")
     print(f"   Mode shares:        {MODE_SHARES_FILE}")
     print(f"     Rows:             {mode_share_rows:,}")
@@ -342,7 +313,6 @@ def main():
     print(f"   Volumes:            {VOL_FILE}")
     print()
 
-    # B. Coverage
     print("B. Coverage")
     print(f"   EU-27 reporters:        {len(rec_weighted_conc)}/27")
     if len(rec_weighted_conc) != 27:
@@ -352,7 +322,6 @@ def main():
     print(f"   All 27 present:         PASS")
     print()
 
-    # C. Mode coverage per reporter
     print("C. Mode coverage per reporter")
     for reporter in sorted(EU27):
         covered = [m for m in CHANNEL_B_MODES
@@ -365,7 +334,6 @@ def main():
         print(f"   {reporter}: {status}")
     print()
 
-    # D. Numerical checks
     hhi_values = list(rec_weighted_conc.values())
     hhi_min = min(hhi_values)
     hhi_max = max(hhi_values)
@@ -382,7 +350,6 @@ def main():
     print(f"   All HHI in [0, 1]:  PASS")
     print()
 
-    # E. Sanity flags
     print("E. Sanity flags")
 
     reporters_hhi_high = [(r, h) for r, h in rec_weighted_conc.items()
@@ -407,7 +374,6 @@ def main():
         print(f"   Single-mode reporters: none")
     print()
 
-    # F. Per-reporter detail table
     print("-" * 68)
     print(f"  {'Reporter':<8s} {'Wt HHI':>10s} "
           f"{'Total t':>14s} {'Modes':>6s} "
@@ -420,7 +386,7 @@ def main():
         n_modes = sum(1 for m in CHANNEL_B_MODES
                       if mode_totals.get((reporter, m), 0.0) > 0.0)
 
-        # Per-mode HHI (recompute for display — cheap)
+        # Recompute per-mode HHI for the table; the cost is negligible.
         per_mode_hhi = {}
         for mode in CHANNEL_B_MODES:
             mt = mode_totals.get((reporter, mode), 0.0)
@@ -442,7 +408,6 @@ def main():
 
     print()
 
-    # ── 7. Final verdict ─────────────────────────────────────
     print("=" * 68)
     print("Channel B: PASS")
     print("=" * 68)

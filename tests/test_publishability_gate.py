@@ -1,12 +1,4 @@
-"""
-tests.test_publishability_gate — Tests for Publication Fitness Gate
-
-Verifies:
-    - RESTRICTED status exists and works.
-    - WITH_CAVEATS allowed ONLY if conditions met.
-    - Residual authority conflict triggers RESTRICTED.
-    - All publishability statuses are valid.
-"""
+"""Publication fitness gate, including RESTRICTED for residual authority conflicts."""
 
 from __future__ import annotations
 
@@ -17,13 +9,7 @@ from backend.publishability import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: PUBLISHABILITY STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPublishabilityStatus:
-    """PublishabilityStatus class integrity."""
-
     def test_restricted_status_exists(self):
         assert hasattr(PublishabilityStatus, "RESTRICTED")
         assert PublishabilityStatus.RESTRICTED == "RESTRICTED"
@@ -36,13 +22,7 @@ class TestPublishabilityStatus:
         assert PublishabilityStatus.NOT_PUBLISHABLE in VALID_PUBLISHABILITY_STATUSES
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: BASIC ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBasicAssessment:
-    """Basic publishability assessment behavior."""
-
     def test_no_inputs_is_publishable(self):
         result = assess_publishability("DE")
         assert result["publishability_status"] == PublishabilityStatus.PUBLISHABLE
@@ -68,10 +48,6 @@ class TestBasicAssessment:
         )
         assert result["publishability_status"] == PublishabilityStatus.NOT_PUBLISHABLE
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: RESTRICTED STATUS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestRestrictedStatus:
     """RESTRICTED status must trigger on residual authority conflicts."""
@@ -101,7 +77,6 @@ class TestRestrictedStatus:
         assert result["publishability_status"] == PublishabilityStatus.RESTRICTED
 
     def test_residual_warning_does_not_restrict(self):
-        """WARNING severity residual conflict doesn't trigger RESTRICTED."""
         result = assess_publishability(
             "DE",
             authority_conflicts={
@@ -111,14 +86,13 @@ class TestRestrictedStatus:
                 "residual_conflict_severity": "WARNING",
             },
         )
-        # Should be PUBLISHABLE_WITH_CAVEATS (from n_conflicts > 0), not RESTRICTED
+        # n_conflicts > 0 gives PUBLISHABLE_WITH_CAVEATS, not RESTRICTED.
         assert result["publishability_status"] in (
             PublishabilityStatus.PUBLISHABLE_WITH_CAVEATS,
             PublishabilityStatus.PUBLISHABLE,
         )
 
     def test_not_publishable_is_not_downgraded_to_restricted(self):
-        """NOT_PUBLISHABLE should not be 'upgraded' to RESTRICTED."""
         result = assess_publishability(
             "DE",
             truth_result={"truth_status": "INVALID"},
@@ -132,13 +106,7 @@ class TestRestrictedStatus:
         assert result["publishability_status"] == PublishabilityStatus.NOT_PUBLISHABLE
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: CAVEATS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPublishabilityCaveats:
-    """Caveats must be properly assigned."""
-
     def test_degraded_truth_adds_caveats(self):
         result = assess_publishability(
             "DE",
@@ -162,13 +130,7 @@ class TestPublishabilityCaveats:
         assert result["requires_caveats"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: OUTPUT STRUCTURE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPublishabilityOutputStructure:
-    """Output must have all required fields."""
-
     def test_output_has_required_fields(self):
         result = assess_publishability("DE")
         required = [

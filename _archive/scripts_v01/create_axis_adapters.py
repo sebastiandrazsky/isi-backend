@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Adapter: Normalise axis scores for aggregation
+"""ISI v0.1 adapter: normalise axis scores for aggregation.
 
-Creates the standardised adapter files expected by aggregate_isi_v01.py:
+Writes the files aggregate_isi_v01.py expects:
     data/processed/axis_{n}/axis_{n}_final_scores.csv
     Schema: country,score
 
-Each axis data has different column names, country-code conventions,
-and potential data gaps. This script normalises them all to the
-canonical format.
+Each axis source has its own column names, country-code conventions
+and gaps; this script maps them all to that format.
 
-Data gap handling:
-  - All six axes now produce 27/27 EU-27 rows upstream.
-  - Axis 4 (Defense): countries with no bilateral SIPRI suppliers
+Data gaps:
+  - All six axes produce 27/27 EU-27 rows upstream.
+  - Axis 4 (defense): countries with no bilateral SIPRI suppliers
     (e.g. SK) arrive with score=0 and score_basis=NO_BILATERAL_SUPPLIERS.
-    No imputation is needed or performed.
-  - Imputation is retained as a safety net for any future axis with
-    ≥20/27 coverage, but should never trigger for v0.1 frozen data.
-
-Task: ISI-ADAPTER
+    No imputation is needed.
+  - Mean imputation stays as a fallback for an axis with at least
+    20/27 coverage. It should never trigger on the frozen v0.1 data.
 """
 
 import csv
@@ -26,7 +23,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# Source files for each axis
 AXIS_SOURCES = {
     1: {
         "data_dir": "finance",
@@ -93,7 +89,6 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
 
-        # Read source
         scores = {}
         with open(src_file, encoding="utf-8", newline="") as f:
             reader = csv.DictReader(f)
@@ -104,7 +99,6 @@ def main():
                     continue
                 scores[country] = float(score_str)
 
-        # Check coverage
         present = set(scores.keys()) & EU27_SET
         missing = EU27_SET - present
 
@@ -112,7 +106,6 @@ def main():
             print(f"  Axis {axis_num}: {len(present)}/27 countries, "
                   f"missing: {sorted(missing)}")
 
-            # Imputation: use mean of available scores
             if len(present) >= 20:  # Only impute if most data exists
                 mean_score = sum(scores[c] for c in present) / len(present)
                 for c in sorted(missing):
@@ -127,7 +120,6 @@ def main():
         else:
             print(f"  Axis {axis_num}: 27/27 countries ✓")
 
-        # Write adapter file
         out_dir = PROJECT_ROOT / "data" / "processed" / f"axis_{axis_num}"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"axis_{axis_num}_final_scores.csv"
@@ -145,7 +137,6 @@ def main():
 
         print(f"    → {out_file}")
 
-    # Summary
     print()
     print("=" * 68)
     print("ADAPTER SUMMARY")

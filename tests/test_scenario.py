@@ -1,17 +1,6 @@
-"""
-tests/test_scenario.py — Unit tests for ISI scenario simulation engine (scenario-v1).
+"""Scenario engine (scenario-v1): pure computation and the Pydantic contract.
 
-Tests the pure computation module (backend.scenario) directly,
-AND the Pydantic request/response models for contract enforcement.
-
-scenario-v1 contract:
-- Input:  ScenarioRequest  {"country": "SE", "adjustments": {...}}
-- Output: ScenarioResponse {country, baseline, simulated, delta, meta}
-- Computation: multiplicative — simulated = clamp(baseline * (1 + adj), 0, 1)
-- Pydantic validation on both request AND response
-- All 6 axis keys present in every response block, always
-
-Requires: pytest, pydantic
+simulated = clamp(baseline * (1 + adj), 0, 1). Every response block carries all 6 axis keys.
 """
 
 from __future__ import annotations
@@ -42,10 +31,6 @@ from backend.scenario import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Shorthand canonical keys for readability
-# ---------------------------------------------------------------------------
-
 K_FIN = "financial_external_supplier_concentration"
 K_ENE = "energy_external_supplier_concentration"
 K_TEC = "technology_semiconductor_external_supplier_concentration"
@@ -53,10 +38,6 @@ K_DEF = "defense_external_supplier_concentration"
 K_CRI = "critical_inputs_raw_materials_external_supplier_concentration"
 K_LOG = "logistics_freight_external_supplier_concentration"
 
-
-# ---------------------------------------------------------------------------
-# Fixtures — minimal 27-country baseline matching ISI v0.1 shape
-# ---------------------------------------------------------------------------
 
 def _make_baseline_entry(
     code: str,
@@ -85,7 +66,6 @@ def _make_baseline_entry(
     }
 
 
-# All 27 EU countries with default scores (SE gets custom scores for testing)
 EU27_CODES = [
     ("AT", "Austria"), ("BE", "Belgium"), ("BG", "Bulgaria"),
     ("CY", "Cyprus"), ("CZ", "Czechia"), ("DE", "Germany"),
@@ -98,7 +78,7 @@ EU27_CODES = [
     ("SE", "Sweden"), ("SI", "Slovenia"), ("SK", "Slovakia"),
 ]
 
-# SE custom baseline for deterministic testing
+# Expected values in TestSimulate are computed from these SE scores.
 SE_SCORES = {
     "axis_1_financial": 0.15,
     "axis_2_energy": 0.10,
@@ -121,10 +101,6 @@ def all_baselines() -> list[dict]:
     return entries
 
 
-# ---------------------------------------------------------------------------
-# Registry consistency tests
-# ---------------------------------------------------------------------------
-
 class TestRegistryConsistency:
     def test_six_axis_keys(self):
         assert len(ISI_AXIS_KEYS) == 6
@@ -146,13 +122,8 @@ class TestRegistryConsistency:
         assert VALID_CANONICAL_KEYS == expected
 
 
-# ---------------------------------------------------------------------------
-# Pydantic model validation tests — ScenarioRequest
-# ---------------------------------------------------------------------------
-
 class TestScenarioRequest:
     def test_valid_minimal(self):
-        """Country only, no adjustments."""
         req = ScenarioRequest(country="SE")
         assert req.country == "SE"
         assert req.adjustments == {}
@@ -214,10 +185,6 @@ class TestScenarioRequest:
         assert req.adjustments[K_DEF] == 0.20
         assert req.adjustments[K_ENE] == -0.20
 
-
-# ---------------------------------------------------------------------------
-# Pure function tests
-# ---------------------------------------------------------------------------
 
 class TestClassify:
     def test_highly_concentrated(self):
@@ -292,13 +259,8 @@ class TestComputeRank:
         assert 1 <= rank <= 27
 
 
-# ---------------------------------------------------------------------------
-# Scenario simulation integration tests — scenario-v1 response shape
-# ---------------------------------------------------------------------------
-
 class TestSimulate:
     def test_returns_scenario_response(self, all_baselines):
-        """simulate() returns a ScenarioResponse Pydantic model."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -307,7 +269,6 @@ class TestSimulate:
         assert isinstance(result, ScenarioResponse)
 
     def test_response_contract_shape(self, all_baselines):
-        """Response has exact scenario-v1 contract fields."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -317,25 +278,20 @@ class TestSimulate:
         assert set(d.keys()) == {"country", "baseline", "simulated", "delta", "meta"}
         assert result.country == "SE"
 
-        # baseline block
         assert set(d["baseline"].keys()) == {"composite", "rank", "classification", "axes"}
         assert set(d["baseline"]["axes"].keys()) == set(CANONICAL_AXIS_KEYS)
 
-        # simulated block
         assert set(d["simulated"].keys()) == {"composite", "rank", "classification", "axes"}
         assert set(d["simulated"]["axes"].keys()) == set(CANONICAL_AXIS_KEYS)
 
-        # delta block
         assert set(d["delta"].keys()) == {"composite", "rank", "axes"}
         assert set(d["delta"]["axes"].keys()) == set(CANONICAL_AXIS_KEYS)
 
-        # meta block
         assert d["meta"]["version"] == SCENARIO_VERSION
         assert d["meta"]["bounds"] == {"min": -0.2, "max": 0.2}
         assert "timestamp" in d["meta"]
 
     def test_all_six_axes_always_present(self, all_baselines):
-        """baseline.axes and simulated.axes MUST include ALL 6 keys."""
         result = simulate(
             country_code="SE",
             adjustments={K_DEF: 0.10},
@@ -364,7 +320,6 @@ class TestSimulate:
         assert getattr(result.delta.axes, K_DEF) == pytest.approx(0.03)
 
     def test_no_adjustments_baseline_equals_simulated(self, all_baselines):
-        """Empty adjustments: baseline == simulated for every field."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -385,7 +340,7 @@ class TestSimulate:
             )
 
     def test_multiplicative_model(self, all_baselines):
-        """Verify the formula: simulated = baseline * (1 + adj)."""
+        """simulated = baseline * (1 + adj): 0.15 * 1.20 = 0.18, 0.10 * 0.85 = 0.085."""
         result = simulate(
             country_code="SE",
             adjustments={K_FIN: 0.20, K_ENE: -0.15},
@@ -396,11 +351,11 @@ class TestSimulate:
         assert getattr(result.simulated.axes, K_ENE) == pytest.approx(0.085)
 
     def test_delta_is_simulated_minus_baseline(self, all_baselines):
-        """delta.composite ≈ simulated.composite - baseline.composite.
+        """delta.composite equals simulated - baseline within rounding.
 
-        The delta is independently rounded: round(raw_sim - raw_base, ROUND_PRECISION).
-        Due to rounding, round(a-b) may differ from round(a) - round(b) by up to
-        1 ULP (1e-ROUND_PRECISION). We use abs=1.5e-8 tolerance.
+        The delta is rounded on its own: round(raw_sim - raw_base, ROUND_PRECISION).
+        round(a - b) can differ from round(a) - round(b) by up to 1 ULP
+        (1e-ROUND_PRECISION), hence abs=1.5e-8.
         """
         result = simulate(
             country_code="SE",
@@ -418,7 +373,7 @@ class TestSimulate:
             )
 
     def test_clamp_at_zero(self, all_baselines):
-        """Large negative adjustment: simulated stays >= 0."""
+        """-20% on energy: 0.10 * 0.80 = 0.08, still >= 0."""
         result = simulate(
             country_code="SE",
             adjustments={K_ENE: -0.20},
@@ -428,7 +383,6 @@ class TestSimulate:
         assert getattr(result.simulated.axes, K_ENE) >= 0.0
 
     def test_missing_country_raises(self, all_baselines):
-        """Country not in baselines → ValueError."""
         with pytest.raises(ValueError, match="not found"):
             simulate(
                 country_code="XX",
@@ -437,7 +391,6 @@ class TestSimulate:
             )
 
     def test_multiple_adjustments(self, all_baselines):
-        """Multiple axes adjusted simultaneously."""
         result = simulate(
             country_code="SE",
             adjustments={K_DEF: 0.10, K_ENE: -0.05, K_FIN: 0.05},
@@ -448,7 +401,6 @@ class TestSimulate:
         assert getattr(result.simulated.axes, K_FIN) == pytest.approx(0.1575)
 
     def test_idempotent(self, all_baselines):
-        """Same inputs always produce identical outputs (except timestamp)."""
         kwargs = dict(
             country_code="SE",
             adjustments={K_DEF: 0.10},
@@ -463,7 +415,6 @@ class TestSimulate:
         assert d1 == d2
 
     def test_no_null_fields(self, all_baselines):
-        """No field in the response may be None."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -482,7 +433,6 @@ class TestSimulate:
             assert getattr(result.delta.axes, ckey) is not None
 
     def test_ranks_valid(self, all_baselines):
-        """Ranks are positive integers within bounds."""
         result = simulate(
             country_code="SE",
             adjustments={K_DEF: 0.20},
@@ -494,7 +444,6 @@ class TestSimulate:
         assert 1 <= result.simulated.rank <= 27
 
     def test_classifications_valid(self, all_baselines):
-        """Classifications are from the known label set."""
         from backend.scenario import VALID_CLASSIFICATIONS
         result = simulate(
             country_code="SE",
@@ -505,7 +454,6 @@ class TestSimulate:
         assert result.simulated.classification in VALID_CLASSIFICATIONS
 
     def test_country_in_response(self, all_baselines):
-        """Response includes the country field."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -514,7 +462,6 @@ class TestSimulate:
         assert result.country == "SE"
 
     def test_meta_block(self, all_baselines):
-        """Meta block has version, timestamp, bounds."""
         result = simulate(
             country_code="SE",
             adjustments={},
@@ -526,7 +473,6 @@ class TestSimulate:
         assert len(result.meta.timestamp) > 0
 
     def test_all_countries_work(self, all_baselines):
-        """Simulation works for every EU-27 country."""
         for code, _ in EU27_CODES:
             result = simulate(
                 country_code=code,
@@ -538,7 +484,6 @@ class TestSimulate:
             assert isinstance(result, ScenarioResponse)
 
     def test_model_dump_serialisable(self, all_baselines):
-        """model_dump(mode='json') produces a JSON-serialisable dict."""
         import json as _json
         result = simulate(
             country_code="SE",
@@ -553,10 +498,6 @@ class TestSimulate:
         assert set(parsed["baseline"]["axes"].keys()) == set(CANONICAL_AXIS_KEYS)
 
 
-# ---------------------------------------------------------------------------
-# Math consistency invariant tests
-# ---------------------------------------------------------------------------
-
 # Ordered classification labels from most concentrated to least
 _ORDERED_LABELS = [t[1] for t in sorted(_CLASSIFICATION_THRESHOLDS, reverse=True)] + [_CLASSIFICATION_DEFAULT]
 # e.g. ["highly_concentrated", "moderately_concentrated", "mildly_concentrated", "unconcentrated"]
@@ -568,11 +509,10 @@ def _label_rank(label: str) -> int:
 
 
 class TestMonotonicity:
-    """Invariant: all-negative adjustments → composite decreases,
-    classification stays same or becomes LESS concentrated (never more)."""
+    """Invariant: all-negative adjustments lower the composite, and the
+    classification never becomes more concentrated."""
 
     def test_uniform_decrease_lowers_composite(self, all_baselines):
-        """All axes decreased by same proportion → composite MUST decrease."""
         result = simulate(
             country_code="SE",
             adjustments={k: -0.15 for k in CANONICAL_AXIS_KEYS},
@@ -582,7 +522,6 @@ class TestMonotonicity:
         assert result.delta.composite < 0.0
 
     def test_uniform_increase_raises_composite(self, all_baselines):
-        """All axes increased by same proportion → composite MUST increase."""
         result = simulate(
             country_code="SE",
             adjustments={k: 0.15 for k in CANONICAL_AXIS_KEYS},
@@ -592,7 +531,6 @@ class TestMonotonicity:
         assert result.delta.composite > 0.0
 
     def test_decrease_never_worsens_classification(self, all_baselines):
-        """Negative adjustments → classification cannot become MORE concentrated."""
         result = simulate(
             country_code="SE",
             adjustments={k: -0.20 for k in CANONICAL_AXIS_KEYS},
@@ -600,14 +538,13 @@ class TestMonotonicity:
         )
         baseline_rank = _label_rank(result.baseline.classification)
         simulated_rank = _label_rank(result.simulated.classification)
-        # Higher rank number = less concentrated; simulated should be >= baseline
+        # A higher rank number means less concentrated.
         assert simulated_rank >= baseline_rank, (
             f"Classification worsened: {result.baseline.classification} → "
             f"{result.simulated.classification}"
         )
 
     def test_increase_never_improves_classification(self, all_baselines):
-        """Positive adjustments → classification cannot become LESS concentrated."""
         result = simulate(
             country_code="SE",
             adjustments={k: 0.20 for k in CANONICAL_AXIS_KEYS},
@@ -615,14 +552,13 @@ class TestMonotonicity:
         )
         baseline_rank = _label_rank(result.baseline.classification)
         simulated_rank = _label_rank(result.simulated.classification)
-        # Lower rank number = more concentrated; simulated should be <= baseline
+        # A lower rank number means more concentrated.
         assert simulated_rank <= baseline_rank, (
             f"Classification improved: {result.baseline.classification} → "
             f"{result.simulated.classification}"
         )
 
     def test_per_axis_decrease_lowers_that_axis(self, all_baselines):
-        """Each individual axis decrease MUST lower that axis's simulated value."""
         for ckey in CANONICAL_AXIS_KEYS:
             result = simulate(
                 country_code="SE",
@@ -635,7 +571,6 @@ class TestMonotonicity:
                 assert sim_val < base_val, f"{ckey}: simulated >= baseline after decrease"
 
     def test_per_axis_increase_raises_that_axis(self, all_baselines):
-        """Each individual axis increase MUST raise that axis's simulated value."""
         for ckey in CANONICAL_AXIS_KEYS:
             result = simulate(
                 country_code="SE",
@@ -648,7 +583,6 @@ class TestMonotonicity:
                 assert sim_val > base_val, f"{ckey}: simulated <= baseline after increase"
 
     def test_monotonicity_all_countries(self, all_baselines):
-        """For EVERY country: uniform decrease → composite decreases."""
         for code, _ in EU27_CODES:
             result = simulate(
                 country_code=code,
@@ -661,10 +595,10 @@ class TestMonotonicity:
 
 
 class TestIdentity:
-    """Invariant: zero adjustments → exact reproduction of baseline."""
+    """Invariant: zero adjustments reproduce the baseline exactly."""
 
     def test_zero_adjustment_exact_match(self, all_baselines):
-        """Explicit zero on all axes ≡ empty adjustments."""
+        """Explicit zeros on all axes match empty adjustments."""
         r_empty = simulate(country_code="SE", adjustments={}, all_baselines=all_baselines)
         r_zeros = simulate(
             country_code="SE",
@@ -679,7 +613,6 @@ class TestIdentity:
         assert r_empty.simulated.rank == r_zeros.simulated.rank
 
     def test_identity_all_countries(self, all_baselines):
-        """Zero adjustments for ALL countries: baseline == simulated."""
         for code, _ in EU27_CODES:
             result = simulate(
                 country_code=code, adjustments={}, all_baselines=all_baselines,
@@ -693,7 +626,7 @@ class TestIdentity:
 class TestThresholdConsistency:
     """Invariant: classify() thresholds match the exporter (export_snapshot.py).
 
-    The authoritative thresholds are from standard HHI interpretation:
+    Thresholds follow the standard HHI interpretation:
         ≥ 0.50 → highly_concentrated
         ≥ 0.25 → moderately_concentrated
         ≥ 0.15 → mildly_concentrated
@@ -701,14 +634,12 @@ class TestThresholdConsistency:
     """
 
     def test_thresholds_match_exporter(self):
-        """Scenario thresholds must be exactly [0.50, 0.25, 0.15]."""
         thresholds_only = [t for t, _ in _CLASSIFICATION_THRESHOLDS]
         assert thresholds_only == [0.50, 0.25, 0.15], (
             f"Thresholds drifted from exporter: {thresholds_only}"
         )
 
     def test_labels_in_correct_order(self):
-        """Thresholds descend; labels go highly → moderately → mildly."""
         for i in range(len(_CLASSIFICATION_THRESHOLDS) - 1):
             t1, _ = _CLASSIFICATION_THRESHOLDS[i]
             t2, _ = _CLASSIFICATION_THRESHOLDS[i + 1]
@@ -724,7 +655,6 @@ class TestThresholdConsistency:
         assert _CLASSIFICATION_DEFAULT == "unconcentrated"
 
     def test_full_spectrum_coverage(self):
-        """Ensure all four labels are reachable."""
         assert classify(1.0) == "highly_concentrated"
         assert classify(0.50) == "highly_concentrated"
         assert classify(0.49) == "moderately_concentrated"
@@ -735,7 +665,6 @@ class TestThresholdConsistency:
         assert classify(0.0) == "unconcentrated"
 
     def test_classify_monotonic_across_spectrum(self):
-        """As score increases, classification can only stay the same or worsen."""
         scores = [i / 100.0 for i in range(0, 101)]
         labels = [classify(s) for s in scores]
         for i in range(1, len(labels)):
@@ -749,7 +678,6 @@ class TestOrderingConsistency:
     """Invariant: sorting by composite must match rank output."""
 
     def test_baseline_rank_matches_composite_sort(self, all_baselines):
-        """Ranks computed by compute_rank match descending composite order."""
         results = []
         for code, _ in EU27_CODES:
             result = simulate(
@@ -757,7 +685,7 @@ class TestOrderingConsistency:
             )
             results.append((code, result.baseline.composite, result.baseline.rank))
 
-        # Sort by composite descending, then code ascending (tie-break)
+        # Composite descending, ties broken by country code.
         sorted_by_composite = sorted(results, key=lambda x: (-x[1], x[0]))
         for expected_rank, (code, composite, actual_rank) in enumerate(sorted_by_composite, 1):
             assert actual_rank == expected_rank, (
@@ -765,21 +693,22 @@ class TestOrderingConsistency:
             )
 
     def test_simulated_rank_reflects_simulated_composite(self, all_baselines):
-        """After adjusting SE, its simulated rank reflects the new composite position."""
         result = simulate(
             country_code="SE",
             adjustments={k: -0.20 for k in CANONICAL_AXIS_KEYS},
             all_baselines=all_baselines,
         )
-        # Simulated composite lower → rank should be higher number (less dependent)
+        # Rank 1 is the highest composite, so a lower composite cannot get a smaller rank.
         assert result.simulated.rank >= result.baseline.rank
 
 
 class TestDeterminism:
-    """Invariant: identical inputs → identical outputs (except timestamp)."""
+    """Invariant: identical inputs give identical outputs.
+
+    meta is dropped before comparing because it holds a timestamp.
+    """
 
     def test_deterministic_across_100_runs(self, all_baselines):
-        """100 consecutive runs with same input produce identical results."""
         kwargs = dict(
             country_code="SE",
             adjustments={K_DEF: 0.10, K_ENE: -0.05},
@@ -798,7 +727,6 @@ class TestInputValidation:
     """Invariant: impossible / malformed inputs are rejected or clamped."""
 
     def test_adjustment_at_bounds(self, all_baselines):
-        """±0.20 adjustments accepted and produce valid output."""
         result = simulate(
             country_code="SE",
             adjustments={K_DEF: 0.20, K_ENE: -0.20},
@@ -807,8 +735,6 @@ class TestInputValidation:
         assert 0.0 <= result.simulated.composite <= 1.0
 
     def test_all_axes_zero_baseline_no_nan(self):
-        """Country with all-zero baselines: adjustments produce 0, not NaN."""
-        # Build a minimal synthetic baseline
         zero_entry = {
             "country": "ZZ",
             "country_name": "Zero Land",
@@ -827,7 +753,6 @@ class TestInputValidation:
         assert not math.isinf(result.simulated.composite)
 
     def test_all_axes_one_baseline_clamped(self):
-        """Country with all 1.0 baselines: +20% adjustment clamps to 1.0."""
         one_entry = {
             "country": "ZZ",
             "country_name": "One Land",
@@ -847,10 +772,8 @@ class TestInputValidation:
 
 
 class TestBulgariaRegression:
-    """Regression test for the original reported bug:
-    Bulgaria with -20% all axes must NOT show a worsened classification.
-
-    Uses synthetic baselines that reproduce the real data pattern.
+    """Regression for a reported bug: Bulgaria at -20% on all axes must not
+    move to a more concentrated classification.
     """
 
     @pytest.fixture
@@ -889,7 +812,6 @@ class TestBulgariaRegression:
         assert result.baseline.classification == "moderately_concentrated"
 
     def test_bg_minus_20_never_worsens(self, bg_baselines):
-        """BG with -20% all axes: classification CANNOT become more concentrated."""
         result = simulate(
             country_code="BG",
             adjustments={k: -0.20 for k in CANONICAL_AXIS_KEYS},
@@ -904,7 +826,6 @@ class TestBulgariaRegression:
         )
 
     def test_bg_minus_20_composite_drops(self, bg_baselines):
-        """BG composite MUST decrease with -20% on all axes."""
         result = simulate(
             country_code="BG",
             adjustments={k: -0.20 for k in CANONICAL_AXIS_KEYS},

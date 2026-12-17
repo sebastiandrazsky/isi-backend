@@ -1,14 +1,4 @@
-"""
-tests/test_layer_pipeline.py — Tests for the Layer Pipeline (Section 1)
-
-Verifies:
-    1. Pipeline validation catches cycles, duplicates, missing deps
-    2. Pipeline execution respects dependency order
-    3. GuardedState prevents undeclared access
-    4. Layers must produce declared outputs
-    5. Pipeline produces deterministic execution order
-    6. COUNTRY_PIPELINE is structurally valid
-"""
+"""Tests for backend.layer_pipeline and the COUNTRY_PIPELINE definition."""
 
 from __future__ import annotations
 
@@ -30,8 +20,6 @@ from backend.layer_pipeline import (
 
 
 class TestPipelineValidation(unittest.TestCase):
-    """Pipeline DAG validation tests."""
-
     def test_empty_pipeline_valid(self):
         order = validate_pipeline([])
         self.assertEqual(order, [])
@@ -60,7 +48,6 @@ class TestPipelineValidation(unittest.TestCase):
             Layer(name="d", compute=lambda s, c: {}, requires=frozenset({"b", "c"}), produces=frozenset({"w"})),
         ]
         order = validate_pipeline(layers)
-        # d must come after b and c, b and c after a
         self.assertEqual(order[0], "a")
         self.assertEqual(order[-1], "d")
         self.assertIn("b", order[1:3])
@@ -110,8 +97,6 @@ class TestPipelineValidation(unittest.TestCase):
 
 
 class TestPipelineExecution(unittest.TestCase):
-    """Pipeline execution tests."""
-
     def test_simple_pipeline_execution(self):
         def compute_a(state, ctx):
             return {"result_a": ctx["value"] + 1}
@@ -149,7 +134,7 @@ class TestPipelineExecution(unittest.TestCase):
 
     def test_non_dict_output_raises(self):
         def bad_compute(state, ctx):
-            return 42  # Not a dict
+            return 42
 
         layers = [
             Layer(name="a", compute=bad_compute, produces=frozenset({"x"})),
@@ -191,15 +176,12 @@ class TestPipelineExecution(unittest.TestCase):
 
 
 class TestGuardedState(unittest.TestCase):
-    """Test that GuardedState prevents undeclared access."""
-
     def test_undeclared_access_raises(self):
-        """Layer accessing key from non-required layer raises."""
         def compute_a(state, ctx):
             return {"secret": 42}
 
         def compute_b(state, ctx):
-            # b does NOT require a, but tries to read a's output
+            # b does not require a, so reading a's output must fail.
             return {"result": state["secret"]}
 
         layers = [
@@ -210,7 +192,6 @@ class TestGuardedState(unittest.TestCase):
             run_pipeline(layers, {})
 
     def test_declared_access_succeeds(self):
-        """Layer accessing key from required layer works."""
         def compute_a(state, ctx):
             return {"secret": 42}
 
@@ -225,7 +206,6 @@ class TestGuardedState(unittest.TestCase):
         self.assertEqual(result["result"], 42)
 
     def test_initial_state_always_accessible(self):
-        """Initial state keys are accessible by all layers."""
         def compute_a(state, ctx):
             return {"result": state["seed"]}
 
@@ -236,7 +216,6 @@ class TestGuardedState(unittest.TestCase):
         self.assertEqual(result["result"], 99)
 
     def test_get_method_guarded(self):
-        """state.get() is also guarded."""
         def compute_a(state, ctx):
             return {"secret": 42}
 
@@ -252,10 +231,7 @@ class TestGuardedState(unittest.TestCase):
 
 
 class TestCountryPipeline(unittest.TestCase):
-    """Test the ISI country pipeline definition."""
-
     def test_country_pipeline_is_valid(self):
-        """COUNTRY_PIPELINE must pass validation."""
         order = validate_pipeline(COUNTRY_PIPELINE)
         self.assertIsInstance(order, list)
         self.assertEqual(len(order), len(COUNTRY_PIPELINE))
@@ -309,7 +285,6 @@ class TestCountryPipeline(unittest.TestCase):
         self.assertLess(order.index("invariants"), order.index("failure_visibility"))
 
     def test_pipeline_order_is_deterministic(self):
-        """Running validation 100 times produces same order."""
         reference = validate_pipeline(COUNTRY_PIPELINE)
         for _ in range(100):
             order = validate_pipeline(COUNTRY_PIPELINE)
@@ -317,17 +292,15 @@ class TestCountryPipeline(unittest.TestCase):
 
 
 class TestPipelineOrderInvariance(unittest.TestCase):
-    """Verify that reordering layers doesn't change execution order."""
+    """Reordering the layer list must not change execution order."""
 
     def test_reversed_registration_same_execution(self):
-        """Even if layers are registered in reverse, execution order is the same."""
         reference = validate_pipeline(COUNTRY_PIPELINE)
         reversed_layers = list(reversed(COUNTRY_PIPELINE))
         reversed_order = validate_pipeline(reversed_layers)
         self.assertEqual(reference, reversed_order)
 
     def test_shuffled_registration_same_execution(self):
-        """Even if layers are shuffled, execution order is the same."""
         import random
         reference = validate_pipeline(COUNTRY_PIPELINE)
         shuffled = list(COUNTRY_PIPELINE)

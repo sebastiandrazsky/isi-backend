@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 3: Technology Sovereignty (Global Scope)
+"""ISI v1.1 Axis 3 (technology import dependency) for the global expansion countries.
 
-Computes technology import dependency for expansion countries using:
-  Channel A: Aggregate supplier concentration (HHI on total semiconductor imports)
-  Channel B: Category-weighted supplier concentration (by HS sub-category)
+Channel A is the supplier HHI on total semiconductor imports. Channel B is the
+supplier HHI per HS sub-category, weighted by category volume.
 
-Data source:
-  EU-27 uses Eurostat Comext (CN8 granularity → both channels).
-  Expansion countries use UN Comtrade (HS-6 granularity).
+Limitation LIM-002: EU-27 uses Eurostat Comext at CN8, but the expansion
+countries only have UN Comtrade at HS-6. v1.0 Channel B uses CN8 to split
+semiconductors into legacy_discrete, legacy_components and integrated_circuits.
+At HS-6 that becomes two categories: all of HS 8541 is discrete_and_components
+and HS 8542 is integrated_circuits. This changes the category-weighted HHI, so
+every score carries W-HS6-GRANULARITY.
 
-CRITICAL LIMITATION (LIM-002):
-  UN Comtrade provides HS-6 codes, not CN8. The v1.0 Channel B uses CN8
-  codes to map semiconductors into sub-categories (legacy_discrete,
-  legacy_components, integrated_circuits). With only HS-6, the category
-  split is:
-    - HS 8541 (all of it) → "discrete_and_components" (merged)
-    - HS 8542 → "integrated_circuits"
-  This reduces from 3 sub-categories to 2, which affects the
-  category-weighted HHI. The W-HS6-GRANULARITY warning is applied.
-
-  For countries where ONLY Channel A is computable (e.g., if HS sub-
-  category data is insufficient), basis = A_ONLY, validity = A_ONLY.
+If only one channel can be computed, validity is A_ONLY.
 
 Input:
   data/processed/global_v11/tech/comtrade_semiconductor_2022_2024_flat.csv
@@ -60,9 +51,8 @@ SOURCE = "COMTRADE_SEMI_2022_2024"
 BOUND_TOL = 1e-9
 SHARE_SUM_TOL = 1e-9
 
-# HS-6 to category mapping (reduced granularity)
-# 8541xx → discrete_and_components (merged from CN8 sub-categories)
-# 8542xx → integrated_circuits
+# Keyed by HS-4 prefix. 8541 merges the v1.0 CN8 discrete and components
+# categories.
 HS6_CATEGORIES = {
     "8541": "discrete_and_components",
     "8542": "integrated_circuits",
@@ -72,7 +62,10 @@ HS6_CATEGORIES = {
 def compute_channel_a(
     flat_rows: list[dict[str, str]],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Channel A: Aggregate HHI on total semiconductor imports."""
+    """Channel A: supplier HHI on total semiconductor imports.
+
+    Returns (concentration, import volume), both keyed by reporter.
+    """
     pair_values: defaultdict[tuple[str, str], float] = defaultdict(float)
     rec_totals: defaultdict[str, float] = defaultdict(float)
 
@@ -104,9 +97,10 @@ def compute_channel_a(
 def compute_channel_b(
     flat_rows: list[dict[str, str]],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Channel B: Category-weighted HHI (HS-4 level categories).
+    """Channel B: category-weighted supplier HHI, with categories taken from
+    the HS-4 prefix.
 
-    Maps HS-6 codes to categories via HS-4 prefix.
+    Returns (concentration, import volume), both keyed by reporter.
     """
     triple: defaultdict[tuple[str, str, str], float] = defaultdict(float)
 
@@ -123,12 +117,10 @@ def compute_channel_b(
 
         triple[(rec, cat, partner)] += value
 
-    # category totals
     cat_totals: defaultdict[tuple[str, str], float] = defaultdict(float)
     for (rec, cat, _), val in triple.items():
         cat_totals[(rec, cat)] += val
 
-    # category HHI
     cat_hhi: dict[tuple[str, str], float] = {}
     for (rec, cat), total in cat_totals.items():
         if total <= 0:
@@ -140,7 +132,6 @@ def compute_channel_b(
         )
         cat_hhi[(rec, cat)] = hhi
 
-    # weighted average
     conc: dict[str, float] = {}
     vol: dict[str, float] = {}
     reporters = {rec for (rec, _) in cat_totals}
@@ -173,7 +164,6 @@ def load_comtrade_rows() -> list[dict[str, str]]:
 
 
 def compute_axis_3() -> list[AxisResult]:
-    """Compute Axis 3 for all Phase 1 countries."""
     flat_rows = load_comtrade_rows()
 
     if flat_rows:
@@ -208,7 +198,7 @@ def compute_axis_3() -> list[AxisResult]:
             results.append(result)
             continue
 
-        # HS-6 granularity warning (always applies for Comtrade data)
+        # All Comtrade data is HS-6.
         warnings.append("W-HS6-GRANULARITY")
 
         if has_a and has_b:

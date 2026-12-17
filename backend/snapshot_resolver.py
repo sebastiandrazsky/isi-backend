@@ -1,16 +1,8 @@
-"""
-backend.snapshot_resolver — Snapshot resolution and validation.
+"""Resolve (methodology, year) pairs to snapshot directories.
 
-Resolves (methodology, year) pairs to concrete snapshot directories.
-Validates existence and structural completeness. Provides the canonical
-entry point for all snapshot data access.
-
-Design contract:
-    - resolve_snapshot() is the ONLY function that maps
-      (methodology, year) → filesystem path.
-    - No fallback behavior. No silent coercion.
-    - Missing snapshots produce structured errors, not None.
-    - SnapshotContext is an immutable value object.
+resolve_snapshot() is the only function that maps (methodology, year) to a
+filesystem path. There is no fallback: a missing snapshot raises
+SnapshotNotFoundError rather than returning None.
 """
 
 from __future__ import annotations
@@ -29,16 +21,9 @@ from backend.methodology import (
 
 logger = logging.getLogger("isi.resolver")
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-
 SNAPSHOTS_ROOT: Path = Path(__file__).resolve().parent / "snapshots"
 
-# ---------------------------------------------------------------------------
-# Input allowlists — reject adversarial inputs before filesystem access
-# ---------------------------------------------------------------------------
-
+# Allowlists reject adversarial input before any filesystem access.
 from backend.constants import METHODOLOGY_RE  # noqa: E402
 
 MIN_VALID_YEAR: int = 2000
@@ -46,23 +31,15 @@ MAX_VALID_YEAR: int = 2100
 """Year sanity bounds — rejects negative, zero, and far-future values
 before consulting the registry."""
 
-# ---------------------------------------------------------------------------
-# Strict validation — opt-in via environment variable
-# ---------------------------------------------------------------------------
-
 STRICT_VALIDATION: bool = os.getenv("SNAPSHOT_STRICT_VALIDATION", "").strip() == "1"
 """When enabled, resolve_snapshot() runs full integrity validation
 via snapshot_integrity.validate_snapshot() before returning a context.
 If validation fails, SnapshotNotFoundError is raised and the snapshot
 is never served. Off by default — enable for staging/audit environments."""
 
-# Cache of already-validated snapshot directories (strict mode only).
-# Once a snapshot passes validation, it is not re-validated until restart.
+# Strict mode only. A snapshot that passes validation is not re-validated
+# until the process restarts.
 _validated_snapshots: set[tuple[str, int]] = set()
-
-# ---------------------------------------------------------------------------
-# SnapshotContext — immutable value object
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,24 +57,14 @@ class SnapshotContext:
     snapshot_hash: str
 
 
-# ---------------------------------------------------------------------------
-# Errors
-# ---------------------------------------------------------------------------
-
-
 class SnapshotNotFoundError(Exception):
-    """Raised when a requested snapshot does not exist on disk."""
+    """Raised when a requested snapshot is missing, incomplete or fails validation."""
 
     def __init__(self, methodology_version: str, year: int, detail: str) -> None:
         self.methodology_version = methodology_version
         self.year = year
         self.detail = detail
         super().__init__(detail)
-
-
-# ---------------------------------------------------------------------------
-# Resolution
-# ---------------------------------------------------------------------------
 
 
 def resolve_snapshot(
@@ -108,9 +75,9 @@ def resolve_snapshot(
 
     Args:
         methodology: Methodology version string (e.g. "v1.0").
-                     None → latest from registry.
+                     None means the latest in the registry.
         year: Reference year (e.g. 2024).
-              None → latest year for the resolved methodology.
+              None means the latest year in the registry.
 
     Returns:
         SnapshotContext with validated path and metadata.
@@ -120,15 +87,13 @@ def resolve_snapshot(
             or is structurally incomplete.
         KeyError: if the methodology version is not in the registry.
     """
-    # Resolve defaults from registry
     if methodology is None:
         methodology = get_latest_methodology_version()
 
     if year is None:
         year = get_latest_year()
 
-    # ---- Strict input allowlists ----
-    # Methodology regex: blocks traversal, unicode, spaces
+    # The regex blocks path traversal, unicode and spaces.
     if not METHODOLOGY_RE.match(methodology):
         raise SnapshotNotFoundError(
             methodology_version=methodology,
@@ -139,7 +104,6 @@ def resolve_snapshot(
             ),
         )
 
-    # Year sanity bounds: reject obviously invalid values
     if not (MIN_VALID_YEAR <= year <= MAX_VALID_YEAR):
         raise SnapshotNotFoundError(
             methodology_version=methodology,
@@ -150,7 +114,6 @@ def resolve_snapshot(
             ),
         )
 
-    # Validate year is in registry's available years
     available = get_years_available(methodology)
     if year not in available:
         raise SnapshotNotFoundError(
@@ -162,7 +125,6 @@ def resolve_snapshot(
             ),
         )
 
-    # Resolve filesystem path
     snapshot_dir = SNAPSHOTS_ROOT / methodology / str(year)
 
     if not snapshot_dir.is_dir():
@@ -175,7 +137,6 @@ def resolve_snapshot(
             ),
         )
 
-    # Validate structural completeness: isi.json must exist
     isi_path = snapshot_dir / "isi.json"
     if not isi_path.is_file():
         raise SnapshotNotFoundError(
@@ -187,7 +148,6 @@ def resolve_snapshot(
             ),
         )
 
-    # Load metadata from HASH_SUMMARY.json
     hash_summary_path = snapshot_dir / "HASH_SUMMARY.json"
     snapshot_hash = ""
     if hash_summary_path.is_file():
@@ -195,13 +155,10 @@ def resolve_snapshot(
             hs = json.load(fh)
             snapshot_hash = hs.get("snapshot_hash", "")
 
-    # Load data_window from isi.json (cached — first access only)
     with open(isi_path, encoding="utf-8") as fh:
         isi_meta = json.load(fh)
     data_window = isi_meta.get("window", "")
 
-    # Strict validation gate — runs full integrity check when enabled.
-    # Cached per (methodology, year) so subsequent calls are free.
     if STRICT_VALIDATION:
         _strict_validate(snapshot_dir, methodology, year)
 
@@ -219,16 +176,15 @@ def _strict_validate(
     methodology: str,
     year: int,
 ) -> None:
-    """Run full integrity validation in strict mode.
+    """Run full integrity validation when SNAPSHOT_STRICT_VALIDATION=1.
 
-    Called only when SNAPSHOT_STRICT_VALIDATION=1.
-    Results are cached per (methodology, year) to avoid repeated I/O.
+    Passing results are cached per (methodology, year) to avoid repeated I/O.
     """
     key = (methodology, year)
     if key in _validated_snapshots:
         return
 
-    # Lazy import to avoid circular dependency at module load time
+    # Imported here to avoid a circular import at module load time.
     from backend.snapshot_integrity import validate_snapshot
 
     report = validate_snapshot(snapshot_dir, methodology, year)
@@ -264,7 +220,6 @@ def list_available_snapshots() -> list[dict]:
     for methodology_dir in sorted(SNAPSHOTS_ROOT.iterdir()):
         if not methodology_dir.is_dir():
             continue
-        # Skip internal files (registry.json, etc.)
         methodology_version = methodology_dir.name
         if methodology_version.startswith(".") or methodology_version.startswith("_"):
             continue

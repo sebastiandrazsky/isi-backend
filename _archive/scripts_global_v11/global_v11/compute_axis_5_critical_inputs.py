@@ -1,35 +1,21 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 5: Critical Inputs / Raw Materials (Global Scope)
+"""ISI v1.1 Axis 5 (critical inputs) for the global expansion countries.
 
-Computes critical materials import dependency for expansion countries.
+Source is UN Comtrade at HS-6, flattened by parse_comtrade.py.
 
-Data source:
-  UN Comtrade (HS-6 level) via parse_comtrade.py → flat CSV.
+Limitation LIM-002: v1.0 maps 66 Eurostat Comext CN8 codes to material
+groups, but the expansion countries only have HS-6. The HS-6 mapping is the
+CN8 mapping truncated to six digits, which loses some detail. Where one HS-6
+prefix covers several CN8 groups, the volume is split along the CN8 mapping
+or given to the dominant group.
 
-CRITICAL LIMITATION (LIM-002):
-  v1.0 uses Eurostat Comext CN8 (8-digit) codes with a 66-code material
-  mapping. For expansion countries, only HS-6 (6-digit) is available
-  from UN Comtrade. Material group assignment uses HS-6 prefix mapping
-  instead of exact CN8 mapping. This loses some granularity.
+The five material groups are the same as v1.0 (see MATERIAL_GROUPS).
 
-Material groups (same 5 as v1.0):
-  1. rare_earths
-  2. battery_metals
-  3. defense_industrial_metals
-  4. semiconductor_inputs
-  5. fertilizer_chokepoints
+Channel A is the supplier HHI on total imports. Channel B is the supplier HHI
+per material group, weighted by group volume. Both channels cover the same
+volume, so their volume-weighted mean is the arithmetic mean.
 
-HS-6 prefix → material group mapping is derived from the CN8 mapping
-by truncating to 6-digit prefixes. Where a single HS-6 prefix maps
-to multiple material groups in CN8, the volume is split proportionally
-based on the CN8 mapping structure (or assigned to the dominant group).
-
-Methodology:
-  Channel A: Aggregate supplier concentration (HHI on total shares)
-  Channel B: Material-group weighted concentration (block-weighted HHI)
-  Cross-channel: volume-weighted mean (by construction = arithmetic mean)
-
-Producer inversion: CN, AU are major mineral exporters.
+Producer inversion applies to CN and AU, both major mineral exporters.
 
 Input:
   data/processed/global_v11/critical_inputs/comtrade_critical_inputs_2022_2024_flat.csv
@@ -81,9 +67,8 @@ MATERIAL_GROUPS = [
     "fertilizer_chokepoints",
 ]
 
-# Fallback HS-6 prefix → material group mapping
-# Used ONLY when docs/mappings/critical_materials_hs6_mapping_v11.csv
-# does not exist. These are the dominant HS-6 prefixes for each group.
+# Used only when the HS-6 mapping CSV is missing. Holds the dominant HS-6
+# prefixes for each group.
 HS6_FALLBACK_MAPPING: dict[str, str] = {
     # Rare earths
     "280530": "rare_earths",
@@ -111,10 +96,8 @@ HS6_FALLBACK_MAPPING: dict[str, str] = {
 
 
 def load_hs6_mapping() -> dict[str, str]:
-    """Load HS-6 → material group mapping.
-
-    Tries official mapping file first, falls back to built-in.
-    """
+    """Return {hs6: material_group} from the mapping CSV, or the built-in
+    fallback if the CSV is missing."""
     if HS6_MAPPING_FILE.is_file():
         mapping: dict[str, str] = {}
         with open(HS6_MAPPING_FILE, "r", encoding="utf-8") as f:
@@ -206,17 +189,14 @@ def compute_channel_b(
     data: list[dict],
 ) -> tuple[dict[str, float], dict[str, float]]:
     """Channel B: Material-group weighted HHI."""
-    # (rec, group, partner) → value
     triple: defaultdict[tuple[str, str, str], float] = defaultdict(float)
     for row in data:
         triple[(row["reporter"], row["group"], row["partner"])] += row["value"]
 
-    # group totals
     group_totals: defaultdict[tuple[str, str], float] = defaultdict(float)
     for (rec, grp, _), val in triple.items():
         group_totals[(rec, grp)] += val
 
-    # group HHI
     group_hhi: dict[tuple[str, str], float] = {}
     for (rec, grp), total in group_totals.items():
         if total <= 0:
@@ -228,7 +208,6 @@ def compute_channel_b(
         )
         group_hhi[(rec, grp)] = hhi
 
-    # weighted average
     conc: dict[str, float] = {}
     vol: dict[str, float] = {}
     reporters = {rec for (rec, _) in group_totals}
@@ -248,7 +227,6 @@ def compute_channel_b(
 
 
 def compute_axis_5() -> list[AxisResult]:
-    """Compute Axis 5 for all Phase 1 countries."""
     hs6_map = load_hs6_mapping()
     data = load_bilateral_data(hs6_map)
     print(f"  Bilateral rows loaded: {len(data)}")
@@ -266,7 +244,6 @@ def compute_axis_5() -> list[AxisResult]:
     for country in countries:
         warnings: list[str] = []
 
-        # Producer inversion
         if is_producer_inverted(country, 5):
             warnings.append("W-PRODUCER-INVERSION")
 
@@ -289,7 +266,6 @@ def compute_axis_5() -> list[AxisResult]:
             results.append(result)
             continue
 
-        # HS-6 granularity warning
         warnings.append("W-HS6-GRANULARITY")
 
         if has_a and has_b:

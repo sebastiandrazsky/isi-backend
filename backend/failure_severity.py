@@ -1,26 +1,5 @@
-"""
-backend.failure_severity — Failure Severity Classification Model
-
-Defines the canonical severity levels for failures across the ISI pipeline.
-These feed into enforcement, truth resolution, export gating, and observability.
-
-Severity Hierarchy (lowest → highest):
-    INFO       — Informational, no action required.
-    WARNING    — Potential issue, logged but no enforcement.
-    ERROR      — Confirmed issue, triggers enforcement action.
-    CRITICAL   — Structural failure, may block export.
-    INVALIDATING — Fatal, export MUST be blocked.
-
-Design contract:
-    - Severity is ordinal — higher severity always takes precedence.
-    - Every pipeline event must be classifiable by this enum.
-    - CRITICAL and INVALIDATING must always produce consequences.
-
-Honesty note:
-    This model does NOT determine truth — it classifies the
-    consequences of detected problems. A WARNING that should
-    be CRITICAL is a design error, not a runtime error.
-"""
+"""Severity levels for pipeline failures, used by enforcement, truth
+resolution, export gating and observability."""
 
 from __future__ import annotations
 
@@ -28,14 +7,14 @@ from enum import Enum
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FAILURE SEVERITY ENUM
-# ═══════════════════════════════════════════════════════════════════════════
-
 class FailureSeverity(Enum):
-    """Canonical severity levels for pipeline failures.
+    """Severity of a pipeline failure, lowest to highest.
 
-    Ordinal: INFO < WARNING < ERROR < CRITICAL < INVALIDATING.
+    INFO          no action needed
+    WARNING       logged, no enforcement
+    ERROR         triggers enforcement
+    CRITICAL      structural failure, may block export
+    INVALIDATING  export is blocked
     """
     INFO = "INFO"
     WARNING = "WARNING"
@@ -52,7 +31,6 @@ VALID_FAILURE_SEVERITIES = frozenset({
     FailureSeverity.INVALIDATING,
 })
 
-# Ordinal mapping for comparison
 SEVERITY_ORDER: dict[FailureSeverity, int] = {
     FailureSeverity.INFO: 0,
     FailureSeverity.WARNING: 1,
@@ -61,29 +39,21 @@ SEVERITY_ORDER: dict[FailureSeverity, int] = {
     FailureSeverity.INVALIDATING: 4,
 }
 
-# Severities that MUST produce enforcement consequences
+# These must always produce an enforcement consequence.
 CONSEQUENTIAL_SEVERITIES = frozenset({
     FailureSeverity.CRITICAL,
     FailureSeverity.INVALIDATING,
 })
 
-# Severities that block export
 EXPORT_BLOCKING_SEVERITIES = frozenset({
     FailureSeverity.INVALIDATING,
 })
 
 
 def worst_severity(*severities: FailureSeverity) -> FailureSeverity:
-    """Return the worst (highest) severity from a collection.
+    """Return the highest of the given severities.
 
-    Args:
-        *severities: One or more FailureSeverity values.
-
-    Returns:
-        The most severe value.
-
-    Raises:
-        ValueError: If no severities provided.
+    Raises ValueError if none are given.
     """
     if not severities:
         raise ValueError("worst_severity requires at least one severity")
@@ -94,15 +64,7 @@ def severity_at_least(
     severity: FailureSeverity,
     threshold: FailureSeverity,
 ) -> bool:
-    """Check if severity meets or exceeds a threshold.
-
-    Args:
-        severity: The severity to check.
-        threshold: The minimum severity level.
-
-    Returns:
-        True if severity >= threshold.
-    """
+    """Return True if severity >= threshold."""
     return SEVERITY_ORDER[severity] >= SEVERITY_ORDER[threshold]
 
 
@@ -111,17 +73,12 @@ def classify_layer_failure(
     error: Exception | None = None,
     has_fallback_data: bool = False,
 ) -> FailureSeverity:
-    """Classify the severity of a layer failure.
+    """Classify a layer failure.
 
-    Args:
-        layer_name: Name of the failed layer.
-        error: The exception that caused the failure (if any).
-        has_fallback_data: Whether the layer produced fallback data.
-
-    Returns:
-        Appropriate FailureSeverity for the failure.
+    The severity, governance and invariants layers always fail as CRITICAL.
+    For other layers an error is ERROR, or WARNING if the layer still
+    produced fallback data. No error gives INFO.
     """
-    # Critical layers — failure is always CRITICAL
     critical_layers = frozenset({
         "severity", "governance", "invariants",
     })

@@ -1,4 +1,4 @@
-"""ISI v0.1 — Energy Dependency Axis Score (2024)"""
+"""ISI v0.1 energy dependency axis (2024): volume-weighted mean of per-fuel concentrations."""
 
 import csv
 from collections import defaultdict

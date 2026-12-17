@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Channel A: Cross-Border Banking Creditor Shares (2024-Q4)
+"""ISI v0.1 Channel A: cross-border banking creditor shares (2024-Q4).
 
 Input:
   data/processed/finance/bis_lbs_inward_2024_flat.csv
@@ -23,8 +23,6 @@ Constraints:
   - Hard-fail if any share < 0 or > 1
   - Skip counterparty_country where total_volume == 0 (log warning)
   - No pandas; csv.reader / csv.writer only
-
-Task: ISI-FINANCE-BIS-SHARES
 """
 
 import csv
@@ -53,7 +51,6 @@ SHARE_SUM_TOLERANCE = 1e-9
 
 
 def main():
-    # ── Verify input ──
     if not INPUT_FILE.exists():
         print(f"FATAL: input file not found: {INPUT_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -62,7 +59,6 @@ def main():
     print(f"Shares:  {SHARES_FILE}")
     print(f"Volumes: {VOLUMES_FILE}")
 
-    # ── Accumulate volumes per (cp, rep) and totals per cp ──
     pair_values = defaultdict(float)
     cp_totals = defaultdict(float)
     rows_read = 0
@@ -87,14 +83,12 @@ def main():
     print(f"  Rows read: {rows_read}")
     print(f"  Counterparty countries: {len(cp_totals)}")
 
-    # ── Check for zero-volume counterparty countries ──
     zero_vol = sorted([c for c, t in cp_totals.items() if t == 0.0])
     if zero_vol:
         print(f"  WARNING: {len(zero_vol)} counterparty countries with zero total volume (skipped):")
         for c in zero_vol:
             print(f"    {c}")
 
-    # ── Write shares and volumes ──
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     share_rows_written = 0
@@ -113,14 +107,11 @@ def main():
         for cp in sorted(cp_totals.keys()):
             total = cp_totals[cp]
 
-            # Write volume row
             vw.writerow([cp, total])
 
-            # Skip zero-volume countries
             if total == 0.0:
                 continue
 
-            # Collect reporting countries for this counterparty
             rep_pairs = sorted(
                 [(rep, val) for (c, rep), val in pair_values.items() if c == cp],
                 key=lambda x: x[0],
@@ -131,7 +122,6 @@ def main():
             for rep, val in rep_pairs:
                 share = val / total
 
-                # Hard-fail bounds check
                 if share < 0.0:
                     print(f"FATAL: negative share {share} for {cp} <- {rep}", file=sys.stderr)
                     sys.exit(1)
@@ -148,12 +138,10 @@ def main():
                 if share > max_share:
                     max_share = share
 
-            # Verify shares sum to 1.0
             if abs(share_sum - 1.0) > SHARE_SUM_TOLERANCE:
                 print(f"FATAL: shares for {cp} sum to {share_sum}, not 1.0", file=sys.stderr)
                 sys.exit(1)
 
-    # ── Report ──
     countries_with_shares = len(cp_totals) - len(zero_vol)
 
     print()

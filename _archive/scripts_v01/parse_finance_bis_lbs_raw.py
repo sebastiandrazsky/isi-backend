@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Parse BIS LBS raw CSV to flat bilateral claims table.
+"""ISI v0.1: parse the BIS LBS raw CSV into a flat bilateral claims table.
 
 Input:
   data/raw/finance/bis_lbs_2024_raw.csv
@@ -27,17 +27,11 @@ Exclusions:
   - Negative values
   - Zero values (dropped from flat; counted in audit)
 
-Streaming:
-  - csv.reader / csv.writer, no pandas
-  - Audit accumulators keyed by counterparty_country only
+Streams rows with the csv module; no pandas.
 
-Hard constraints:
-  - Does NOT aggregate, compute shares, or compute concentration
-  - Does NOT impute missing data
-  - Does NOT rename or remap country codes
-  - STOPS if required header columns are missing
-
-Task: ISI-FINANCE-PARSE-BIS-LBS
+Does not aggregate, compute shares or concentration, impute missing
+data, or remap country codes. Exits if a required header column is
+missing.
 """
 
 import csv
@@ -51,15 +45,13 @@ OUT_DIR = PROJECT_ROOT / "data" / "processed" / "finance"
 OUT_FILE = OUT_DIR / "bis_lbs_inward_2024_flat.csv"
 AUDIT_FILE = OUT_DIR / "bis_lbs_inward_2024_audit.csv"
 
-# ─── Expected column names ──────────────────────────────────────
 COL_REP_CTY = "L_REP_CTY"
 COL_CP_COUNTRY = "L_CP_COUNTRY"
 COL_TIME_PERIOD = "TIME_PERIOD"
 COL_OBS_VALUE = "OBS_VALUE"
 
-# ─── Expected pre-filter values (verified, not re-filtered) ─────
-# The raw file was fetched via SDMX with exact key Q.S.C.A.TO1.A.5J.A..A..N
-# and period 2024-Q4. We verify these hold on every row as a safety check.
+# The raw file was fetched via SDMX with key Q.S.C.A.TO1.A.5J.A..A..N for
+# 2024-Q4, so every row should match these. Mismatches are counted and skipped.
 COL_FREQ = "FREQ"
 COL_MEASURE = "L_MEASURE"
 COL_POSITION = "L_POSITION"
@@ -77,7 +69,6 @@ EXPECTED_CURR_TYPE = "A"
 EXPECTED_CP_SECTOR = "A"
 EXPECTED_PERIOD = "2024-Q4"
 
-# ─── Output fieldnames ──────────────────────────────────────────
 FLAT_FIELDNAMES = [
     "counterparty_country",
     "reporting_country",
@@ -91,7 +82,6 @@ AUDIT_FIELDNAMES = [
     "total_value_usd_mn",
 ]
 
-# ─── EU-27 ISO-2 codes ──────────────────────────────────────────
 EU27_ISO2 = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
     "GR", "ES", "FI", "FR", "HR", "HU", "IE", "IT",
@@ -106,7 +96,7 @@ def is_country_code(code):
 
 
 def resolve_column_index(header, col_name):
-    """Return 0-based index for col_name in header. STOP if not found."""
+    """Return the 0-based index of col_name in header; exit if it is missing."""
     for i, h in enumerate(header):
         if h.strip() == col_name:
             return i
@@ -116,7 +106,6 @@ def resolve_column_index(header, col_name):
 
 
 def main():
-    # ── Verify input file ──
     if not RAW_FILE.exists():
         print(f"FATAL: raw file not found: {RAW_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -125,7 +114,6 @@ def main():
     print(f"Output: {OUT_FILE}")
     print(f"Audit:  {AUDIT_FILE}")
 
-    # ── Open input, resolve header ──
     fin = open(RAW_FILE, "r", encoding="utf-8", newline="")
     reader = csv.reader(fin)
     header = next(reader)
@@ -147,13 +135,11 @@ def main():
     print(f"  TIME_PERIOD   -> col {idx_period}")
     print(f"  OBS_VALUE     -> col {idx_val}")
 
-    # ── Prepare output ──
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     fout = open(OUT_FILE, "w", newline="")
     writer = csv.writer(fout)
     writer.writerow(FLAT_FIELDNAMES)
 
-    # ── Filter waterfall counters ────────────────────────────────
     total_rows_read = 0
     rows_written = 0
     filter_integrity_fail = 0
@@ -163,15 +149,12 @@ def main():
     negative_value = 0
     zero_value_dropped = 0
 
-    # ── Audit accumulators (keyed by counterparty_country) ───────
-    # Each entry: [n_creditor_countries_nonzero, total_value_usd_mn]
+    # counterparty_country -> [n_creditor_countries_nonzero, total_value_usd_mn]
     audit = {}
 
-    # ── Streaming parse ──────────────────────────────────────────
     for row in reader:
         total_rows_read += 1
 
-        # ── Integrity check: verify pre-filter values ──
         if (row[idx_freq] != EXPECTED_FREQ or
             row[idx_measure] != EXPECTED_MEASURE or
             row[idx_position] != EXPECTED_POSITION or
@@ -186,17 +169,14 @@ def main():
         rep = row[idx_rep].strip()
         cp = row[idx_cp].strip()
 
-        # ── Exclude aggregate/residual codes ──
         if not is_country_code(rep) or not is_country_code(cp):
             aggregate_code_excluded += 1
             continue
 
-        # ── Exclude self-pairs ──
         if rep == cp:
             self_pair_excluded += 1
             continue
 
-        # ── Extract value ──
         raw_val = row[idx_val].strip()
         if raw_val == "":
             missing_or_non_numeric += 1
@@ -216,33 +196,29 @@ def main():
             negative_value += 1
             continue
 
-        # ── Update audit accumulator ──
+        # A zero value still creates the audit entry, so a counterparty with only
+        # zero rows is reported as zero-volume instead of missing.
         if cp not in audit:
             audit[cp] = [0, 0.0]
         if value > 0:
             audit[cp][0] += 1
             audit[cp][1] += value
 
-        # ── Drop zero-value rows from flat output ──
         if value == 0.0:
             zero_value_dropped += 1
             continue
 
-        # ── Write output row ──
         writer.writerow([cp, rep, "2024-Q4", value])
         rows_written += 1
 
-    # ── Close files ──
     fin.close()
     fout.close()
 
-    # ── Post-parse validation ──
     if rows_written == 0:
         print("FATAL: zero rows survived parsing.", file=sys.stderr)
         print(f"  Total rows read: {total_rows_read}", file=sys.stderr)
         sys.exit(1)
 
-    # ── Write audit CSV ──
     with open(AUDIT_FILE, "w", newline="") as fa:
         aw = csv.writer(fa)
         aw.writerow(AUDIT_FIELDNAMES)
@@ -250,7 +226,6 @@ def main():
             n_cred, total_val = audit[cp]
             aw.writerow([cp, n_cred, total_val])
 
-    # ── Filter waterfall report ──────────────────────────────────
     total_excluded = (
         filter_integrity_fail
         + aggregate_code_excluded
@@ -283,7 +258,6 @@ def main():
     else:
         print("  checksum: OK")
 
-    # ── EU-27 coverage warnings ──────────────────────────────────
     cp_in_audit = set(audit.keys())
     eu27_present = EU27_ISO2 & cp_in_audit
     eu27_missing = sorted(EU27_ISO2 - cp_in_audit)
@@ -318,7 +292,6 @@ def main():
     if not eu27_missing and not eu27_zero_vol and not eu27_low_cred:
         print("  All 27 EU member states present with adequate coverage.")
 
-    # ── Summary ──
     print()
     print("=" * 60)
     print("OUTPUT SUMMARY")

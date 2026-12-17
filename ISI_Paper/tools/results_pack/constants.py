@@ -1,16 +1,8 @@
-"""
-Constants for the ISI Results Evidence Pack generator.
-
-All axis ordering, column names, and formatting rules are defined here.
-No magic strings elsewhere.
-"""
+"""Axis order, column names and formatting rules for the results pack."""
 
 from __future__ import annotations
 
-# ---------------------------------------------------------------------------
-# Axis ordering — canonical, matches backend/constants.py
-# ---------------------------------------------------------------------------
-
+# Axis order must match backend/constants.py.
 AXIS_COUNT: int = 6
 
 AXIS_IDS: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
@@ -51,10 +43,6 @@ AXIS_FULL_NAMES: dict[int, str] = {
     6: "Logistics / Freight Dependency",
 }
 
-# ---------------------------------------------------------------------------
-# EU-27 — canonical set
-# ---------------------------------------------------------------------------
-
 EU27_CODES: frozenset[str] = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
@@ -62,10 +50,6 @@ EU27_CODES: frozenset[str] = frozenset([
 ])
 
 EU27_COUNT: int = 27
-
-# ---------------------------------------------------------------------------
-# CSV column ordering — isi_countries.csv
-# ---------------------------------------------------------------------------
 
 ISI_COUNTRIES_COLUMNS: tuple[str, ...] = (
     "country",
@@ -85,10 +69,6 @@ ISI_COUNTRIES_COLUMNS: tuple[str, ...] = (
     "year",
 )
 
-# ---------------------------------------------------------------------------
-# Formatting
-# ---------------------------------------------------------------------------
-
 SCORE_DECIMALS_PAPER: int = 4
 """Scores/deltas in paper tables: 4 decimal places."""
 
@@ -98,10 +78,6 @@ PERCENTAGE_DECIMALS_PAPER: int = 1
 FULL_PRECISION_DECIMALS: int = 8
 """Full precision for machine-readable exports (matches backend ROUND_PRECISION)."""
 
-# ---------------------------------------------------------------------------
-# Axis driver detection
-# ---------------------------------------------------------------------------
-
 SPIKE_THRESHOLD_K: float = 1.0
 """
 A country's concentration profile is 'single-spike' if:
@@ -110,15 +86,10 @@ where k = SPIKE_THRESHOLD_K.
 Otherwise 'broad-based'.
 """
 
-# ---------------------------------------------------------------------------
-# Methodology — fixed for this pack
-# ---------------------------------------------------------------------------
-
+# Fixed for this pack. build_results_pack.py hardcodes the same version and
+# year in its snapshot and output paths.
 METHODOLOGY_VERSION: str = "v1.0"
 YEAR: int = 2024
 
-# ---------------------------------------------------------------------------
-# Valid axis slugs — hard guard against scope drift
-# ---------------------------------------------------------------------------
-
+# validate_data flags any snapshot axis_slug outside this set.
 VALID_AXIS_SLUGS: frozenset[str] = frozenset(AXIS_SLUGS)

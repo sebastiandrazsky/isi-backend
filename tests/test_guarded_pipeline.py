@@ -1,14 +1,4 @@
-"""
-tests/test_guarded_pipeline.py — Tests for Guarded Pipeline Executor
-
-Verifies:
-    1. Pipeline tracks timing per layer.
-    2. Pipeline records degraded/failed/skipped layers.
-    3. Pipeline status reflects layer health.
-    4. Critical layer failure short-circuits remaining layers.
-    5. Pipeline runtime metadata is correct.
-    6. Non-critical PipelineError still raises.
-"""
+"""Tests for run_pipeline runtime metadata, layer health status and critical-layer failures."""
 
 from __future__ import annotations
 
@@ -22,8 +12,6 @@ from backend.layer_pipeline import (
 
 
 class TestPipelineRuntimeMetadata(unittest.TestCase):
-    """Pipeline produces runtime metadata."""
-
     def test_healthy_pipeline_has_status(self):
         layers = [
             Layer(name="a", compute=lambda s, c: {"x": 1}, produces=frozenset({"x"})),
@@ -68,7 +56,7 @@ class TestPipelineRuntimeMetadata(unittest.TestCase):
 
 
 class TestDegradedLayerDetection(unittest.TestCase):
-    """Pipeline detects degraded layers (layers with error fields in output)."""
+    """A layer counts as degraded when a dict it produces has a non-empty "error" field."""
 
     def test_layer_with_error_field_is_degraded(self):
         def degraded_compute(state, ctx):
@@ -106,8 +94,6 @@ class TestDegradedLayerDetection(unittest.TestCase):
 
 
 class TestCriticalLayerFailure(unittest.TestCase):
-    """Critical layer failures short-circuit remaining layers."""
-
     def test_critical_layer_failure_skips_dependents(self):
         """When 'severity' (critical) fails, downstream layers are skipped."""
         def failing_severity(state, ctx):
@@ -156,8 +142,6 @@ class TestCriticalLayerFailure(unittest.TestCase):
 
 
 class TestPipelineTimingTracking(unittest.TestCase):
-    """Pipeline tracks per-layer timing."""
-
     def test_timing_is_non_negative(self):
         import time
 
@@ -182,8 +166,6 @@ class TestPipelineTimingTracking(unittest.TestCase):
 
 
 class TestEmptyPipelineRuntime(unittest.TestCase):
-    """Empty pipeline still produces runtime metadata."""
-
     def test_empty_pipeline_healthy(self):
         result = run_pipeline([], {})
         self.assertEqual(result["_pipeline_status"], "HEALTHY")

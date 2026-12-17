@@ -1,36 +1,13 @@
-"""
-backend.causal_graph — Decision-Path Dependency Graph
+"""Static dependency graph from arbiter input sections to decision outcomes.
 
-FINALE: Graph honesty pass.
+A constraint's severity says nothing about whether it can affect the final
+outcome, and a severe constraint off that path should not be reported as
+dominant. The arbiter uses this graph to prefer on-path constraints, and an
+invariant checks that the dominant one has a path to the outcome. The graph
+also feeds decision explanations but never overrides the arbiter.
 
-Problem addressed:
-    Dominant constraint extraction scores reasons by severity and
-    breadth but has no structural knowledge of which upstream
-    modules contribute to a given final outcome. A severe constraint
-    outside the decision path should not be dominant.
-
-Solution:
-    A static, versioned, deterministic DAG that models the
-    decision-path dependency flow from upstream modules to final
-    decision variables (arbiter outcomes). The graph is declared
-    in code, not inferred dynamically.
-
-Design contract:
-    - The graph is STATIC — edges are declared, not learned.
-    - The graph is used for VALIDATION and EXPLANATION, not for
-      overriding the arbiter.
-    - A constraint cannot be dominant if it does not lie on a valid
-      decision path to the final outcome node.
-    - The graph is minimal — only nodes that affect final decisions.
-
-Honesty note:
-    "This is a decision-path dependency graph, not a causal graph
-    in the interventionist or counterfactual sense. It models which
-    arbiter input sections can structurally affect which outcomes.
-    It does NOT model counterfactual interventions, confounders,
-    or probabilistic causation. Where this graph supports an
-    explanation, the explanation is 'decision-path-associated' —
-    not 'causally determined'."
+Edges are declared in code, not inferred. They model code structure only,
+not counterfactual interventions, confounders or probabilistic causation.
 """
 
 from __future__ import annotations
@@ -38,32 +15,20 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# GRAPH VERSION
-# ═══════════════════════════════════════════════════════════════════════════
-
 GRAPH_VERSION = "decision-path-v1"
 
-# Honest type label — this is NOT a causal graph in the interventionist
-# sense. It is a decision-path dependency graph.
+# Not causal in the interventionist sense, despite the CAUSAL_* names below.
 GRAPH_TYPE = "decision_path_dependency"
 
 # For backward compatibility
 CAUSAL_GRAPH_VERSION = GRAPH_VERSION
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# NODE DEFINITIONS (typed)
-# ═══════════════════════════════════════════════════════════════════════════
-# Nodes are either MODULE nodes (upstream computation) or OUTCOME nodes
-# (final decision variables the arbiter controls).
-# Node types are explicit — no implicit or inferred nodes exist.
-
 class NodeType:
     MODULE = "MODULE"     # An upstream computation module
     OUTCOME = "OUTCOME"   # A final decision variable
 
-# Module nodes — these are the 10 arbiter input sections
+# The 10 arbiter input sections.
 MODULE_NODES: tuple[str, ...] = (
     "runtime_status",
     "truth_resolution",
@@ -77,7 +42,7 @@ MODULE_NODES: tuple[str, ...] = (
     "publishability",
 )
 
-# Outcome nodes — the 5 claim categories + 2 meta-outcomes
+# The 5 claim categories plus 2 meta-outcomes.
 OUTCOME_NODES: tuple[str, ...] = (
     "ranking",
     "comparison",
@@ -91,19 +56,10 @@ OUTCOME_NODES: tuple[str, ...] = (
 ALL_NODES: frozenset[str] = frozenset(MODULE_NODES) | frozenset(OUTCOME_NODES)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EDGE DEFINITIONS — MODULE → OUTCOME decision-path links
-# ═══════════════════════════════════════════════════════════════════════════
-# Each edge means: "when this module produces a binding constraint,
-# it structurally affects these outcome nodes."
-#
-# These are derived directly from the 10 arbiter sections in
-# epistemic_arbiter.py::adjudicate(). When a section forbids claims
-# or changes status, it structurally reaches those outcomes.
-#
-# NOTE: These are decision-path dependencies, not causal edges in
-# the interventionist sense. They model code structure, not
-# counterfactual causation.
+# An edge means that a binding constraint from this module can affect these
+# outcomes. Edges mirror the 10 sections of epistemic_arbiter.adjudicate():
+# a section reaches an outcome when it can forbid that claim or change the
+# status.
 
 CAUSAL_EDGES: dict[str, frozenset[str]] = {
     # Section 1: runtime FAILED → all claims forbidden + status
@@ -160,45 +116,20 @@ CAUSAL_EDGES: dict[str, frozenset[str]] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# DECISION-PATH QUERIES
-# ═══════════════════════════════════════════════════════════════════════════
-
 def reaches_outcome(source: str, outcome: str) -> bool:
-    """Check if a module source has a decision-path edge to an outcome.
-
-    Args:
-        source: Module node name (e.g. "governance").
-        outcome: Outcome node name (e.g. "ranking").
-
-    Returns:
-        True if the source has a declared edge to the outcome.
-    """
+    """Return True if module `source` (e.g. "governance") has a declared
+    edge to `outcome` (e.g. "ranking")."""
     edges = CAUSAL_EDGES.get(source, frozenset())
     return outcome in edges
 
 
 def get_reachable_outcomes(source: str) -> frozenset[str]:
-    """Get all outcome nodes reachable from a module source.
-
-    Args:
-        source: Module node name.
-
-    Returns:
-        Set of outcome node names this source can structurally affect.
-    """
+    """Return the outcome nodes `source` can affect; empty for unknown names."""
     return CAUSAL_EDGES.get(source, frozenset())
 
 
 def get_causal_sources(outcome: str) -> list[str]:
-    """Get all module sources with a decision-path edge to an outcome.
-
-    Args:
-        outcome: Outcome node name.
-
-    Returns:
-        List of module source names with an edge to this outcome.
-    """
+    """Return the module nodes with an edge to `outcome`."""
     return [
         source for source, outcomes in CAUSAL_EDGES.items()
         if outcome in outcomes
@@ -224,7 +155,6 @@ def trace_causal_path(
     Returns:
         List of path entries, one per reason.
     """
-    # The relevant outcomes are: final_status + each forbidden claim
     relevant_outcomes = {"final_status"} | set(forbidden_claims)
 
     path: list[dict[str, Any]] = []
@@ -264,14 +194,12 @@ def validate_dominant_on_causal_path(
         Validation result with pass/fail.
     """
     if dominant_source is None:
-        # No dominant constraint = no violation possible
         return {
             "passed": True,
             "dominant_source": None,
             "reason": "No dominant constraint to validate.",
         }
 
-    # The dominant constraint must reach at least one relevant outcome
     relevant_outcomes = {"final_status"} | set(forbidden_claims)
     reachable = get_reachable_outcomes(dominant_source)
     causally_relevant = reachable & relevant_outcomes
@@ -300,27 +228,19 @@ def validate_dominant_on_causal_path(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# STRUCTURAL VALIDATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def check_acyclicity() -> dict[str, Any]:
     """Verify the decision-path graph is a DAG (acyclic).
 
     Since this graph is bipartite (MODULE → OUTCOME, no OUTCOME → MODULE
-    edges), acyclicity is guaranteed by construction. This function
-    makes that guarantee explicit and mechanically verifiable.
+    edges), acyclicity is guaranteed by construction. This checks the
+    bipartite structure so that an edge added the wrong way round is caught.
 
     Returns:
         Acyclicity report with is_acyclic and reason.
     """
-    # The graph is bipartite: MODULE_NODES → OUTCOME_NODES.
-    # No edge goes from OUTCOME back to MODULE.
-    # Therefore, no cycle is possible.
     module_set = frozenset(MODULE_NODES)
     outcome_set = frozenset(OUTCOME_NODES)
 
-    # Verify no edge source is an outcome node
     for source in CAUSAL_EDGES:
         if source in outcome_set:
             return {
@@ -331,7 +251,6 @@ def check_acyclicity() -> dict[str, Any]:
                 ),
             }
 
-    # Verify no edge target is a module node
     for source, targets in CAUSAL_EDGES.items():
         for target in targets:
             if target in module_set:

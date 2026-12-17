@@ -1,26 +1,9 @@
-"""
-backend.epistemic_fault_isolation — Epistemic Fault Isolation Engine
+"""Fault isolation: contain each failure to the outputs that depend on it.
 
-TRUE FINAL PASS v3, SECTION 1: Fault Isolation Core.
-
-Problem addressed:
-    The system is globally conservative instead of locally conservative.
-    A single axis failure, authority conflict, or runtime degradation
-    causes ALL outputs to degrade — even outputs with no dependency
-    on the failed component.
-
-Solution:
-    The fault isolation engine computes the MINIMAL SCOPE of each
-    failure, using the explicit dependency graph. Failures are
-    contained to their affected outputs. Valid signals survive
-    unrelated failures.
-
-Design contract:
-    - Every fault has an explicit scope (axes, countries, outputs).
-    - Scope is always MINIMAL — never broader than justified.
-    - Escalation to GLOBAL requires explicit proof of overlap.
-    - The arbiter uses fault scope to make scoped decisions.
-    - All scoping decisions are serialized and auditable.
+Uses the dependency graph in epistemic_dependencies to compute the minimal
+scope of axis, authority, invariant and runtime failures, so outputs that
+do not depend on a failed component keep their status. Escalation to
+GLOBAL needs explicit evidence of overlap.
 
 Rules implemented:
     FI-001  Minimal Scope Principle
@@ -31,12 +14,6 @@ Rules implemented:
     FI-006  Invariant Containment
     FI-007  Runtime Containment
     FI-008  Containment Escalation Rule
-
-Honesty note:
-    "A system that suppresses valid outputs because of unrelated
-    failures is not conservative — it is wasteful. True conservatism
-    means being maximally strict WHERE needed and maximally informative
-    WHERE safe."
 """
 
 from __future__ import annotations
@@ -53,10 +30,6 @@ from backend.epistemic_dependencies import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONTAINMENT LEVELS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ContainmentLevel:
     """How broadly a fault must be contained."""
     LOCAL = "LOCAL"         # Single axis or output
@@ -70,7 +43,7 @@ VALID_CONTAINMENT_LEVELS = frozenset({
     ContainmentLevel.GLOBAL,
 })
 
-# Containment ordering — higher = broader
+# Higher value is broader.
 _CONTAINMENT_ORDER: dict[str, int] = {
     ContainmentLevel.LOCAL: 0,
     ContainmentLevel.REGIONAL: 1,
@@ -79,22 +52,16 @@ _CONTAINMENT_ORDER: dict[str, int] = {
 
 
 def _broader_containment(a: str, b: str) -> str:
-    """Return the broader of two containment levels."""
     if _CONTAINMENT_ORDER.get(a, 0) >= _CONTAINMENT_ORDER.get(b, 0):
         return a
     return b
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FAULT SCOPE — the core isolation dataclass
-# ═══════════════════════════════════════════════════════════════════════════
-
 @dataclass(frozen=True)
 class EpistemicFaultScope:
-    """Describes the exact scope of a fault or set of faults.
+    """Scope of a fault or set of faults, from compute_fault_isolation().
 
-    This is the output of the fault isolation engine. The arbiter
-    uses it to make scoped decisions instead of global ones.
+    The arbiter uses it to make scoped decisions instead of global ones.
     """
     affected_axes: frozenset[int]
     affected_countries: frozenset[str]
@@ -107,7 +74,6 @@ class EpistemicFaultScope:
 
 
 def fault_scope_to_dict(scope: EpistemicFaultScope) -> dict[str, Any]:
-    """Serialize an EpistemicFaultScope to a dictionary."""
     return {
         "affected_axes": sorted(scope.affected_axes),
         "affected_countries": sorted(scope.affected_countries),
@@ -119,10 +85,6 @@ def fault_scope_to_dict(scope: EpistemicFaultScope) -> dict[str, Any]:
         "reasoning": list(scope.reasoning),
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FAULT ISOLATION ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
 
 def compute_fault_isolation(
     *,
@@ -136,10 +98,6 @@ def compute_fault_isolation(
     axis_weights: dict[int, float] | None = None,
 ) -> EpistemicFaultScope:
     """Compute the minimal fault scope from all failure inputs.
-
-    This is the core function of the fault isolation engine.
-    It determines EXACTLY which outputs are affected by the
-    current set of failures, and which outputs survive.
 
     Args:
         country: ISO-2 country code.
@@ -160,7 +118,7 @@ def compute_fault_isolation(
     reasons: list[str] = []
     propagation_allowed = False
 
-    # ── FI-006: Invariant Containment ──
+    # FI-006: invariant containment
     if invariant_violations:
         inv_axes, inv_outputs, inv_global = _isolate_invariant_faults(
             invariant_violations,
@@ -182,7 +140,7 @@ def compute_fault_isolation(
                 f"Invariant violations scoped to axes {sorted(inv_axes)}."
             )
 
-    # ── FI-005: Authority Locality ──
+    # FI-005: authority locality
     if authority_conflicts is not None:
         auth_axes = _isolate_authority_faults(authority_conflicts)
         if auth_axes:
@@ -195,7 +153,7 @@ def compute_fault_isolation(
                 f"Authority conflicts scoped to axes {sorted(auth_axes)}."
             )
 
-    # ── FI-007: Runtime Containment ──
+    # FI-007: runtime containment
     if runtime_failures is not None:
         rt_axes, rt_global = _isolate_runtime_faults(runtime_failures)
         if rt_global:
@@ -215,11 +173,10 @@ def compute_fault_isolation(
                 f"Runtime failures scoped to axes {sorted(rt_axes)}."
             )
 
-    # ── FI-002: Axis Independence — governance failures ──
+    # FI-002: axis independence (governance failures)
     if governance is not None:
         gov_tier = governance.get("governance_tier", "FULLY_COMPARABLE")
         if gov_tier == "NON_COMPARABLE":
-            # Governance failure affects ranking/comparison/ordering globally
             containment = _broader_containment(containment, ContainmentLevel.GLOBAL)
             propagation_allowed = True
             affected_outputs |= {
@@ -231,31 +188,27 @@ def compute_fault_isolation(
                 "NON_COMPARABLE governance — ranking/comparison/ordering suppressed globally."
             )
 
-    # ── FI-003: Output-Specific Degradation ──
-    # Use dependency graph to determine which outputs are actually affected
+    # FI-003: output-specific degradation, using the dependency graph
     dep_result = compute_affected_outputs(failed_axes)
     graph_affected = set(dep_result["affected_outputs"])
     affected_outputs |= graph_affected
 
-    # Unaffected outputs are those NOT in the affected set
     all_output_types = set(VALID_OUTPUT_TYPES)
-    # Add per-axis types
     for ax in range(1, 7):
         all_output_types.add(f"axis_insight_{ax}")
         all_output_types.add(f"axis_score_{ax}")
     unaffected_outputs = all_output_types - affected_outputs
 
-    # ── FI-004: Weighted Composite Containment ──
+    # FI-004: weighted composite containment
     composite_decision = should_suppress_composite(
         failed_axes, axis_weights=axis_weights,
     )
     composite_action = composite_decision["action"]
 
     if composite_action == "DEGRADE":
-        # Composite survives but with caveats — do NOT add to affected_outputs
-        # unless it was already affected by other means
+        # A degraded composite is still partly valid, so it is not added to
+        # affected_outputs unless something else already put it there.
         if OutputType.COMPOSITE not in affected_outputs:
-            # Composite degraded but not suppressed — it's still partially valid
             pass
         reasons.append(
             f"Composite DEGRADED (not suppressed): failed weight "
@@ -270,16 +223,15 @@ def compute_fault_isolation(
             f"{composite_decision['threshold']:.0%} threshold."
         )
 
-    # ── FI-008: Containment Escalation Rule ──
+    # FI-008: containment escalation
     if not propagation_allowed and len(failed_axes) >= 4:
-        # Multiple independent scopes overlap → global
+        # Four or more failed axes are treated as overlapping scopes.
         containment = ContainmentLevel.GLOBAL
         propagation_allowed = True
         reasons.append(
             f"Escalation: {len(failed_axes)} failed axes → GLOBAL containment."
         )
 
-    # Handle no-failure case
     if not failed_axes and not affected_outputs and containment == ContainmentLevel.LOCAL:
         composite_action = "VALID"
         reasons.append("No faults detected — all outputs valid.")
@@ -295,10 +247,6 @@ def compute_fault_isolation(
         reasoning=tuple(reasons),
     )
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# INTERNAL FAULT ISOLATION HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _isolate_invariant_faults(
     violations: list[dict[str, Any]],
@@ -316,12 +264,10 @@ def _isolate_invariant_faults(
     is_global = False
 
     for v in violations:
-        # Check for axis scope
         v_axes = v.get("affected_axes", [])
         if isinstance(v_axes, (list, set, frozenset)):
             axes.update(v_axes)
 
-        # Check for output scope
         v_outputs = v.get("affected_outputs", [])
         if isinstance(v_outputs, (list, set, frozenset)):
             outputs.update(v_outputs)
@@ -354,7 +300,6 @@ def _isolate_authority_faults(
         if isinstance(axis, int) and 1 <= axis <= 6:
             affected_axes.add(axis)
 
-        # Also check relevant_axes from authority metadata
         axes = conflict.get("relevant_axes", [])
         if isinstance(axes, (list, set)):
             for a in axes:
@@ -370,7 +315,7 @@ def _isolate_runtime_faults(
     """Extract fault scope from runtime failures.
 
     FI-007: Runtime degradation affects only dependent outputs.
-    Full pipeline failure → GLOBAL.
+    A full pipeline failure is GLOBAL.
 
     Returns:
         (affected_axes, is_global)
@@ -392,15 +337,12 @@ def _isolate_runtime_faults(
                     if isinstance(a, int) and 1 <= a <= 6:
                         affected_axes.add(a)
         elif isinstance(layer, str):
-            # Layer name — can't determine axes, conservative
+            # A bare layer name does not say which axes it touches; skip it
+            # rather than guess.
             pass
 
     return affected_axes, False
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SCOPED PUBLISHABILITY
-# ═══════════════════════════════════════════════════════════════════════════
 
 def compute_scoped_publishability(
     fault_scope: EpistemicFaultScope,
@@ -420,7 +362,6 @@ def compute_scoped_publishability(
     """
     result: dict[str, Any] = {}
 
-    # Global outputs
     for otype in sorted(VALID_OUTPUT_TYPES):
         if otype in (OutputType.AXIS_INSIGHT, OutputType.AXIS_SCORE):
             continue
@@ -433,7 +374,6 @@ def compute_scoped_publishability(
         else:
             result[f"publishability_{otype}"] = base_publishability
 
-    # Per-axis publishability
     for ax in range(1, 7):
         insight_key = f"axis_insight_{ax}"
         score_key = f"axis_score_{ax}"
@@ -443,7 +383,7 @@ def compute_scoped_publishability(
         else:
             result[f"publishability_axis_{ax}"] = base_publishability
 
-    # Composite special handling
+    # A SUPPRESS or DEGRADE decision for the composite overrides the loop above.
     if fault_scope.composite_action == "SUPPRESS":
         result[f"publishability_{OutputType.COMPOSITE}"] = "NOT_PUBLISHABLE"
     elif fault_scope.composite_action == "DEGRADE":

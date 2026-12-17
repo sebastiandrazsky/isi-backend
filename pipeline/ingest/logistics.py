@@ -1,26 +1,15 @@
-"""
-pipeline.ingest.logistics — Logistics freight data ingestion.
+"""Logistics freight ingestion from Eurostat, for EU-27 reporters only.
 
-Data source coverage:
-    EU-27 countries → Eurostat (maritime, rail, road, IWW)
-    Non-EU countries → STRUCTURAL_LIMITATION (no bilateral logistics source)
+Files under data/raw/logistics/:
+    mar_go_am_XX.csv     maritime goods per reporting country
+    rail_go_intgong.csv  international rail goods by partner
+    road_go_ia_lgtt.csv  international road goods, loaded
+    road_go_ia_ugtt.csv  international road goods, unloaded
+    iww_go_atygo.csv     inland waterway goods
 
-Eurostat SDMX-format CSVs:
-    - mar_go_am_XX.csv   — maritime goods by partner and reporting country
-    - rail_go_intgong.csv — rail international goods by partner
-    - road_go_ia_lgtt.csv — road international goods (loaded)
-    - road_go_ia_ugtt.csv — road international goods (unloaded)
-    - iww_go_atygo.csv   — inland waterway goods
-
-CRITICAL CONSTRAINT:
-    Eurostat ONLY covers EU member states. For non-EU countries (JP, US, CN,
-    AU, GB, KR, NO), there is no equivalent bilateral logistics source
-    available for free download. This is a STRUCTURAL_LIMITATION, not a data
-    error. The pipeline explicitly documents this rather than failing silently
-    or returning bogus data.
-
-Output:
-    BilateralDataset per reporter with axis="logistics", source appropriate
+Eurostat covers EU member states only, and there is no free bilateral
+logistics source for non-EU reporters (JP, US, CN, AU, GB, KR, NO). These
+get STRUCTURAL_LIMITATION instead of an error or made-up data.
 """
 
 from __future__ import annotations
@@ -41,10 +30,6 @@ from pipeline.status import IngestionStatus
 
 logger = logging.getLogger("pipeline.ingest.logistics")
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
 LOGISTICS_RAW_DIR = RAW_DIR / "logistics"
 MARITIME_PATTERN = "mar_go_am_{reporter}.csv"
 
@@ -55,7 +40,7 @@ EUROSTAT_AGGREGATES = frozenset({
 
 
 def _is_valid_partner(code: str) -> bool:
-    """Check if an Eurostat partner code is a valid bilateral country."""
+    """True for a two-letter country code that is not an aggregate."""
     if not code:
         return False
     code = code.strip().upper()
@@ -69,7 +54,11 @@ def _is_valid_partner(code: str) -> bool:
 
 
 def _parse_eurostat_value(val_str: str) -> float | None:
-    """Parse an Eurostat OBS_VALUE, handling flags and special values."""
+    """Parse a Eurostat OBS_VALUE.
+
+    Returns None for ":" (not available) and bare flags. A flag after the
+    number, as in "123 p", is dropped.
+    """
     val_str = val_str.strip()
     if not val_str or val_str in (":", "c", "n", "u", "d"):
         return None
@@ -83,18 +72,10 @@ def _parse_eurostat_value(val_str: str) -> float | None:
         return None
 
 
-# ---------------------------------------------------------------------------
-# EU coverage guard
-# ---------------------------------------------------------------------------
-
 def _is_eu_country(iso2: str) -> bool:
     """Check if a country is covered by Eurostat logistics data."""
     return iso2.upper() in EU27_ISO2
 
-
-# ---------------------------------------------------------------------------
-# Maritime ingestion
-# ---------------------------------------------------------------------------
 
 def _ingest_maritime(
     reporter_iso2: str,
@@ -135,17 +116,13 @@ def _ingest_maritime(
             if value is None or value <= 0:
                 continue
 
-            # Maritime files contain mode shares, not bilateral partner data
-            # (they aggregate shipping by type, not by origin/destination country)
+            # Maritime files aggregate shipping by type, not by partner country,
+            # so they yield no bilateral records.
 
     stats["rows_extracted"] = len(records)
     stats["status"] = IngestionStatus.OK if records else IngestionStatus.NO_BILATERAL_DATA
     return records, stats
 
-
-# ---------------------------------------------------------------------------
-# Rail ingestion
-# ---------------------------------------------------------------------------
 
 def _ingest_rail(
     reporter_iso2: str,
@@ -210,10 +187,6 @@ def _ingest_rail(
     stats["status"] = IngestionStatus.OK if records else IngestionStatus.NO_DATA
     return records, stats
 
-
-# ---------------------------------------------------------------------------
-# Road ingestion
-# ---------------------------------------------------------------------------
 
 def _ingest_road(
     reporter_iso2: str,
@@ -280,10 +253,6 @@ def _ingest_road(
     return records, stats
 
 
-# ---------------------------------------------------------------------------
-# Inland waterway ingestion
-# ---------------------------------------------------------------------------
-
 def _ingest_iww(
     reporter_iso2: str,
     year_range: tuple[int, int],
@@ -330,16 +299,13 @@ def _ingest_iww(
             if value is None or value <= 0:
                 continue
 
-            # IWW data: international traffic volumes (no bilateral partner)
+            # IWW rows are international totals with no partner country,
+            # so they yield no bilateral records.
 
     stats["rows_extracted"] = len(records)
     stats["status"] = IngestionStatus.OK if records else IngestionStatus.NO_BILATERAL_DATA
     return records, stats
 
-
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
 
 def ingest_logistics(
     reporter_iso2: str,
@@ -347,15 +313,11 @@ def ingest_logistics(
 ) -> tuple[BilateralDataset | None, dict]:
     """Ingest logistics data for a single ISI reporter.
 
-    COVERAGE GUARD: Eurostat only covers EU-27. For non-EU countries,
-    this function returns (None, stats) with status=STRUCTURAL_LIMITATION
-    instead of returning NO_DATA or FILE_NOT_FOUND.
+    Eurostat covers EU-27 only, so non-EU reporters get (None, stats) with
+    status STRUCTURAL_LIMITATION rather than NO_DATA or FILE_NOT_FOUND.
 
-    Combines data from available transport modes:
-    - Rail (Eurostat rail_go_intgong)
-    - Road (Eurostat road_go_ia)
-    - Maritime (Eurostat mar_go_am — mode shares only, no bilateral)
-    - IWW (Eurostat iww_go_atygo — no bilateral partner data)
+    Rail (rail_go_intgong) and road (road_go_ia) give bilateral records.
+    Maritime (mar_go_am) and IWW (iww_go_atygo) have no partner breakdown.
 
     Args:
         reporter_iso2: ISO-2 code of the ISI reporter.
@@ -377,7 +339,6 @@ def ingest_logistics(
         "status": IngestionStatus.PENDING,
     }
 
-    # ── EU-only coverage guard ─────────────────────────────────────────────
     if not _is_eu_country(reporter_iso2):
         stats["status"] = IngestionStatus.STRUCTURAL_LIMITATION
         stats["limitation_reason"] = (
@@ -392,7 +353,6 @@ def ingest_logistics(
         )
         return None, stats
 
-    # ── EU country: proceed with Eurostat ingestion ────────────────────────
     logger.info("Ingesting logistics for %s (EU), years=%s", reporter_iso2, year_range)
 
     all_records: list[BilateralRecord] = []
@@ -418,7 +378,6 @@ def ingest_logistics(
         logger.warning("Logistics: no bilateral records for %s", reporter_iso2)
         return None, stats
 
-    # Normalize
     normalized, norm_audit = normalize_records(
         all_records,
         source="eurostat_logistics",
@@ -426,7 +385,6 @@ def ingest_logistics(
         reporter_filter=reporter_iso2,
     )
 
-    # Build dataset
     dataset = BilateralDataset(
         reporter=reporter_iso2,
         axis="logistics",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Technology Axis: Cross-Channel Aggregation (2022-2024)
+"""ISI v0.1 technology axis: cross-channel aggregation (2022-2024).
 
 Inputs:
   data/processed/tech/tech_channel_a_concentration.csv
@@ -21,18 +21,16 @@ Methodology (locked):
   If one channel has zero volume → reduce to the other channel.
   If both channels have zero volume → omit with audit reason.
 
-  Note: By construction W_i^{A} = W_i^{B} for all reporters
-  (both channels consume the same total import value), so
-  the formula reduces to T_i = (C_i^{A} + C_i^{B}) / 2.
-  The volume-weighted formula is retained for generality
-  and consistency with other axes.
+  By construction W_i^{A} = W_i^{B} for every reporter (both
+  channels use the same total import value), so the formula
+  reduces to T_i = (C_i^{A} + C_i^{B}) / 2. The volume-weighted
+  form is kept so the script stays correct if the two weights ever
+  differ, and for consistency with the other axes.
 
 Constraints:
   - Tech dependency in [0, 1]
   - EU-27 only (Eurostat geo codes, EL for Greece)
   - Hard-fail if score out of bounds
-
-Task: ISI-TECH-AGGREGATE
 """
 
 import csv

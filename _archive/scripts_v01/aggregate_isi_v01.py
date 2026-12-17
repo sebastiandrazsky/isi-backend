@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """
-aggregate_isi_v01.py — ISI Core Aggregation Layer v0.1
-
-Fuses all six frozen ISI axis scores into a single canonical
-ISI composite score per EU-27 country.
-
-Aggregation rule: unweighted arithmetic mean of six axis scores.
+Combine the six frozen ISI v0.1 axis scores into one composite per EU-27
+country, using the unweighted mean:
 
     ISI_i = (A1_i + A2_i + A3_i + A4_i + A5_i + A6_i) / 6
 
-This script does not recompute any axis. It reads final scores
-from disk, validates them, aggregates, and writes output.
+No axis is recomputed. Final scores are read from disk and validated first.
 
 Inputs:
     data/processed/axis_1/axis_1_final_scores.csv
@@ -21,11 +16,11 @@ Inputs:
     data/processed/axis_6/axis_6_final_scores.csv
 
 Outputs:
-    data/processed/isi/isi_eu27_v01.csv          — canonical snapshot
-    data/audit/isi_v01_aggregation_audit.csv      — per-row audit trail
-    stdout                                         — summary report
+    data/processed/isi/isi_eu27_v01.csv          canonical snapshot
+    data/audit/isi_v01_aggregation_audit.csv     per-row audit trail
+    stdout                                       summary report
 
-Hard-fails on any validation violation. No partial output.
+Hard-fails on any validation error, before any output is written.
 """
 
 import csv
@@ -34,11 +29,7 @@ import sys
 from pathlib import Path
 
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-# Canonical EU-27 set. Alphabetical. Immutable across all ISI axes.
+# Canonical EU-27 set (Eurostat codes), shared by every ISI axis.
 EU27 = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
@@ -58,16 +49,13 @@ AXIS_FILES = {
     for i in range(1, NUM_AXES + 1)
 }
 
-# Output paths
 OUTPUT_DIR = PROJECT_ROOT / "data" / "processed" / "isi"
 AUDIT_DIR = PROJECT_ROOT / "data" / "audit"
 SNAPSHOT_PATH = OUTPUT_DIR / "isi_eu27_v01.csv"
 AUDIT_PATH = AUDIT_DIR / "isi_v01_aggregation_audit.csv"
 
-# Expected column names in each input file
 EXPECTED_COLUMNS = {"country", "score"}
 
-# Human-readable axis labels for output columns
 AXIS_LABELS = {
     1: "axis_1_financial",
     2: "axis_2_trade",
@@ -78,19 +66,10 @@ AXIS_LABELS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Fatal error helper
-# ---------------------------------------------------------------------------
-
 def fatal(msg: str) -> None:
-    """Print error and terminate. No recovery path exists."""
     print(f"FATAL: {msg}", file=sys.stderr)
     sys.exit(1)
 
-
-# ---------------------------------------------------------------------------
-# Load and validate a single axis file
-# ---------------------------------------------------------------------------
 
 def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
     """
@@ -115,7 +94,6 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
     with open(filepath, "r", newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
 
-        # -- Column validation --
         if reader.fieldnames is None:
             fatal(f"Axis {axis_num}: file appears empty or has no header: {filepath}")
 
@@ -135,14 +113,12 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
             country = row["country"].strip()
             raw_score = row["score"].strip()
 
-            # Country must be EU-27
             if country not in EU27:
                 fatal(
                     f"Axis {axis_num}: country '{country}' is not in the "
                     f"EU-27 canonical set (row {row_count})."
                 )
 
-            # No duplicates
             if country in seen_countries:
                 fatal(
                     f"Axis {axis_num}: duplicate country '{country}' "
@@ -150,7 +126,6 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
                 )
             seen_countries.add(country)
 
-            # Score must be a valid float
             if raw_score == "":
                 fatal(
                     f"Axis {axis_num}: missing score for '{country}' "
@@ -165,14 +140,12 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
                     f"for '{country}' (row {row_count})."
                 )
 
-            # NaN / inf guard
             if math.isnan(score) or math.isinf(score):
                 fatal(
                     f"Axis {axis_num}: score is NaN or Inf for "
                     f"'{country}' (row {row_count})."
                 )
 
-            # Bounds check
             if score < 0.0:
                 fatal(
                     f"Axis {axis_num}: negative score {score} for "
@@ -186,11 +159,9 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
 
             scores[country] = score
 
-    # Zero rows check
     if row_count == 0:
         fatal(f"Axis {axis_num}: file has zero data rows: {filepath}")
 
-    # All EU-27 countries must be present
     missing_countries = EU27 - seen_countries
     if missing_countries:
         fatal(
@@ -201,17 +172,9 @@ def load_axis(axis_num: int, filepath: Path) -> dict[str, float]:
     return scores
 
 
-# ---------------------------------------------------------------------------
-# Cross-axis consistency check
-# ---------------------------------------------------------------------------
-
 def validate_cross_axis(all_axes: dict[int, dict[str, float]]) -> None:
-    """
-    Verify that all six axes cover the identical set of countries.
-    Hard-fails if any axis has a different country set.
-    """
+    """Hard-fail unless all six axes cover the same set of countries."""
 
-    # Use axis 1 as reference
     reference_set = set(all_axes[1].keys())
 
     for axis_num in range(2, NUM_AXES + 1):
@@ -225,7 +188,6 @@ def validate_cross_axis(all_axes: dict[int, dict[str, float]]) -> None:
                 f"Only in axis {axis_num}: {sorted(only_in_cur)}."
             )
 
-    # Every country must appear in exactly 6 axes
     for country in sorted(reference_set):
         count = sum(1 for ax in all_axes.values() if country in ax)
         if count != NUM_AXES:
@@ -235,16 +197,10 @@ def validate_cross_axis(all_axes: dict[int, dict[str, float]]) -> None:
             )
 
 
-# ---------------------------------------------------------------------------
-# Aggregation
-# ---------------------------------------------------------------------------
-
 def compute_composite(all_axes: dict[int, dict[str, float]]) -> list[dict]:
     """
-    Compute ISI composite score per country.
-
-    Returns list of dicts sorted by country code, each containing
-    all axis scores, composite score, and metadata.
+    Return one row per country, sorted by code, with the six axis scores,
+    the composite, version and window.
     """
 
     rows = []
@@ -257,9 +213,7 @@ def compute_composite(all_axes: dict[int, dict[str, float]]) -> list[dict]:
 
         composite = sum(axis_scores.values()) / NUM_AXES
 
-        # Final bound check on composite — should be arithmetically
-        # impossible to violate given per-axis [0,1] enforcement,
-        # but defense in depth.
+        # Cannot fail while every axis is in [0, 1]; kept as a guard.
         if composite < -1e-12 or composite > 1.0 + 1e-12:
             fatal(
                 f"Composite score {composite} for '{country}' is "
@@ -284,10 +238,6 @@ def compute_composite(all_axes: dict[int, dict[str, float]]) -> list[dict]:
 
     return rows
 
-
-# ---------------------------------------------------------------------------
-# Write canonical snapshot
-# ---------------------------------------------------------------------------
 
 def write_snapshot(rows: list[dict]) -> None:
     """Write data/processed/isi/isi_eu27_v01.csv."""
@@ -316,10 +266,6 @@ def write_snapshot(rows: list[dict]) -> None:
     print(f"Snapshot written: {SNAPSHOT_PATH}")
     print(f"  Rows: {len(rows)}")
 
-
-# ---------------------------------------------------------------------------
-# Write audit file
-# ---------------------------------------------------------------------------
 
 def write_audit(rows: list[dict]) -> None:
     """Write data/audit/isi_v01_aggregation_audit.csv."""
@@ -359,19 +305,12 @@ def write_audit(rows: list[dict]) -> None:
     print(f"  Rows: {len(rows)}")
 
 
-# ---------------------------------------------------------------------------
-# Summary report (stdout)
-# ---------------------------------------------------------------------------
-
 def print_summary(rows: list[dict]) -> None:
-    """Print structured summary to stdout."""
-
     composites = [r["isi_composite"] for r in rows]
     min_score = min(composites)
     max_score = max(composites)
     mean_score = sum(composites) / len(composites)
 
-    # Identify min/max countries for reference
     min_country = [r["country"] for r in rows if r["isi_composite"] == min_score]
     max_country = [r["country"] for r in rows if r["isi_composite"] == max_score]
 
@@ -391,7 +330,6 @@ def print_summary(rows: list[dict]) -> None:
     print(f"  Composite mean:          {mean_score:.6f}")
     print()
 
-    # Per-axis summary
     print("  Per-axis summary:")
     print(f"  {'Axis':<28s} {'Min':>10s} {'Max':>10s} {'Mean':>10s}")
     print(f"  {'-'*28} {'-'*10} {'-'*10} {'-'*10}")
@@ -406,7 +344,6 @@ def print_summary(rows: list[dict]) -> None:
 
     print()
 
-    # Per-country table
     print("  Per-country ISI composite (sorted by country):")
     print(f"  {'Country':<10s} {'Composite':>12s}")
     print(f"  {'-'*10} {'-'*12}")
@@ -424,16 +361,11 @@ def print_summary(rows: list[dict]) -> None:
     print("=" * 60)
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main() -> None:
     print(f"aggregate_isi_v01.py")
     print(f"Loading {NUM_AXES} axis files...")
     print()
 
-    # -- Phase 1: Load and validate each axis independently --
     all_axes: dict[int, dict[str, float]] = {}
 
     for axis_num in range(1, NUM_AXES + 1):
@@ -445,24 +377,20 @@ def main() -> None:
 
     print()
 
-    # -- Phase 2: Cross-axis consistency --
     print("Cross-axis consistency check ... ", end="")
     validate_cross_axis(all_axes)
     print("PASS")
     print()
 
-    # -- Phase 3: Aggregate --
     print("Computing ISI composite scores ... ", end="")
     rows = compute_composite(all_axes)
     assert len(rows) == 27  # defense in depth
     print(f"{len(rows)} countries scored.")
     print()
 
-    # -- Phase 4: Write outputs --
     write_snapshot(rows)
     write_audit(rows)
 
-    # -- Phase 5: Summary --
     print_summary(rows)
 
 

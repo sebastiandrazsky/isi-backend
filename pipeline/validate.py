@@ -1,35 +1,8 @@
-"""
-pipeline.validate — Structural + economic validation engine for ISI datasets.
+"""Structural and economic validation for ISI bilateral datasets.
 
-This is the GATEKEEPER. No dataset enters ISI computation without
-passing ALL validation checks defined here.
-
-Validation is STRICT and FAIL-FAST:
-    - Missing data → explicit error
-    - Incomplete distributions → rejected
-    - Aggregates in partner list → rejected with mass tracking
-    - Schema mismatches → rejected
-    - Economic implausibility → rejected
-
-12 validation checks:
-    1. Schema compliance
-    2. Self-trade detection
-    3. Aggregate detection (with mass tracking)
-    4. Sum integrity
-    5. Partner count (source-aware thresholds)
-    6. Dominance / extreme concentration
-    7. Missing key partners
-    8. Duplicate records
-    9. Year coverage
-   10. Economic sanity (plausible total, expected partners)
-   11. Coverage validation (top-10 share ratio)
-   12. Defense axis plausibility (scope-aware concentration annotation)
-
-DO NOT:
-    - Fallback silently
-    - Interpolate data
-    - Guess missing values
-    - Downgrade errors to warnings
+A dataset must pass these checks before it enters ISI computation. Missing
+values are never interpolated or guessed, and errors are never downgraded
+to warnings.
 """
 
 from __future__ import annotations
@@ -57,13 +30,7 @@ from pipeline.schema import BilateralDataset, BilateralRecord
 from pipeline.status import ValidationStatus
 
 
-# ---------------------------------------------------------------------------
-# Validation result container
-# ---------------------------------------------------------------------------
-
 class ValidationResult:
-    """Structured validation result."""
-
     __slots__ = ("check_name", "status", "errors", "warnings", "details")
 
     def __init__(self, check_name: str):
@@ -98,12 +65,7 @@ class ValidationResult:
         }
 
 
-# ---------------------------------------------------------------------------
-# CHECK 1: Schema compliance
-# ---------------------------------------------------------------------------
-
 def check_schema_compliance(dataset: BilateralDataset) -> ValidationResult:
-    """Verify all records conform to canonical schema."""
     result = ValidationResult("schema_compliance")
     violations: list[str] = []
     sample_count = 0
@@ -137,12 +99,7 @@ def check_schema_compliance(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 2: Self-trade detection
-# ---------------------------------------------------------------------------
-
 def check_self_trade(dataset: BilateralDataset) -> ValidationResult:
-    """Detect and reject self-trade records."""
     result = ValidationResult("self_trade_check")
     self_trades = [r for r in dataset.records if r.reporter == r.partner]
 
@@ -159,16 +116,11 @@ def check_self_trade(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 3: Aggregate detection (with mass tracking — TASK 6)
-# ---------------------------------------------------------------------------
-
 def check_aggregate_detection(dataset: BilateralDataset) -> ValidationResult:
-    """Reject rows with aggregate/unspecified partners.
+    """Fail if any partner is an aggregate or unspecified area.
 
-    Also tracks the VALUE MASS of detected aggregates as a share of
-    total value. If aggregate mass > AGGREGATE_MASS_FAIL_THRESHOLD,
-    the distribution is structurally unreliable.
+    The error reports the aggregates' share of total value and becomes
+    ERROR_AGGREGATE_MASS when that share exceeds AGGREGATE_MASS_FAIL_THRESHOLD.
     """
     result = ValidationResult("aggregate_detection")
     found_aggregates: list[dict[str, Any]] = []
@@ -216,12 +168,8 @@ def check_aggregate_detection(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 4: Sum integrity
-# ---------------------------------------------------------------------------
-
 def check_sum_integrity(dataset: BilateralDataset) -> ValidationResult:
-    """Sum of values must be positive, no negative values."""
+    """Fail on any negative value or a non-positive total."""
     result = ValidationResult("sum_integrity_check")
 
     negatives = [r for r in dataset.records if r.value < 0]
@@ -250,15 +198,12 @@ def check_sum_integrity(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 5: Partner count (source-aware — TASK 2)
-# ---------------------------------------------------------------------------
-
 def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
-    """Partner count must exceed minimum threshold.
+    """Fail if the reporter has fewer partners than its minimum.
 
-    Uses source-specific overrides for data sources with structurally
-    fewer reporting countries (e.g., BIS LBS has ~30 worldwide).
+    Sources in SOURCE_PARTNER_COUNT_OVERRIDE use their own threshold instead
+    of the generic one, because some have few reporting countries (BIS LBS
+    has about 30 worldwide).
     """
     result = ValidationResult("partner_count_check")
     n = dataset.n_partners
@@ -276,7 +221,6 @@ def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
             f"Distribution is structurally incomplete."
         )
 
-    # Source-specific threshold override
     if source in SOURCE_PARTNER_COUNT_OVERRIDE:
         override = SOURCE_PARTNER_COUNT_OVERRIDE[source]
         result.details["threshold"] = override
@@ -289,10 +233,8 @@ def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
                 f"Distribution is truncated."
             )
 
-        # If source override is satisfied, PASS (don't apply generic threshold)
         return result
 
-    # Generic threshold
     threshold = (
         MIN_PARTNER_COUNT_MAJOR
         if dataset.reporter in MAJOR_REPORTER_ISO2
@@ -314,12 +256,8 @@ def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 6: Dominance / extreme concentration
-# ---------------------------------------------------------------------------
-
 def check_dominance(dataset: BilateralDataset) -> ValidationResult:
-    """Flag extreme single-partner dominance (>95% share)."""
+    """Warn when one partner's share exceeds EXTREME_CONCENTRATION_THRESHOLD."""
     result = ValidationResult("dominance_check")
 
     if dataset.total_value <= 0:
@@ -351,12 +289,11 @@ def check_dominance(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 7: Missing key partners
-# ---------------------------------------------------------------------------
-
 def check_missing_key_partners(dataset: BilateralDataset) -> ValidationResult:
-    """Ensure major economies appear in partner list."""
+    """Fail if fewer than MIN_MAJOR_PARTNERS_PRESENT major economies are partners.
+
+    Warn if any major economy is missing.
+    """
     result = ValidationResult("missing_key_partners_check")
 
     expected = MAJOR_ECONOMY_ISO2 - {dataset.reporter}
@@ -389,12 +326,8 @@ def check_missing_key_partners(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 8: Duplicate records
-# ---------------------------------------------------------------------------
-
 def check_duplicate_records(dataset: BilateralDataset) -> ValidationResult:
-    """Detect duplicate reporter-partner-year-product tuples."""
+    """Warn on repeated (reporter, partner, year, product_code) keys."""
     result = ValidationResult("duplicate_records_check")
     seen: dict[tuple, int] = {}
     duplicates: list[dict[str, Any]] = []
@@ -424,12 +357,8 @@ def check_duplicate_records(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 9: Year coverage
-# ---------------------------------------------------------------------------
-
 def check_year_coverage(dataset: BilateralDataset) -> ValidationResult:
-    """Verify year coverage matches expected range."""
+    """Fail if any record's year is outside dataset.year_range."""
     result = ValidationResult("year_coverage_check")
     lo, hi = dataset.year_range
     years = set(r.year for r in dataset.records)
@@ -450,21 +379,13 @@ def check_year_coverage(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 10: Economic sanity (TASK 4)
-# ---------------------------------------------------------------------------
-
 def check_economic_sanity(dataset: BilateralDataset) -> ValidationResult:
-    """Verify economic plausibility of the dataset.
+    """Catch data that parsed cleanly but is economically implausible.
 
-    Checks:
-    1. Total value exceeds source-specific minimum
-    2. Expected major trade partners are present (source-aware)
-    3. Top partner share < 95% (not a single-source monopoly artifact)
-
-    This catches data where parsing succeeded but the economic content
-    is implausible (e.g., total trade = $500, or US missing from
-    Japan's import partners).
+    Examples: total trade of $500, or the US missing from Japan's import
+    partners. Fails if the total is below SANITY_MIN_TOTAL_VALUE for the
+    source, or if a major reporter has none of the source's
+    EXPECTED_TRADE_PARTNERS. Warns if only some of them are missing.
     """
     result = ValidationResult("economic_sanity_check")
     source = dataset.source
@@ -477,7 +398,6 @@ def check_economic_sanity(dataset: BilateralDataset) -> ValidationResult:
         "n_partners": dataset.n_partners,
     }
 
-    # Check 1: Minimum total value
     min_total = SANITY_MIN_TOTAL_VALUE.get(source, 0)
     if total < min_total:
         return result.fail(
@@ -486,7 +406,6 @@ def check_economic_sanity(dataset: BilateralDataset) -> ValidationResult:
             f"for source {source}. Data may be truncated or misaligned."
         )
 
-    # Check 2: Expected trade partners (for major reporters)
     if dataset.reporter in MAJOR_REPORTER_ISO2:
         expected = EXPECTED_TRADE_PARTNERS.get(source, frozenset())
         expected_check = expected - {dataset.reporter}
@@ -512,20 +431,12 @@ def check_economic_sanity(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 11: Coverage validation (TASK 5)
-# ---------------------------------------------------------------------------
-
 def check_coverage_ratio(dataset: BilateralDataset) -> ValidationResult:
-    """Validate top-10 partner coverage ratio.
+    """Warn when the top-10 partner share is implausible.
 
-    For a well-distributed bilateral dataset:
-    - Top-10 partners should capture ≥50% of total value
-    - Top-10 partners should NOT capture 100% (suggests truncation)
-
-    These bounds catch:
-    - Datasets where many small junk partners dilute the distribution
-    - Datasets where only 10 partners exist (potentially truncated)
+    A share below COVERAGE_TOP10_MIN suggests many small junk partners
+    diluting the distribution. Ten or fewer partners covering
+    COVERAGE_TOP10_MAX or more suggests truncation.
     """
     result = ValidationResult("coverage_ratio_check")
 
@@ -567,31 +478,17 @@ def check_coverage_ratio(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# CHECK 12: Defense axis plausibility (Task 6)
-# ---------------------------------------------------------------------------
-
 def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
-    """Defense-specific validation: extreme concentration plausibility check.
+    """Annotate defense-axis concentration with SIPRI scope context.
 
-    Arms transfers are inherently sparse. Most countries import major
-    conventional weapons from 2-6 suppliers, with one often dominant.
-    This check does NOT fail on extreme concentration — it ANNOTATES
-    the result with defense-specific context so consumers understand
-    the structural reasons for high concentration.
-
-    Checks:
-    1. If defense axis + single partner >90% → plausibility note
-       (normal for defense, but must be flagged as scope-limited)
-    2. If defense axis + <3 partners → structural sparsity note
-    3. If TIV unit used → confirm value_type is correctly labeled
-
-    This check only applies to axis="defense". For other axes, it
-    returns PASS immediately with no action.
+    Arms transfers are sparse: most countries import major conventional
+    weapons from 2 to 6 suppliers, often with one dominant. So this check
+    never fails. It warns when the top supplier exceeds 90%, when there are
+    3 or fewer suppliers, and when records use USD_MN instead of SIPRI TIV.
+    Other axes pass unchecked.
     """
     result = ValidationResult("defense_plausibility_check")
 
-    # Only applies to defense axis
     if dataset.axis != "defense":
         result.details = {"skipped": True, "reason": "not defense axis"}
         return result
@@ -608,7 +505,6 @@ def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
         result.details["reason"] = "no data"
         return result
 
-    # Partner concentration analysis
     partner_values: dict[str, float] = {}
     for r in dataset.records:
         partner_values[r.partner] = partner_values.get(r.partner, 0.0) + r.value
@@ -621,7 +517,6 @@ def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
     result.details["dominant_share"] = round(top_share, 6)
     result.details["partner_count"] = len(partner_values)
 
-    # Value unit check
     units = set(r.unit for r in dataset.records)
     result.details["value_units"] = sorted(units)
     if "USD_MN" in units:
@@ -631,7 +526,6 @@ def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
             "Verify unit labeling in ingestion module."
         )
 
-    # Extreme concentration annotation (WARNING, not FAIL)
     if top_share > 0.90:
         result.warn(
             f"W-DEFENSE-CONCENTRATION: {dataset.reporter} imports "
@@ -645,7 +539,6 @@ def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
             f"technology are excluded from SIPRI scope."
         )
 
-    # Structural sparsity annotation
     if len(partner_values) <= 3:
         result.warn(
             f"W-DEFENSE-SPARSE: {dataset.reporter} has only "
@@ -659,17 +552,8 @@ def check_defense_plausibility(dataset: BilateralDataset) -> ValidationResult:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Full validation suite
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# CHECK 13: Output plausibility — suspicious result detection
-# ---------------------------------------------------------------------------
-
-# Known reference ranges for major importers (SIPRI defense axis)
-# These are NOT hard constraints — they are plausibility anchors.
-# If a result falls outside these ranges, it deserves human review.
+# Reference values for major SIPRI importers. They are plausibility anchors,
+# not hard constraints: a result outside them is flagged for human review.
 _SIPRI_PLAUSIBILITY: dict[str, dict[str, Any]] = {
     "JP": {"expected_top": "US", "min_partners": 3, "min_total_tiv": 100},
     "DE": {"expected_top": None, "min_partners": 5, "min_total_tiv": 100},
@@ -681,16 +565,13 @@ _SIPRI_PLAUSIBILITY: dict[str, dict[str, Any]] = {
 
 
 def check_output_plausibility(dataset: BilateralDataset) -> ValidationResult:
-    """Flag outputs that are plausible-looking but potentially wrong.
+    """Warn on outputs that look plausible but may be wrong.
 
-    This is NOT about forcing outputs to match expectations.
-    It is about surfacing suspicious outputs for human review.
-
-    Checks:
-    1. Known major importers missing expected top partner
-    2. Suspiciously low total value for known major importers
-    3. Suspiciously few partners for known major importers
-    4. Year distribution anomalies (all data in single year)
+    The aim is to surface suspicious outputs for human review, not to force
+    them to match expectations. For SIPRI reporters in _SIPRI_PLAUSIBILITY
+    it warns on an unexpected top partner, too few partners or a low total.
+    For any source it warns when more than five records all fall in one
+    year of a range spanning three or more years.
     """
     result = ValidationResult("output_plausibility_check")
 
@@ -704,7 +585,6 @@ def check_output_plausibility(dataset: BilateralDataset) -> ValidationResult:
     if not dataset.records or dataset.total_value <= 0:
         return result
 
-    # Partner value breakdown
     partner_values: dict[str, float] = {}
     for r in dataset.records:
         partner_values[r.partner] = partner_values.get(r.partner, 0.0) + r.value
@@ -712,7 +592,6 @@ def check_output_plausibility(dataset: BilateralDataset) -> ValidationResult:
     sorted_partners = sorted(partner_values.items(), key=lambda x: -x[1])
     top_partner = sorted_partners[0][0] if sorted_partners else None
 
-    # Year distribution
     year_counts: dict[int, int] = {}
     for r in dataset.records:
         year_counts[r.year] = year_counts.get(r.year, 0) + 1
@@ -720,7 +599,6 @@ def check_output_plausibility(dataset: BilateralDataset) -> ValidationResult:
     result.details["top_partner"] = top_partner
     result.details["n_years_with_data"] = len(year_counts)
 
-    # Check 1: Known reference for specific reporter
     if dataset.source == "sipri" and reporter in _SIPRI_PLAUSIBILITY:
         ref = _SIPRI_PLAUSIBILITY[reporter]
 
@@ -745,7 +623,6 @@ def check_output_plausibility(dataset: BilateralDataset) -> ValidationResult:
                 f"Output may be incomplete."
             )
 
-    # Check 2: Single-year concentration
     if len(year_counts) == 1 and len(dataset.records) > 5:
         only_year = list(year_counts.keys())[0]
         lo, hi = dataset.year_range
@@ -781,15 +658,15 @@ def validate_dataset(
     checks: tuple = ALL_CHECKS,
     hard_fail: bool = True,
 ) -> list[ValidationResult]:
-    """Run all validation checks on a BilateralDataset.
+    """Run the checks and set the dataset's validation status, errors and warnings.
 
     Args:
-        dataset: The dataset to validate.
-        checks: Tuple of check functions to run (default: all).
-        hard_fail: If True, set dataset.validation_status to FAIL on first error.
+        dataset: Dataset to validate. Its metadata is recomputed first.
+        checks: Check functions to run (default: all).
+        hard_fail: Unused. Every check always runs.
 
     Returns:
-        List of ValidationResult objects.
+        One ValidationResult per check.
     """
     dataset.compute_metadata()
     results: list[ValidationResult] = []
@@ -802,7 +679,6 @@ def validate_dataset(
         all_errors.extend(vr.errors)
         all_warnings.extend(vr.warnings)
 
-    # Set dataset status
     if all_errors:
         dataset.validation_status = ValidationStatus.FAIL
         dataset.validation_errors = all_errors
@@ -822,9 +698,9 @@ def validate_dataset(
 def validate_and_report(
     dataset: BilateralDataset,
 ) -> dict[str, Any]:
-    """Validate a dataset and return a structured report.
+    """Validate a dataset and return a JSON-ready report.
 
-    This is the primary validation entry point for pipeline consumers.
+    This is the main validation entry point for pipeline callers.
     """
     results = validate_dataset(dataset)
     return {

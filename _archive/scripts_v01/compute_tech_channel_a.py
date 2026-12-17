@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Technology Channel A: Aggregate Supplier Concentration (2022-2024)
+"""ISI v0.1, technology Channel A: aggregate supplier concentration, 2022-2024.
 
 Input:
   data/processed/tech/comext_semiconductor_2022_2024_flat.csv
@@ -15,8 +15,8 @@ Outputs:
   data/processed/tech/tech_channel_a_volumes.csv
   Schema: reporter,total_value
 
-Methodology (locked):
-  For each reporter i, aggregate ALL import value across
+Methodology:
+  For each reporter i, aggregate all import value across
   both HS codes (8541, 8542) and all 3 years (2022-2024).
   s_{i,j}^(A) = V_{i,j}^(A) / SUM_j V_{i,j}^(A)
   C_i^(A) = SUM_j (s_{i,j}^(A))^2
@@ -27,8 +27,6 @@ Constraints:
   - Hard-fail if any share < 0 or > 1
   - Hard-fail if any HHI not in [0, 1]
   - EU-27 only in output
-
-Task: ISI-TECH-CHANNEL-A
 """
 
 import csv
@@ -61,7 +59,6 @@ def main():
 
     print(f"Input:   {INPUT_FILE}")
 
-    # Accumulate total value per (reporter, partner) across all HS codes/years
     pair_values = defaultdict(float)
     rec_totals = defaultdict(float)
     rows_read = 0
@@ -83,7 +80,6 @@ def main():
     print(f"  Rows read: {rows_read}")
     print(f"  EU-27 reporters: {len(rec_totals)}")
 
-    # Check zero-volume reporters
     zero_vol = [r for r, t in rec_totals.items() if t == 0.0]
     if zero_vol:
         print(f"  WARNING: zero-volume reporters: {sorted(zero_vol)}")
@@ -112,7 +108,6 @@ def main():
             if total == 0.0:
                 continue
 
-            # Collect partners for this reporter
             sup_pairs = sorted(
                 [(sup, val) for (r, sup), val in pair_values.items() if r == rec],
                 key=lambda x: x[0],
@@ -136,19 +131,16 @@ def main():
                 share_sum += share
                 hhi += share ** 2
 
-            # Verify shares sum
             if abs(share_sum - 1.0) > SHARE_SUM_TOLERANCE:
                 print(f"FATAL: shares sum to {share_sum} for {rec}", file=sys.stderr)
                 sys.exit(1)
 
-            # Verify HHI bounds
             if hhi < 0.0 or hhi > 1.0 + SHARE_SUM_TOLERANCE:
                 print(f"FATAL: HHI out of bounds ({hhi}) for {rec}", file=sys.stderr)
                 sys.exit(1)
 
             cw.writerow([rec, hhi])
 
-    # EU-27 coverage
     present = sorted(EU27 & set(rec_totals.keys()))
     missing = sorted(EU27 - set(rec_totals.keys()))
 

@@ -1,30 +1,15 @@
-"""
-backend.audit_replay — Audit Replay Engine
+"""Audit replay: rebuild the decision chain behind a country's result.
 
-SECTION 7 of Ultimate Pass: Full Decision Tracing.
+Answers "why does country X get this ranking?" by listing each decision
+step (governance, enforcement, truth resolution, scope and so on) with its
+inputs and output. It reads the materialized country JSON and does not
+recompute anything, so the same input always gives the same audit.
+Gaps are reported rather than skipped: a missing governance, enforcement
+or truth-resolution layer makes the audit UNAUDITABLE, and any other
+missing layer makes it PARTIAL.
 
-Problem addressed:
-    When a user or reviewer asks "WHY does Country X get this ranking?"
-    the system must be able to replay the complete decision chain —
-    from raw data through every layer, enforcement rule, truth
-    resolution, override, and scope determination.
-
-Solution:
-    The audit replay engine constructs a full audit trail for any
-    country, showing every decision point, its inputs, and its
-    output. This is the system's "show your work" mechanism.
-
-Design contract:
-    - Every decision in the pipeline is traceable.
-    - Audit replay is deterministic — same input = same audit.
-    - The audit trail includes epistemic provenance for every value.
-    - Missing audit data produces an explicit "UNAUDITABLE" status.
-    - Audit replay does NOT re-compute — it reads from materialized state.
-
-Honesty note:
-    If the audit trail is incomplete, the system admits it. An
-    "UNAUDITABLE" decision is worse than a wrong one — at least a
-    wrong decision can be corrected.
+Also builds counterfactuals: the smallest change that would unblock a
+capability or restore a suppressed output.
 """
 
 from __future__ import annotations
@@ -45,10 +30,6 @@ from backend.epistemic_fault_isolation import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AUDIT STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class AuditStatus:
     """Classification of audit trail completeness."""
     COMPLETE = "COMPLETE"       # Full chain auditable
@@ -63,18 +44,11 @@ VALID_AUDIT_STATUSES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AUDIT REPLAY
-# ═══════════════════════════════════════════════════════════════════════════
-
 def replay_country_audit(
     country: str,
     country_json: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Construct a full audit trail for one country.
-
-    This reads from the materialized country JSON (not recomputed)
-    and constructs a traceable decision chain.
 
     Args:
         country: ISO-2 country code.
@@ -102,7 +76,6 @@ def replay_country_audit(
     decision_chain: list[dict[str, Any]] = []
     gaps: list[str] = []
 
-    # ── Step 1: Governance Assessment ──
     governance = country_json.get("governance")
     if governance:
         decision_chain.append({
@@ -122,7 +95,6 @@ def replay_country_audit(
     else:
         gaps.append("governance_missing")
 
-    # ── Step 2: Decision Usability ──
     du = country_json.get("decision_usability")
     if du:
         decision_chain.append({
@@ -136,7 +108,6 @@ def replay_country_audit(
     else:
         gaps.append("decision_usability_missing")
 
-    # ── Step 3: External Validation ──
     ev = country_json.get("external_validation")
     if ev:
         decision_chain.append({
@@ -151,7 +122,6 @@ def replay_country_audit(
     else:
         gaps.append("external_validation_missing")
 
-    # ── Step 4: Construct Enforcement ──
     ce = country_json.get("construct_enforcement")
     if ce:
         decision_chain.append({
@@ -167,7 +137,6 @@ def replay_country_audit(
     else:
         gaps.append("construct_enforcement_missing")
 
-    # ── Step 5: Failure Visibility ──
     fv = country_json.get("failure_visibility")
     if fv:
         decision_chain.append({
@@ -181,7 +150,6 @@ def replay_country_audit(
     else:
         gaps.append("failure_visibility_missing")
 
-    # ── Step 6: Reality Conflicts ──
     rc = country_json.get("reality_conflicts")
     if rc:
         decision_chain.append({
@@ -196,7 +164,6 @@ def replay_country_audit(
     else:
         gaps.append("reality_conflicts_missing")
 
-    # ── Step 7: Enforcement Matrix ──
     enforcement = country_json.get("enforcement_actions")
     if enforcement:
         decision_chain.append({
@@ -213,7 +180,6 @@ def replay_country_audit(
     else:
         gaps.append("enforcement_actions_missing")
 
-    # ── Step 8: Truth Resolution ──
     truth = country_json.get("truth_resolution")
     if truth:
         decision_chain.append({
@@ -231,7 +197,6 @@ def replay_country_audit(
     else:
         gaps.append("truth_resolution_missing")
 
-    # ── Step 9: Permitted Scope ──
     scope = country_json.get("permitted_scope")
     if scope:
         decision_chain.append({
@@ -247,7 +212,6 @@ def replay_country_audit(
     else:
         gaps.append("permitted_scope_missing")
 
-    # ── Determine audit status ──
     critical_layers = {
         "governance_missing",
         "enforcement_actions_missing",
@@ -278,21 +242,15 @@ def replay_country_audit(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# COUNTERFACTUAL REPLAY
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_counterfactual_replay(
     country: str,
     country_json: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a counterfactual replay for a country.
 
-    This answers: "What is the MINIMUM change needed to enable
-    ranking, comparison, higher confidence, or policy claims?"
-
-    For each currently-blocked capability, the replay identifies
-    the binding constraint and the minimal change that would remove it.
+    For each blocked capability (ranking, comparison, high confidence,
+    publication, policy claims), find the binding constraint and the
+    smallest change that would remove it.
 
     Args:
         country: ISO-2 country code.
@@ -319,7 +277,6 @@ def build_counterfactual_replay(
     binding_constraints: list[dict[str, Any]] = []
     counterfactuals: list[dict[str, Any]] = []
 
-    # ── Analyze ranking eligibility ──
     governance = country_json.get("governance", {})
     ranking_eligible = governance.get("ranking_eligible", True)
     gov_tier = governance.get("governance_tier", "FULLY_COMPARABLE")
@@ -333,7 +290,6 @@ def build_counterfactual_replay(
         }
         binding_constraints.append(constraint)
 
-        # What would need to change?
         if gov_tier == "NON_COMPARABLE":
             counterfactuals.append({
                 "capability": "ranking",
@@ -356,7 +312,6 @@ def build_counterfactual_replay(
                 "requires": ["confidence_improvement"],
             })
 
-    # ── Analyze comparability ──
     truth = country_json.get("truth_resolution", {})
     comparable = truth.get("final_cross_country_comparable", True)
 
@@ -380,7 +335,6 @@ def build_counterfactual_replay(
             "requires": ["conflict_resolution"],
         })
 
-    # ── Analyze confidence ──
     confidence = country_json.get("confidence", 1.0)
     if isinstance(confidence, (int, float)) and confidence < 0.5:
         constraint = {
@@ -401,7 +355,6 @@ def build_counterfactual_replay(
             "requires": ["data_quality_improvement"],
         })
 
-    # ── Analyze publishability ──
     pub = country_json.get("publishability", {})
     pub_status = pub.get("publishability_status", "PUBLISHABLE")
     if pub_status in ("NOT_PUBLISHABLE", "RESTRICTED"):
@@ -424,7 +377,6 @@ def build_counterfactual_replay(
             "requires": ["blocker_resolution"],
         })
 
-    # ── Analyze policy claims ──
     truth_status = truth.get("truth_status", "VALID")
     if truth_status != "VALID":
         constraint = {
@@ -469,23 +421,15 @@ def build_counterfactual_replay(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# COUNTERFACTUAL FAULT RESOLUTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def counterfactual_fault_resolution(
     country: str,
     fault_scope: EpistemicFaultScope | None = None,
 ) -> dict[str, Any]:
-    """Compute counterfactual fault resolution for a country.
+    """Find the smallest fault-scope change that restores each suppressed output.
 
-    This answers: "What is the SMALLEST change to the fault scope
-    that would restore currently-suppressed outputs?"
-
-    For each affected output, identifies:
-    - Which constraint blocks it (remove_constraint)
-    - What condition would restore it (restore_if)
-    - The minimal fix (smallest_fix)
+    Each resolution names the blocking constraint (remove_constraint), the
+    condition for restoring the output (restore_if) and the minimal fix
+    (smallest_fix).
 
     Args:
         country: ISO-2 country code.
@@ -525,8 +469,7 @@ def counterfactual_fault_resolution(
     n_restorable = 0
 
     for output in sorted(fault_scope.affected_outputs):
-        # Determine which axes block this output
-        # Handle per-axis output names like "axis_insight_3" or "axis_score_5"
+        # Per-axis outputs are named like "axis_insight_3" or "axis_score_5".
         try:
             if output.startswith("axis_insight_") or output.startswith("axis_score_"):
                 parts = output.rsplit("_", 1)
@@ -541,7 +484,7 @@ def counterfactual_fault_resolution(
         blocking_axes = fault_scope.affected_axes & dependencies
 
         if not blocking_axes:
-            # Output affected but no axis overlap — likely global escalation
+            # No blocking axis, so most likely GLOBAL escalation.
             resolution = {
                 "output": output,
                 "remove_constraint": f"De-escalate from {fault_scope.containment_level} containment.",
@@ -586,7 +529,7 @@ def counterfactual_fault_resolution(
 
         resolutions.append(resolution)
 
-    # Special handling for composite
+    # COMPOSITE follows a failed-weight threshold, not just axis validity.
     if fault_scope.composite_action == "SUPPRESS":
         composite_resolution = {
             "output": OutputType.COMPOSITE,
@@ -605,7 +548,6 @@ def counterfactual_fault_resolution(
             "blocking_axes": sorted(fault_scope.affected_axes),
             "note": "COMPOSITE requires special threshold — not just axis validity.",
         }
-        # Replace existing composite resolution if present
         resolutions = [
             r for r in resolutions
             if r["output"] != OutputType.COMPOSITE

@@ -1,4 +1,4 @@
-"""ISI v0.1 — Eurostat Energy Import Parsing (Flat, Raw)"""
+"""ISI v0.1: flatten Eurostat energy import JSON-stat files to CSV."""
 
 import csv
 import json

@@ -1,15 +1,4 @@
-"""
-tests/test_layer_result_model.py — Tests for LayerResult and LayerExecutionStatus
-
-Verifies:
-    1. LayerExecutionStatus enum has exactly 4 values.
-    2. LayerResult is frozen (immutable).
-    3. LayerResult validates invariants on construction.
-    4. FAILED/SKIPPED results must have empty data.
-    5. SUCCESS results must have no errors.
-    6. Serialization produces correct dict.
-    7. is_usable and is_healthy properties work correctly.
-"""
+"""Tests for LayerResult and LayerExecutionStatus in backend.layer_result."""
 
 from __future__ import annotations
 
@@ -23,8 +12,6 @@ from backend.layer_result import (
 
 
 class TestLayerExecutionStatus(unittest.TestCase):
-    """LayerExecutionStatus enum tests."""
-
     def test_has_four_values(self):
         self.assertEqual(len(LayerExecutionStatus), 4)
 
@@ -46,8 +33,6 @@ class TestLayerExecutionStatus(unittest.TestCase):
 
 
 class TestLayerResultConstruction(unittest.TestCase):
-    """LayerResult construction and validation tests."""
-
     def test_basic_success_result(self):
         r = LayerResult(
             layer_name="severity",
@@ -170,8 +155,6 @@ class TestLayerResultConstruction(unittest.TestCase):
 
 
 class TestLayerResultProperties(unittest.TestCase):
-    """LayerResult property tests."""
-
     def test_success_is_usable(self):
         r = LayerResult(
             layer_name="test",
@@ -230,8 +213,6 @@ class TestLayerResultProperties(unittest.TestCase):
 
 
 class TestLayerResultSerialization(unittest.TestCase):
-    """LayerResult.to_dict() tests."""
-
     def test_to_dict_keys(self):
         r = LayerResult(
             layer_name="severity",
@@ -280,8 +261,6 @@ class TestLayerResultSerialization(unittest.TestCase):
 
 
 class TestLayerResultDefaultVersion(unittest.TestCase):
-    """Version field defaults and custom values."""
-
     def test_default_version(self):
         r = LayerResult(
             layer_name="test",

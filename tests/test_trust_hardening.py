@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for trust hardening — data_quality_flags, comparability_tier,
-structural_degradation_profile, source heterogeneity warnings, and
-channel degradation warnings.
-
-These tests ensure that every pathway for misleading output is blocked:
-- No AxisResult.to_dict() can omit data_quality_flags
-- No CompositeResult.to_dict() can omit comparability_tier
-- Quality flags fire correctly for every degradation type
-- Comparability tiers are assigned deterministically
-- Mixed-source composites carry explicit warnings
-"""
+"""Tests for data quality flags, comparability tiers, degradation profiles,
+composite warnings and confidence levels in backend.axis_result."""
 
 import pytest
 import sys
@@ -30,8 +21,6 @@ from backend.axis_result import (
 )
 from backend.constants import ROUND_PRECISION
 
-
-# ── Helpers ──────────────────────────────────────────────────
 
 def _valid(country="US", axis_id=1, score=0.5, source="SRC_A",
            warnings=(), basis="BOTH", validity="VALID"):
@@ -76,10 +65,8 @@ def _zero_suppliers(country="US", axis_id=4, score=0.0, source="SIPRI"):
     )
 
 
-# ── data_quality_flags in AxisResult.to_dict() ───────────────
-
 class TestDataQualityFlags:
-    """Every AxisResult.to_dict() MUST contain data_quality_flags."""
+    """Every AxisResult.to_dict() includes data_quality_flags."""
 
     def test_valid_both_no_flags(self):
         r = _valid()
@@ -91,7 +78,6 @@ class TestDataQualityFlags:
         r = make_invalid_axis("JP", 3, "NONE")
         d = r.to_dict()
         assert "INVALID_AXIS" in d["data_quality_flags"]
-        # INVALID should be the ONLY flag
         assert d["data_quality_flags"] == ["INVALID_AXIS"]
 
     def test_single_channel_a_flag(self):
@@ -151,13 +137,10 @@ class TestDataQualityFlags:
         assert d1 == d2
 
 
-# ── comparability_tier in CompositeResult.to_dict() ──────────
-
 class TestComparabilityTier:
-    """Every CompositeResult.to_dict() MUST contain comparability_tier."""
+    """Every CompositeResult.to_dict() includes comparability_tier."""
 
     def test_full_comparability(self):
-        """6 VALID BOTH axes, no warnings → FULL_COMPARABILITY."""
         axes = [_valid(axis_id=i, source="SAME") for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
         d = comp.to_dict()
@@ -165,7 +148,6 @@ class TestComparabilityTier:
         assert d["comparability_tier"] == "FULL_COMPARABILITY"
 
     def test_high_comparability(self):
-        """5 VALID + 1 INVALID → HIGH_COMPARABILITY."""
         axes = [_valid(axis_id=i, source="SAME") for i in range(1, 6)]
         axes.append(make_invalid_axis("US", 6, "NONE"))
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
@@ -173,7 +155,6 @@ class TestComparabilityTier:
         assert d["comparability_tier"] == "HIGH_COMPARABILITY"
 
     def test_limited_comparability_many_a_only(self):
-        """4 A_ONLY + 2 INVALID → LIMITED_COMPARABILITY."""
         axes = [_a_only(axis_id=i) for i in range(1, 5)]
         axes.append(make_invalid_axis("US", 5, "NONE"))
         axes.append(make_invalid_axis("US", 6, "NONE"))
@@ -182,7 +163,7 @@ class TestComparabilityTier:
         assert d["comparability_tier"] == "LIMITED_COMPARABILITY"
 
     def test_not_comparable_below_threshold(self):
-        """Only 3 computable axes → NOT_COMPARABLE."""
+        """Three computable axes is below the minimum of four."""
         axes = [_valid(axis_id=i) for i in range(1, 4)]
         for i in range(4, 7):
             axes.append(make_invalid_axis("US", i, "NONE"))
@@ -191,7 +172,6 @@ class TestComparabilityTier:
         assert d["comparability_tier"] == "NOT_COMPARABLE"
 
     def test_tier_field_always_present(self):
-        """Even with all invalid, tier must be present."""
         axes = [make_invalid_axis("US", i, "NONE") for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
         d = comp.to_dict()
@@ -199,10 +179,8 @@ class TestComparabilityTier:
         assert d["comparability_tier"] == "NOT_COMPARABLE"
 
 
-# ── structural_degradation_profile ───────────────────────────
-
 class TestStructuralDegradationProfile:
-    """Every CompositeResult.to_dict() MUST contain structural_degradation_profile."""
+    """Every CompositeResult.to_dict() includes structural_degradation_profile."""
 
     def test_profile_present_and_complete(self):
         axes = [_valid(axis_id=i) for i in range(1, 7)]
@@ -210,7 +188,6 @@ class TestStructuralDegradationProfile:
         d = comp.to_dict()
         p = d["structural_degradation_profile"]
         assert isinstance(p, dict)
-        # Required keys
         for key in [
             "axes_valid_both", "axes_a_only", "axes_b_only",
             "axes_degraded", "axes_invalid",
@@ -237,10 +214,8 @@ class TestStructuralDegradationProfile:
         assert p["unique_source_count"] == 6
 
 
-# ── Source heterogeneity warning in composite ────────────────
-
 class TestSourceHeterogeneityWarning:
-    """Composites with >2 distinct sources MUST carry W-SOURCE-HETEROGENEITY."""
+    """Composites with more than two distinct sources carry W-SOURCE-HETEROGENEITY."""
 
     def test_homogeneous_sources_no_warning(self):
         axes = [_valid(axis_id=i, source="SAME") for i in range(1, 7)]
@@ -258,10 +233,8 @@ class TestSourceHeterogeneityWarning:
         assert any("W-SOURCE-HETEROGENEITY" in w for w in comp.warnings)
 
 
-# ── Channel degradation warning in composite ─────────────────
-
 class TestChannelDegradationWarning:
-    """Composites with >50% single-channel axes MUST carry W-CHANNEL-DEGRADATION."""
+    """Composites where more than half the axes are single-channel carry W-CHANNEL-DEGRADATION."""
 
     def test_all_both_no_warning(self):
         axes = [_valid(axis_id=i) for i in range(1, 7)]
@@ -269,7 +242,6 @@ class TestChannelDegradationWarning:
         assert not any("W-CHANNEL-DEGRADATION" in w for w in comp.warnings)
 
     def test_majority_a_only_triggers_warning(self):
-        # 4 A_ONLY + 2 BOTH
         axes = [_a_only(axis_id=i) for i in range(1, 5)]
         axes.append(_valid(axis_id=5))
         axes.append(_valid(axis_id=6))
@@ -284,10 +256,11 @@ class TestChannelDegradationWarning:
         assert not any("W-CHANNEL-DEGRADATION" in w for w in comp.warnings)
 
 
-# ── Confidence hardening: A_ONLY affects confidence ──────────
-
 class TestConfidenceHardening:
-    """A_ONLY axes MUST reduce confidence. FULL requires all BOTH + VALID."""
+    """A_ONLY and DEGRADED axes count as weak and lower confidence.
+
+    FULL needs every axis VALID with both channels.
+    """
 
     def test_all_valid_both_gives_full(self):
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
@@ -295,14 +268,13 @@ class TestConfidenceHardening:
         assert comp.confidence == "FULL"
 
     def test_one_a_only_gives_reduced(self):
-        """Single A_ONLY axis → n_structurally_weak=1 → REDUCED."""
         axes = [_valid(axis_id=i) for i in range(1, 6)]
         axes.append(_a_only(axis_id=6))
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
         assert comp.confidence == "REDUCED"
 
     def test_two_a_only_gives_reduced(self):
-        """Two A_ONLY axes → n_structurally_weak=2 → REDUCED."""
+        """Two weak axes is the most that still gives REDUCED."""
         axes = [_valid(axis_id=i) for i in range(1, 5)]
         axes.append(_a_only(axis_id=5))
         axes.append(_a_only(axis_id=6))
@@ -310,20 +282,19 @@ class TestConfidenceHardening:
         assert comp.confidence == "REDUCED"
 
     def test_three_a_only_gives_low(self):
-        """Three A_ONLY → n_structurally_weak=3 > 2 → LOW_CONFIDENCE."""
+        """More than two weak axes gives LOW_CONFIDENCE."""
         axes = [_valid(axis_id=i) for i in range(1, 4)]
         axes.extend([_a_only(axis_id=i) for i in range(4, 7)])
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
         assert comp.confidence == "LOW_CONFIDENCE"
 
     def test_all_a_only_gives_low(self):
-        """Six A_ONLY → n_structurally_weak=6 > 2 → LOW_CONFIDENCE."""
         axes = [_a_only(axis_id=i) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
         assert comp.confidence == "LOW_CONFIDENCE"
 
     def test_mixed_degraded_and_a_only(self):
-        """1 DEGRADED + 1 A_ONLY = 2 structurally_weak → REDUCED."""
+        """One DEGRADED and one A_ONLY axis add up to two weak axes."""
         axes = [_valid(axis_id=i) for i in range(1, 5)]
         axes.append(_a_only(axis_id=5))
         axes.append(_degraded(axis_id=6, score=0.02))
@@ -331,10 +302,8 @@ class TestConfidenceHardening:
         assert comp.confidence == "REDUCED"
 
     def test_full_confidence_impossible_with_any_a_only(self):
-        """FULL confidence MUST be impossible when any axis is A_ONLY."""
         for swap_idx in range(1, 7):
             axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
-            # Replace one axis with A_ONLY
             axes[swap_idx - 1] = _a_only(axis_id=swap_idx, source="S")
             comp = compute_composite_v11(axes, "US", "United States", "P1", "v1.1")
             assert comp.confidence != "FULL", (
@@ -342,11 +311,7 @@ class TestConfidenceHardening:
             )
 
 
-# ── _build_quality_flags unit tests ──────────────────────────
-
 class TestBuildQualityFlagsDirectly:
-    """Direct unit tests for _build_quality_flags."""
-
     def test_returns_list(self):
         r = _valid()
         flags = _build_quality_flags(r)
@@ -355,8 +320,8 @@ class TestBuildQualityFlagsDirectly:
     def test_invalid_short_circuits(self):
         r = make_invalid_axis("JP", 2, "NONE", warnings=("W-HS6-GRANULARITY",))
         flags = _build_quality_flags(r)
+        # INVALID suppresses every other flag, including REDUCED_PRODUCT_GRANULARITY
         assert flags == ["INVALID_AXIS"]
-        # Should NOT contain REDUCED_PRODUCT_GRANULARITY — invalid overrides all
 
     def test_b_only_flag(self):
         r = AxisResult(
@@ -369,11 +334,7 @@ class TestBuildQualityFlagsDirectly:
         assert "SINGLE_CHANNEL_B" in flags
 
 
-# ── _compute_comparability unit tests ────────────────────────
-
 class TestComputeComparabilityDirectly:
-    """Direct unit tests for _compute_comparability."""
-
     def test_full_comparability(self):
         axes = tuple(_valid(axis_id=i, source="S") for i in range(1, 7))
         tier, profile = _compute_comparability(axes, 6)
@@ -398,8 +359,6 @@ class TestComputeComparabilityDirectly:
         assert tier == "NOT_COMPARABLE"
 
 
-# ── Axis 6 precision hardening ───────────────────────────────
-
 class TestAxis6PrecisionHardening:
     """Axis 6 must use ROUND_PRECISION (8), not a hardcoded 10."""
 
@@ -407,18 +366,14 @@ class TestAxis6PrecisionHardening:
         assert ROUND_PRECISION == 8
 
     def test_axis6_score_respects_precision(self):
-        """A score rounded to ROUND_PRECISION has at most ROUND_PRECISION decimals."""
         score = 0.123456789012345
         rounded = round(score, ROUND_PRECISION)
-        # Verify it was rounded to 8, not 10
         assert rounded == round(score, 8)
         assert rounded != round(score, 10)
 
 
-# ── Regression: existing to_dict fields still present ────────
-
 class TestRegressionToDictFields:
-    """Ensure hardening additions did not remove existing fields."""
+    """to_dict() still returns the fields it had before the quality flags and tiers were added."""
 
     def test_axis_result_original_fields(self):
         r = _valid()

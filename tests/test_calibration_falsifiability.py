@@ -1,31 +1,10 @@
-"""
-tests.test_calibration_falsifiability — Test suite for calibration +
-falsifiability layer (backend/calibration.py) and governance enhancements.
-
-Tests cover:
-    TASK 1:  Threshold inventory completeness
-    TASK 2:  Calibration framework structure
-    TASK 3:  Falsifiability registry completeness
-    TASK 4:  Circularity audit
-    TASK 5:  Per-axis calibration notes
-    TASK 6:  Country eligibility registry
-    TASK 7:  Explicit rateability answer
-    TASK 8:  Sensitivity analysis engine
-    TASK 9:  External benchmark hooks
-    TASK 10: Governance explanation object
-    TASK 11: Governance module calibration labels
-    TASK 13: Pseudo-rigor self-audit
-"""
+"""Tests for backend/calibration.py and its calibration hooks in governance."""
 
 from __future__ import annotations
 
 import pytest
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 1: THRESHOLD INVENTORY COMPLETENESS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestThresholdInventory:
     """Every threshold in governance.py and severity.py must be in the registry."""
@@ -35,7 +14,6 @@ class TestThresholdInventory:
         assert len(THRESHOLD_REGISTRY) > 0
 
     def test_severity_weights_all_covered(self) -> None:
-        """Every severity weight in SEVERITY_WEIGHTS must appear."""
         from backend.severity import SEVERITY_WEIGHTS
         from backend.calibration import SEVERITY_WEIGHT_CALIBRATIONS
 
@@ -48,7 +26,6 @@ class TestThresholdInventory:
             )
 
     def test_severity_tier_thresholds_covered(self) -> None:
-        """All severity tier thresholds must appear."""
         from backend.severity import TIER_THRESHOLDS
         from backend.calibration import SEVERITY_TIER_CALIBRATIONS
 
@@ -59,7 +36,6 @@ class TestThresholdInventory:
             )
 
     def test_governance_confidence_baselines_covered(self) -> None:
-        """All axis confidence baselines must appear."""
         from backend.governance import AXIS_CONFIDENCE_BASELINES
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
 
@@ -74,7 +50,6 @@ class TestThresholdInventory:
             )
 
     def test_governance_confidence_penalties_covered(self) -> None:
-        """All confidence penalties must appear."""
         from backend.governance import CONFIDENCE_PENALTIES
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
 
@@ -85,7 +60,6 @@ class TestThresholdInventory:
             )
 
     def test_governance_confidence_levels_covered(self) -> None:
-        """All confidence level thresholds must appear."""
         from backend.governance import CONFIDENCE_THRESHOLDS
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
 
@@ -96,7 +70,6 @@ class TestThresholdInventory:
             )
 
     def test_composite_eligibility_thresholds_covered(self) -> None:
-        """All composite eligibility thresholds must appear."""
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
 
         cal_names = {c["name"] for c in GOVERNANCE_THRESHOLD_CALIBRATIONS}
@@ -114,27 +87,20 @@ class TestThresholdInventory:
             )
 
     def test_logistics_thresholds_covered(self) -> None:
-        """Logistics proxy confidence cap must appear."""
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
         cal_names = {c["name"] for c in GOVERNANCE_THRESHOLD_CALIBRATIONS}
         assert "LOGISTICS:PROXY_CONFIDENCE_CAP" in cal_names
 
     def test_cross_country_thresholds_covered(self) -> None:
-        """Cross-country severity thresholds must appear."""
         from backend.calibration import GOVERNANCE_THRESHOLD_CALIBRATIONS
         cal_names = {c["name"] for c in GOVERNANCE_THRESHOLD_CALIBRATIONS}
         assert "CROSS_COUNTRY:DIFF_THRESHOLD" in cal_names
         assert "CROSS_COUNTRY:RATIO_THRESHOLD" in cal_names
 
     def test_total_threshold_count_reasonable(self) -> None:
-        """Registry should have at least 30 entries."""
         from backend.calibration import THRESHOLD_REGISTRY
         assert len(THRESHOLD_REGISTRY) >= 30
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 2: CALIBRATION FRAMEWORK STRUCTURE
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestCalibrationFramework:
     """Each threshold entry must have required fields and valid calibration class."""
@@ -184,7 +150,7 @@ class TestCalibrationFramework:
         assert summary["total_thresholds"] > 0
 
     def test_no_threshold_labeled_empirical(self) -> None:
-        """Current system has NO truly empirical thresholds — this is honest."""
+        """No threshold is empirically calibrated yet, so none may be labeled EMPIRICAL."""
         from backend.calibration import get_thresholds_by_class, CalibrationClass
         empirical = get_thresholds_by_class(CalibrationClass.EMPIRICAL)
         assert len(empirical) == 0, (
@@ -193,14 +159,11 @@ class TestCalibrationFramework:
         )
 
     def test_calibration_classes_distribution(self) -> None:
-        """Verify distribution is realistic."""
         from backend.calibration import get_calibration_summary
         summary = get_calibration_summary()
         counts = summary["by_class"]
-        # We should have at least HEURISTIC and STRUCTURAL_NORMATIVE
         assert "HEURISTIC" in counts
         assert "STRUCTURAL_NORMATIVE" in counts
-        # Heuristic should be the largest class
         assert counts["HEURISTIC"] >= counts.get("SEMI_EMPIRICAL", 0)
 
     def test_filter_by_module(self) -> None:
@@ -211,7 +174,6 @@ class TestCalibrationFramework:
         assert len(governance) > 0
 
     def test_values_match_source(self) -> None:
-        """Verify that registry values match actual module values."""
         from backend.calibration import THRESHOLD_REGISTRY
         from backend.governance import (
             AXIS_CONFIDENCE_BASELINES,
@@ -226,21 +188,17 @@ class TestCalibrationFramework:
         )
         from backend.severity import SEVERITY_WEIGHTS, TIER_THRESHOLDS
 
-        # Build lookup
         reg = {e["name"]: e["value"] for e in THRESHOLD_REGISTRY}
 
-        # Check severity weights
         for flag, weight in SEVERITY_WEIGHTS.items():
             key = f"SEVERITY_WEIGHT:{flag}"
             if key in reg:
                 assert reg[key] == weight, f"{key}: registry={reg[key]}, actual={weight}"
 
-        # Check confidence penalties
         for flag, penalty in CONFIDENCE_PENALTIES.items():
             key = f"CONFIDENCE_PENALTY:{flag}"
             assert reg[key] == penalty, f"{key}: registry={reg[key]}, actual={penalty}"
 
-        # Check composite thresholds
         assert reg["COMPOSITE:MIN_AXES"] == MIN_AXES_FOR_COMPOSITE
         assert reg["COMPOSITE:MIN_AXES_RANKING"] == MIN_AXES_FOR_RANKING
         assert reg["COMPOSITE:MIN_MEAN_CONFIDENCE_RANKING"] == MIN_MEAN_CONFIDENCE_FOR_RANKING
@@ -248,10 +206,6 @@ class TestCalibrationFramework:
         assert reg["COMPOSITE:MAX_INVERTED_COMPARABLE"] == MAX_INVERTED_AXES_FOR_COMPARABLE
         assert reg["LOGISTICS:PROXY_CONFIDENCE_CAP"] == LOGISTICS_PROXY_CONFIDENCE_CAP
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 3: FALSIFIABILITY REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestFalsifiabilityRegistry:
     """Every governance mechanism must have explicit falsification criteria."""
@@ -308,10 +262,6 @@ class TestFalsifiabilityRegistry:
         assert len(registry) >= 5
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 4: CIRCULARITY AUDIT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCircularityAudit:
     """Data flow must be strictly linear with no circular dependencies."""
 
@@ -332,13 +282,11 @@ class TestCircularityAudit:
         from backend.calibration import CIRCULARITY_AUDIT
         nodes = CIRCULARITY_AUDIT["data_flow_nodes"]
         assert len(nodes) >= 4
-        # First nodes should NOT depend on governance
         assert not nodes[0]["depends_on_governance"]
         assert not nodes[1]["depends_on_governance"]
         assert not nodes[2]["depends_on_governance"]
 
     def test_governance_does_not_feed_back(self) -> None:
-        """Governance node must not feed back into earlier stages."""
         from backend.calibration import CIRCULARITY_AUDIT
         nodes = CIRCULARITY_AUDIT["data_flow_nodes"]
         gov_node = None
@@ -363,13 +311,7 @@ class TestCircularityAudit:
         assert "severity" in tension.lower()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 5: PER-AXIS CALIBRATION NOTES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAxisCalibrationNotes:
-    """Each of 6 axes must have comprehensive calibration notes."""
-
     def test_all_6_axes_covered(self) -> None:
         from backend.calibration import AXIS_CALIBRATION_NOTES
         for axis_id in range(1, 7):
@@ -424,7 +366,6 @@ class TestAxisCalibrationNotes:
             assert "VALID" in cv or "valid" in cv.lower(), (
                 f"Axis {axis_id} construct_validity doesn't state validity"
             )
-            # Each should also state limitations (NOT, incomplete, weaker, partial, etc.)
             limitation_markers = ["NOT", "not", "DOES NOT", "incomplete", "weaker", "partial"]
             has_limitation = any(m in cv for m in limitation_markers)
             assert has_limitation, (
@@ -449,13 +390,7 @@ class TestAxisCalibrationNotes:
         assert len(notes) == 6
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 6: COUNTRY ELIGIBILITY REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCountryEligibilityRegistry:
-    """Country eligibility registry must be complete and well-structured."""
-
     def test_registry_nonempty(self) -> None:
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY
         assert len(COUNTRY_ELIGIBILITY_REGISTRY) >= 27  # At least EU-27
@@ -564,12 +499,8 @@ class TestCountryEligibilityRegistry:
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 7: EXPLICIT RATEABILITY ANSWER
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestRateabilityAnswer:
-    """The system must answer: who can be confidently rated NOW?"""
+    """The system must say which countries can be confidently rated now."""
 
     def test_eligibility_summary_structure(self) -> None:
         from backend.calibration import get_eligibility_summary
@@ -595,7 +526,6 @@ class TestRateabilityAnswer:
         from backend.calibration import get_eligibility_summary
         summary = get_eligibility_summary()
         answer = summary["answer_to_who_is_rateable_now"]
-        # At least confidently and not_currently should have entries
         assert len(answer["confidently_rateable"]) > 0
         assert len(answer["not_currently_rateable"]) > 0
 
@@ -622,21 +552,12 @@ class TestRateabilityAnswer:
         assert summary["total_countries_assessed"] == len(COUNTRY_ELIGIBILITY_REGISTRY)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 8: SENSITIVITY ANALYSIS ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestSensitivityAnalysis:
-    """Sensitivity analysis engine must function correctly."""
-
     @pytest.fixture
     def sample_governance_results(self) -> dict[str, dict[str, Any]]:
-        """Create sample governance results for testing."""
         from backend.governance import assess_country_governance
-        # Create a representative set of test countries
         results = {}
 
-        # Clean country (no flags)
         clean_axes = [
             {"axis_id": i, "data_quality_flags": [], "is_proxy": False, "validity": "VALID"}
             for i in range(1, 7)
@@ -648,7 +569,6 @@ class TestSensitivityAnalysis:
             strict_comparability_tier="TIER_1",
         )
 
-        # Moderately degraded country
         moderate_axes = [
             {"axis_id": 1, "data_quality_flags": ["SINGLE_CHANNEL_A"], "is_proxy": False, "validity": "VALID"},
             {"axis_id": 2, "data_quality_flags": [], "is_proxy": False, "validity": "VALID"},
@@ -711,13 +631,7 @@ class TestSensitivityAnalysis:
             assert "countries_affected_down" in s
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 9: EXTERNAL BENCHMARK HOOKS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestExternalBenchmarks:
-    """External benchmark infrastructure must be present."""
-
     def test_benchmark_registry_nonempty(self) -> None:
         from backend.calibration import EXTERNAL_BENCHMARK_REGISTRY
         assert len(EXTERNAL_BENCHMARK_REGISTRY) >= 3
@@ -737,7 +651,7 @@ class TestExternalBenchmarks:
             )
 
     def test_all_benchmarks_have_not_integrated_status(self) -> None:
-        """Currently all benchmarks should be NOT_INTEGRATED (honest)."""
+        """No benchmark is integrated yet, so none may claim another status."""
         from backend.calibration import get_benchmark_integration_status
         status = get_benchmark_integration_status()
         for bench_id, s in status.items():
@@ -767,12 +681,8 @@ class TestExternalBenchmarks:
         assert len(crit) > 0, "No critical inputs benchmark defined"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 10: GOVERNANCE EXPLANATION OBJECT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestGovernanceExplanation:
-    """Enhanced governance explanation must include calibration metadata."""
+    """Governance explanations must carry calibration metadata."""
 
     def test_build_explanation_structure(self) -> None:
         from backend.governance import assess_country_governance
@@ -883,10 +793,6 @@ class TestGovernanceExplanation:
             assert len(meaning) > 20, f"Tier meaning for {tier} is trivial"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 11: GOVERNANCE MODULE CALIBRATION LABELS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestGovernanceCalibrationLabels:
     """Governance module must include calibration references."""
 
@@ -907,7 +813,6 @@ class TestGovernanceCalibrationLabels:
         assert "calibration" in result["calibration_note"].lower()
 
     def test_governance_module_has_calibration_comments(self) -> None:
-        """Check that governance.py has calibration class annotations."""
         import inspect
         import backend.governance as gov_module
         source = inspect.getsource(gov_module)
@@ -916,13 +821,7 @@ class TestGovernanceCalibrationLabels:
         assert "backend/calibration.py" in source
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 13: PSEUDO-RIGOR SELF-AUDIT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPseudoRigorAudit:
-    """Self-audit for pseudo-rigor must be comprehensive."""
-
     def test_audit_nonempty(self) -> None:
         from backend.calibration import PSEUDO_RIGOR_AUDIT
         assert len(PSEUDO_RIGOR_AUDIT) >= 5
@@ -935,7 +834,6 @@ class TestPseudoRigorAudit:
             assert not missing, f"Audit entry missing: {missing}"
 
     def test_high_residual_risks_exist(self) -> None:
-        """At least one HIGH residual risk should be documented (honesty)."""
         from backend.calibration import PSEUDO_RIGOR_AUDIT
         high_risks = [e for e in PSEUDO_RIGOR_AUDIT if "HIGH" in e["residual_risk"]]
         assert len(high_risks) > 0, (
@@ -943,7 +841,6 @@ class TestPseudoRigorAudit:
         )
 
     def test_falsifiability_without_testing_flagged(self) -> None:
-        """The audit must flag that falsifiability criteria are declared but not tested."""
         from backend.calibration import PSEUDO_RIGOR_AUDIT
         found = False
         for entry in PSEUDO_RIGOR_AUDIT:
@@ -976,15 +873,8 @@ class TestPseudoRigorAudit:
         assert len(audit) >= 5
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCalibrationIntegration:
-    """Integration tests verifying calibration module works with governance."""
-
     def test_full_pipeline_governance_to_explanation(self) -> None:
-        """Full flow: governance → calibration explanation."""
         from backend.governance import assess_country_governance
         from backend.calibration import build_governance_explanation
 
@@ -1012,11 +902,9 @@ class TestCalibrationIntegration:
         )
 
     def test_sensitivity_analysis_with_real_governance(self) -> None:
-        """Sensitivity analysis with governance output."""
         from backend.governance import assess_country_governance
         from backend.calibration import run_sensitivity_analysis
 
-        # Create two countries
         results = {}
 
         clean = [
@@ -1046,7 +934,6 @@ class TestCalibrationIntegration:
         assert len(sensitivity["threshold_sensitivities"]) > 0
 
     def test_calibration_module_importable(self) -> None:
-        """Verify the entire module imports cleanly."""
         import backend.calibration as cal
         assert hasattr(cal, "THRESHOLD_REGISTRY")
         assert hasattr(cal, "FALSIFIABILITY_REGISTRY")

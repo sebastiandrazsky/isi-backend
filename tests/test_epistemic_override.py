@@ -1,6 +1,4 @@
-"""
-tests/test_epistemic_override.py — Tests for Epistemic Override Engine (Section 3)
-"""
+"""Tests for the epistemic override engine."""
 
 from __future__ import annotations
 
@@ -19,8 +17,6 @@ from backend.epistemic_hierarchy import EpistemicLevel
 
 
 class TestOverrideOutcome(unittest.TestCase):
-    """Override outcomes must be formally defined."""
-
     def test_five_outcomes(self):
         self.assertEqual(len(VALID_OVERRIDE_OUTCOMES), 5)
 
@@ -30,8 +26,6 @@ class TestOverrideOutcome(unittest.TestCase):
 
 
 class TestOverrideResult(unittest.TestCase):
-    """OverrideResult must validate outcome."""
-
     def test_valid_result(self):
         result = OverrideResult(
             outcome=OverrideOutcome.ACCEPTED,
@@ -71,8 +65,6 @@ class TestOverrideResult(unittest.TestCase):
 
 
 class TestOverrideResultToDict(unittest.TestCase):
-    """Serialization must produce complete dicts."""
-
     def test_has_all_fields(self):
         result = OverrideResult(
             outcome=OverrideOutcome.ACCEPTED,
@@ -95,7 +87,7 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
     """Core override evaluation must follow tier hierarchy."""
 
     def test_tier_1_override_accepted(self):
-        """Tier 1 (primary) authority MUST override internal computation."""
+        """Tier 1 (primary) authority overrides internal computation."""
         result = evaluate_epistemic_override(
             field="axis_1_score",
             internal_value=0.42,
@@ -107,7 +99,7 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
         self.assertEqual(result.authority_tier, "TIER_1_PRIMARY")
 
     def test_tier_2_override_restricted(self):
-        """Tier 2 (authoritative) authority restricts to conservative."""
+        """Tier 2 (authoritative) authority restricts to the more conservative value."""
         result = evaluate_epistemic_override(
             field="axis_1_score",
             internal_value=0.42,
@@ -129,10 +121,9 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
             authority_id="AUTH_UNKNOWN",
         )
         self.assertEqual(result.outcome, OverrideOutcome.FLAGGED)
-        self.assertEqual(result.resolved_value, 0.42)  # Internal retained
+        self.assertEqual(result.resolved_value, 0.42)
 
     def test_agreement_no_conflict(self):
-        """When values agree, no override needed."""
         result = evaluate_epistemic_override(
             field="axis_1_score",
             internal_value=0.42,
@@ -142,7 +133,6 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
         self.assertEqual(result.outcome, OverrideOutcome.NO_CONFLICT)
 
     def test_near_agreement_no_conflict(self):
-        """Within tolerance = no conflict."""
         result = evaluate_epistemic_override(
             field="axis_1_score",
             internal_value=0.420,
@@ -152,7 +142,7 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
         self.assertEqual(result.outcome, OverrideOutcome.NO_CONFLICT)
 
     def test_eurostat_tier_1_override(self):
-        """Eurostat is Tier 1 — must override."""
+        """Eurostat is a Tier 1 authority."""
         result = evaluate_epistemic_override(
             field="axis_2_score",
             internal_value=0.30,
@@ -173,7 +163,6 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
         self.assertGreater(len(result.warnings), 0)
 
     def test_boolean_tier_1_override(self):
-        """Tier 1 overrides boolean values too."""
         result = evaluate_epistemic_override(
             field="ranking_eligible",
             internal_value=True,
@@ -184,7 +173,6 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
         self.assertEqual(result.resolved_value, False)
 
     def test_string_tier_2_restriction(self):
-        """Tier 2 restricts to more conservative tier."""
         result = evaluate_epistemic_override(
             field="governance_tier",
             internal_value="FULLY_COMPARABLE",
@@ -197,8 +185,6 @@ class TestEvaluateEpistemicOverride(unittest.TestCase):
 
 
 class TestEvaluateBatchOverrides(unittest.TestCase):
-    """Batch evaluation must process all claims."""
-
     def test_batch_processes_all(self):
         overrides = [
             {
@@ -225,8 +211,6 @@ class TestEvaluateBatchOverrides(unittest.TestCase):
 
 
 class TestComputeOverrideSummary(unittest.TestCase):
-    """Summary must aggregate results correctly."""
-
     def test_summary_counts(self):
         results = [
             OverrideResult(
@@ -286,13 +270,9 @@ class TestComputeOverrideSummary(unittest.TestCase):
 
 
 class TestExternalAuthorityMustOverride(unittest.TestCase):
-    """CRITICAL: External authority must ALWAYS override internal computation.
-
-    This is the core contract: "External authority outranks internal elegance."
-    """
+    """Core contract: external authority always overrides internal computation."""
 
     def test_bis_overrides_axis_1(self):
-        """BIS MUST override ISI Axis 1 computation."""
         result = evaluate_epistemic_override(
             field="axis_1_score",
             internal_value=0.20,
@@ -301,11 +281,9 @@ class TestExternalAuthorityMustOverride(unittest.TestCase):
         )
         self.assertEqual(result.outcome, OverrideOutcome.ACCEPTED)
         self.assertEqual(result.resolved_value, 0.80)
-        # Internal value must NOT be the resolved value
         self.assertNotEqual(result.resolved_value, 0.20)
 
     def test_iea_overrides_axis_2(self):
-        """IEA MUST override ISI Axis 2 computation."""
         result = evaluate_epistemic_override(
             field="axis_2_score",
             internal_value=0.10,
@@ -316,7 +294,6 @@ class TestExternalAuthorityMustOverride(unittest.TestCase):
         self.assertEqual(result.resolved_value, 0.90)
 
     def test_eurostat_overrides_any_axis(self):
-        """Eurostat (Tier 1, all axes) MUST override."""
         for axis in range(1, 7):
             result = evaluate_epistemic_override(
                 field=f"axis_{axis}_score",

@@ -1,5 +1,5 @@
 """
-ISI v0.1 — Eurostat Energy Import Ingestion (Raw, 2024)
+ISI v0.1: download raw Eurostat 2024 energy import data (gas, oil, solid fossil fuels).
 """
 
 import json
@@ -16,10 +16,9 @@ DATASETS = {
     "nrg_ti_sff": "nrg_ti_sff_2024.json",
 }
 
-# SDMX key structure:
-# {dataset}/{freq}.{siec}.{partner}.{unit}.{geo}
-# Wildcarding is done by leaving dimension values empty (consecutive dots).
-# A.... corresponds to annual frequency with all other dimensions wildcarded.
+# SDMX key layout: {dataset}/{freq}.{siec}.{partner}.{unit}.{geo}
+# An empty dimension value is a wildcard, so "A...." is annual
+# frequency with every other dimension wildcarded.
 SDMX_KEY = "A...."
 
 QUERY_PARAMS = {

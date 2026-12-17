@@ -1,14 +1,4 @@
-"""
-tests/test_export_hardening.py — Tests for Export Gating, Version Locking, Safe Mode
-
-Verifies:
-    1. Version constants exist in export_snapshot.
-    2. build_country_json output includes runtime_status block.
-    3. build_country_json output includes version_info block.
-    4. build_country_json output includes safe_mode block.
-    5. Safe mode hides rankings for LOW_CONFIDENCE/NON_COMPARABLE.
-    6. Version info has all required fields.
-"""
+"""Smoke tests for export version constants and the hardening modules' imports."""
 
 from __future__ import annotations
 
@@ -16,8 +6,6 @@ import unittest
 
 
 class TestVersionConstants(unittest.TestCase):
-    """Version constants are defined."""
-
     def test_pipeline_version_exists(self):
         from backend.export_snapshot import PIPELINE_VERSION
         self.assertIsInstance(PIPELINE_VERSION, str)
@@ -35,8 +23,6 @@ class TestVersionConstants(unittest.TestCase):
 
 
 class TestExportOutputStructure(unittest.TestCase):
-    """Verify that runtime_status, version_info, safe_mode are importable."""
-
     def test_pipeline_version_is_semver(self):
         from backend.export_snapshot import PIPELINE_VERSION
         parts = PIPELINE_VERSION.split(".")
@@ -56,8 +42,6 @@ class TestExportOutputStructure(unittest.TestCase):
 
 
 class TestLayerResultModelImportable(unittest.TestCase):
-    """LayerResult model is importable from layer_result."""
-
     def test_layer_execution_status_importable(self):
         from backend.layer_result import LayerExecutionStatus
         self.assertEqual(len(LayerExecutionStatus), 4)
@@ -68,8 +52,6 @@ class TestLayerResultModelImportable(unittest.TestCase):
 
 
 class TestFailureSeverityImportable(unittest.TestCase):
-    """FailureSeverity model is importable."""
-
     def test_failure_severity_importable(self):
         from backend.failure_severity import FailureSeverity
         self.assertEqual(len(FailureSeverity), 5)
@@ -80,8 +62,6 @@ class TestFailureSeverityImportable(unittest.TestCase):
 
 
 class TestCacheImportable(unittest.TestCase):
-    """Cache module is importable."""
-
     def test_snapshot_cache_importable(self):
         from backend.cache import SnapshotCache
         self.assertTrue(callable(SnapshotCache))
@@ -92,8 +72,6 @@ class TestCacheImportable(unittest.TestCase):
 
 
 class TestObservabilityImportable(unittest.TestCase):
-    """Observability module is importable."""
-
     def test_pipeline_metrics_importable(self):
         from backend.observability import PipelineMetrics
         self.assertTrue(callable(PipelineMetrics))
@@ -108,8 +86,6 @@ class TestObservabilityImportable(unittest.TestCase):
 
 
 class TestRuntimeInvariantsImportable(unittest.TestCase):
-    """Runtime invariant checker is importable."""
-
     def test_check_runtime_invariants_importable(self):
         from backend.invariants import check_runtime_invariants
         self.assertTrue(callable(check_runtime_invariants))

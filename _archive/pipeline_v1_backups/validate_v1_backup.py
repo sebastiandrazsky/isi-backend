@@ -1,27 +1,12 @@
 """
-pipeline.validate — Structural validation engine for ISI datasets.
+pipeline.validate: structural validation for ISI datasets.
 
-This is the GATEKEEPER. No dataset enters ISI computation without
-passing ALL validation checks defined here.
+No dataset enters ISI computation without passing every check here. Checks
+are strict: they never fall back silently, interpolate, guess missing values
+or downgrade errors to warnings.
 
-Validation is STRICT and FAIL-FAST:
-    - Missing data → explicit error
-    - Incomplete distributions → rejected
-    - Aggregates in partner list → rejected
-    - Schema mismatches → rejected
-    - Missing critical fields → rejected
-
-DO NOT:
-    - Fallback silently
-    - Interpolate data
-    - Guess missing values
-    - Downgrade errors to warnings
-
-Every validation function returns a structured result with:
-    - status: PASS / FAIL / WARNING
-    - errors: list of error messages (empty if PASS)
-    - warnings: list of warning messages
-    - details: supporting evidence for the decision
+Each check returns a ValidationResult with a status (PASS, FAIL or WARNING),
+errors, warnings and the details behind the decision.
 """
 
 from __future__ import annotations
@@ -42,13 +27,7 @@ from pipeline.config import (
 from pipeline.schema import BilateralDataset, BilateralRecord
 
 
-# ---------------------------------------------------------------------------
-# Validation result container
-# ---------------------------------------------------------------------------
-
 class ValidationResult:
-    """Structured validation result."""
-
     __slots__ = ("check_name", "status", "errors", "warnings", "details")
 
     def __init__(self, check_name: str):
@@ -83,20 +62,15 @@ class ValidationResult:
         }
 
 
-# ---------------------------------------------------------------------------
-# Individual validation checks
-# ---------------------------------------------------------------------------
-
 def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 1: Partner count must exceed minimum threshold.
+    """Partner count must meet the minimum threshold.
 
     Major economies (G7 + large):  ≥ 20 partners
     Other economies:               ≥ 10 partners
     Absolute minimum:              ≥ 3 partners
 
-    Rationale: Concentration indices (HHI) over fewer than 3 partners
-    are meaningless. Even a "valid" HHI over 5 partners captures only
-    the visible portion of the distribution.
+    HHI over fewer than 3 partners is meaningless, and even over 5 it
+    captures only the visible part of the distribution.
     """
     result = ValidationResult("partner_count_check")
     n = dataset.n_partners
@@ -128,11 +102,11 @@ def check_partner_count(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_aggregate_detection(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 2: Reject rows with aggregate/unspecified partners.
+    """Reject rows with aggregate or unspecified partners.
 
-    Aggregates like "World", "Other", "Not Specified" are NOT bilateral
+    Aggregates like "World", "Other" or "Not Specified" are not bilateral
     partners. Their presence means the distribution is not fully
-    disaggregated and concentration measures would be biased.
+    disaggregated, which biases concentration measures.
     """
     result = ValidationResult("aggregate_detection")
     found_aggregates: list[dict[str, Any]] = []
@@ -165,11 +139,10 @@ def check_aggregate_detection(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_sum_integrity(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 3: Sum of values must be positive, no negative values.
+    """Total value must be positive, with no negative values.
 
-    A bilateral distribution with zero or negative total value is
-    structurally invalid — it means no trade/investment was recorded.
-    Individual negative values indicate data quality issues upstream.
+    A zero or negative total means no trade or investment was recorded.
+    Individual negative values point to upstream data quality issues.
     """
     result = ValidationResult("sum_integrity_check")
 
@@ -201,14 +174,11 @@ def check_sum_integrity(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_dominance(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 4: Flag extreme single-partner dominance.
+    """Flag extreme single-partner dominance.
 
-    If a single partner accounts for >95% of total value, the
-    distribution is effectively a monopoly. This is flagged as
-    EXTREME_CONCENTRATION — valid data, but requires interpretation.
-
-    This is a WARNING, not an error: the data is structurally valid,
-    but the resulting HHI will be near 1.0 by construction.
+    A partner above EXTREME_CONCENTRATION_THRESHOLD (95%) of total value
+    makes the distribution effectively a monopoly. This is a warning, not an
+    error: the data is valid, but the HHI is near 1.0 by construction.
     """
     result = ValidationResult("dominance_check")
 
@@ -242,14 +212,10 @@ def check_dominance(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_missing_key_partners(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 5: Ensure major economies appear in partner list.
+    """Require at least MIN_MAJOR_PARTNERS_PRESENT major economies as partners.
 
-    For a global bilateral distribution, the absence of US, CN, DE, etc.
-    as trade partners suggests the data is geographically truncated.
-
-    At least MIN_MAJOR_PARTNERS_PRESENT of MAJOR_ECONOMY_ISO2 must appear.
-    The reporter itself is excluded from the check (a country doesn't
-    trade with itself).
+    Missing US, CN, DE and the like suggests geographically truncated data.
+    The reporter itself is excluded from the expected set.
     """
     result = ValidationResult("missing_key_partners_check")
 
@@ -284,17 +250,11 @@ def check_missing_key_partners(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_schema_compliance(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 6: Verify all records conform to canonical schema.
+    """Every record must conform to the canonical schema.
 
-    Every record must have:
-    - non-empty reporter (ISO-2)
-    - non-empty partner (ISO-2)
-    - value > 0
-    - valid year
-    - non-empty source
-    - non-empty axis
-
-    This is a structural integrity check, not a data quality check.
+    Each record needs a reporter and partner (ISO-2), value > 0, a year in
+    1990-2030, and a non-empty source and axis. This checks structure only,
+    not data quality.
     """
     result = ValidationResult("schema_compliance")
     violations: list[str] = []
@@ -330,10 +290,10 @@ def check_schema_compliance(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_self_trade(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 7: Detect and reject self-trade records.
+    """Reject self-trade records.
 
-    A country trading with itself is an artifact of data preparation.
-    These records inflate the distribution and distort HHI.
+    A country trading with itself is an artifact of data preparation; such
+    records inflate the distribution and distort HHI.
     """
     result = ValidationResult("self_trade_check")
     self_trades = [r for r in dataset.records if r.reporter == r.partner]
@@ -353,10 +313,10 @@ def check_self_trade(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_duplicate_records(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 8: Detect duplicate reporter-partner-year-product tuples.
+    """Warn on duplicate reporter-partner-year-product keys.
 
-    Duplicates indicate upstream parsing issues. They must be resolved
-    explicitly (aggregated or deduplicated) — never silently ignored.
+    Duplicates point to upstream parsing issues and must be aggregated or
+    deduplicated explicitly, never silently ignored.
     """
     result = ValidationResult("duplicate_records_check")
     seen: dict[tuple, int] = {}
@@ -389,11 +349,7 @@ def check_duplicate_records(dataset: BilateralDataset) -> ValidationResult:
 
 
 def check_year_coverage(dataset: BilateralDataset) -> ValidationResult:
-    """CHECK 9: Verify year coverage matches expected range.
-
-    All records should fall within the declared year range.
-    Records outside the range indicate data misalignment.
-    """
+    """All records must fall within the dataset's declared year range."""
     result = ValidationResult("year_coverage_check")
     lo, hi = dataset.year_range
     years = set(r.year for r in dataset.records)
@@ -413,10 +369,6 @@ def check_year_coverage(dataset: BilateralDataset) -> ValidationResult:
 
     return result
 
-
-# ---------------------------------------------------------------------------
-# Full validation suite
-# ---------------------------------------------------------------------------
 
 ALL_CHECKS = (
     check_schema_compliance,
@@ -441,7 +393,7 @@ def validate_dataset(
     Args:
         dataset: The dataset to validate.
         checks: Tuple of check functions to run (default: all).
-        hard_fail: If True, set dataset.validation_status to FAIL on first error.
+        hard_fail: Unused. Any error sets validation_status to FAIL.
 
     Returns:
         List of ValidationResult objects.
@@ -457,7 +409,6 @@ def validate_dataset(
         all_errors.extend(vr.errors)
         all_warnings.extend(vr.warnings)
 
-    # Set dataset status
     if all_errors:
         dataset.validation_status = "FAIL"
         dataset.validation_errors = all_errors

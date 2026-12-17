@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
 """
-ISI v1.1 — Japan Pipeline Example Run
-
-Demonstrates the full data ingestion pipeline for Japan (JP)
-across all 6 axes:
-    1. Financial   (BIS LBS + IMF CPIS)
-    2. Energy      (UN Comtrade fuels)
-    3. Technology  (UN Comtrade semiconductors)
-    4. Defense     (SIPRI arms transfers)
-    5. Critical Inputs (UN Comtrade materials)
-    6. Logistics   (Eurostat freight)
+ISI v1.1 example run: the full ingestion pipeline for Japan (JP), all six axes.
 
 Usage:
     python pipeline/run_japan.py
@@ -25,7 +16,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Ensure project root is on sys.path
+# Make the pipeline package importable when run as a script.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -56,7 +47,6 @@ def print_section(title: str) -> None:
 
 
 def print_dataset_summary(dataset: BilateralDataset | None, stats: dict) -> None:
-    """Print a formatted summary of a dataset ingestion result."""
     if dataset is None:
         print(f"  Status:  {stats.get('status', 'UNKNOWN')}")
         print(f"  Records: 0")
@@ -68,7 +58,6 @@ def print_dataset_summary(dataset: BilateralDataset | None, stats: dict) -> None
     print(f"  Total value: {dataset.total_value:,.2f} {dataset.records[0].unit if dataset.records else '?'}")
     print(f"  Validation:  {dataset.validation_status}")
 
-    # Top 5 partners
     if dataset.records:
         partner_vals: dict[str, float] = {}
         for r in dataset.records:
@@ -100,23 +89,19 @@ def export_if_valid(dataset: BilateralDataset, validation_report: dict, dry_run:
     axis = dataset.axis
     source = dataset.source
 
-    # Staging CSV
     staging_path = STAGING_DIR / reporter / axis / f"{source}.csv"
     dataset.to_csv(staging_path)
     print(f"  → Staging:   {staging_path}")
 
-    # Validated CSV (if passed)
     if dataset.validation_status in ("PASS", "WARNING"):
         validated_path = VALIDATED_DIR / reporter / axis / f"{source}.csv"
         dataset.to_csv(validated_path)
         print(f"  → Validated: {validated_path}")
 
-    # Metadata JSON
     meta_path = META_DIR / reporter / axis / f"{source}_meta.json"
     dataset.to_metadata_json(meta_path)
     print(f"  → Metadata:  {meta_path}")
 
-    # Validation report
     report_path = META_DIR / reporter / axis / f"{source}_validation.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with open(report_path, "w") as f:
@@ -125,9 +110,6 @@ def export_if_valid(dataset: BilateralDataset, validation_report: dict, dry_run:
 
 
 def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
-    """Execute the full pipeline for Japan."""
-
-    # Configure logging
     level = logging.DEBUG if verbose else logging.WARNING
     logging.basicConfig(
         level=level,
@@ -142,7 +124,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
     print(f"  Time:     {start_time.isoformat()}")
     print(f"  Dry run:  {dry_run}")
 
-    # Ensure directories
     for axis_id, info in AXIS_REGISTRY.items():
         slug = info["slug"]
         for layer in (STAGING_DIR, VALIDATED_DIR, META_DIR):
@@ -154,11 +135,8 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
     total_passed = 0
     total_failed = 0
 
-    # ── Axis 1: Financial ─────────────────────────────────────────
-
     print_section("AXIS 1: FINANCIAL")
 
-    # BIS LBS
     print("\n  [BIS LBS] Ingesting...")
     bis_dataset, bis_stats = ingest_bis_lbs(REPORTER)
     if bis_dataset:
@@ -176,7 +154,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         total_failed += 1
     results["financial_bis"] = bis_stats
 
-    # IMF CPIS
     print("\n  [IMF CPIS] Ingesting...")
     cpis_dataset, cpis_stats = ingest_imf_cpis(REPORTER)
     if cpis_dataset:
@@ -193,8 +170,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         print_dataset_summary(None, cpis_stats)
         total_failed += 1
     results["financial_cpis"] = cpis_stats
-
-    # ── Axis 2: Energy ────────────────────────────────────────────
 
     print_section("AXIS 2: ENERGY")
     print("\n  [UN Comtrade — Energy Fuels] Ingesting...")
@@ -214,8 +189,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         total_failed += 1
     results["energy"] = energy_stats
 
-    # ── Axis 3: Technology ────────────────────────────────────────
-
     print_section("AXIS 3: TECHNOLOGY")
     print("\n  [UN Comtrade — Semiconductors] Ingesting...")
     tech_dataset, tech_stats = ingest_comtrade(REPORTER, axis="technology")
@@ -233,8 +206,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         print_dataset_summary(None, tech_stats)
         total_failed += 1
     results["technology"] = tech_stats
-
-    # ── Axis 4: Defense ───────────────────────────────────────────
 
     print_section("AXIS 4: DEFENSE")
     print("\n  [SIPRI Trade Register] Ingesting...")
@@ -254,8 +225,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         total_failed += 1
     results["defense"] = defense_stats
 
-    # ── Axis 5: Critical Inputs ───────────────────────────────────
-
     print_section("AXIS 5: CRITICAL INPUTS")
     print("\n  [UN Comtrade — Critical Materials] Ingesting...")
     crit_dataset, crit_stats = ingest_comtrade(REPORTER, axis="critical_inputs")
@@ -273,8 +242,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         print_dataset_summary(None, crit_stats)
         total_failed += 1
     results["critical_inputs"] = crit_stats
-
-    # ── Axis 6: Logistics ─────────────────────────────────────────
 
     print_section("AXIS 6: LOGISTICS")
     print("\n  [Eurostat Logistics] Ingesting...")
@@ -294,8 +261,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
         total_failed += 1
     results["logistics"] = log_stats
 
-    # ── Summary ───────────────────────────────────────────────────
-
     end_time = datetime.now(timezone.utc)
     elapsed = (end_time - start_time).total_seconds()
 
@@ -307,7 +272,6 @@ def run_japan(dry_run: bool = False, verbose: bool = False) -> dict:
     print(f"  Elapsed time:             {elapsed:.2f}s")
     print()
 
-    # Write summary JSON
     if not dry_run:
         summary_path = AUDIT_DIR / REPORTER / "japan_pipeline_summary.json"
         summary_path.parent.mkdir(parents=True, exist_ok=True)

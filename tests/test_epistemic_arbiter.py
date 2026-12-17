@@ -1,15 +1,4 @@
-"""
-tests.test_epistemic_arbiter — Tests for Final Epistemic Arbiter
-
-Verifies:
-    - Arbiter produces binding verdict for every country.
-    - Any BLOCKED input → BLOCKED output.
-    - Any SUPPRESSED input → at least SUPPRESSED output.
-    - Confidence cap respects ALL upstream ceilings.
-    - Forbidden claims are enforced.
-    - validate_output_against_arbiter() catches violations.
-    - ALL exports must pass through arbiter.
-"""
+"""Tests for the final epistemic arbiter."""
 
 from __future__ import annotations
 
@@ -22,13 +11,7 @@ from backend.epistemic_arbiter import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: ARBITER STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArbiterStatus:
-    """ArbiterStatus class and ordering."""
-
     def test_all_statuses_valid(self):
         assert len(VALID_ARBITER_STATUSES) == 5
 
@@ -39,13 +22,7 @@ class TestArbiterStatus:
         assert ARBITER_STATUS_ORDER[ArbiterStatus.SUPPRESSED] < ARBITER_STATUS_ORDER[ArbiterStatus.BLOCKED]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: BASIC ADJUDICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBasicAdjudication:
-    """Basic arbiter adjudication behavior."""
-
     def test_no_inputs_gives_valid(self):
         result = adjudicate(country="DE")
         assert result["final_epistemic_status"] == ArbiterStatus.VALID
@@ -68,10 +45,6 @@ class TestBasicAdjudication:
         result = adjudicate(country="DE")
         assert "arbiter" in result["honesty_note"].lower()
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: BLOCKING CONDITIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestBlockingConditions:
     """Any blocking condition must produce BLOCKED output."""
@@ -116,10 +89,6 @@ class TestBlockingConditions:
         )
         assert result["final_epistemic_status"] == ArbiterStatus.BLOCKED
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: RESTRICTION CONDITIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestRestrictionConditions:
     """Restrictive inputs must produce at least RESTRICTED output."""
@@ -171,12 +140,8 @@ class TestRestrictionConditions:
         assert ARBITER_STATUS_ORDER[result["final_epistemic_status"]] >= ARBITER_STATUS_ORDER[ArbiterStatus.SUPPRESSED]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: CONFIDENCE CAP
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestConfidenceCap:
-    """Confidence cap must respect ALL upstream ceilings."""
+    """Confidence cap must respect every upstream ceiling."""
 
     def test_confidence_cap_from_override_pressure(self):
         result = adjudicate(
@@ -220,13 +185,7 @@ class TestConfidenceCap:
         assert result["final_confidence_cap"] <= 0.6
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: ANTI-LAUNDERING VALIDATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAntiLaunderingValidation:
-    """validate_output_against_arbiter() must catch violations."""
-
     def test_clean_output_passes(self):
         verdict = adjudicate(country="DE")
         output = {"confidence": 0.5}
@@ -286,7 +245,6 @@ class TestAntiLaunderingValidation:
         )
         output = {"warnings": []}
         result = validate_output_against_arbiter(output, verdict)
-        # Should fail because required warnings are missing
         if verdict["final_required_warnings"]:
             assert result["passed"] is False
 
@@ -305,10 +263,6 @@ class TestAntiLaunderingValidation:
         assert result["passed"] is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: ARBITER GOVERNS ALL OUTPUTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArbiterGovernsAll:
     """The arbiter is the single source of truth for all external claims."""
 
@@ -326,7 +280,6 @@ class TestArbiterGovernsAll:
         assert result["n_inputs_evaluated"] == 2
 
     def test_most_restrictive_wins(self):
-        """When multiple inputs disagree, most restrictive status wins."""
         result = adjudicate(
             country="DE",
             truth_resolution={
@@ -340,11 +293,10 @@ class TestArbiterGovernsAll:
                 "ranking_eligible": False,
             },
         )
-        # NON_COMPARABLE → SUPPRESSED should win over DEGRADED → RESTRICTED
+        # NON_COMPARABLE gives SUPPRESSED, which should beat the RESTRICTED from DEGRADED.
         assert ARBITER_STATUS_ORDER[result["final_epistemic_status"]] >= ARBITER_STATUS_ORDER[ArbiterStatus.SUPPRESSED]
 
     def test_publishability_maps_from_status(self):
-        """Arbiter status maps to publishability correctly."""
         result = adjudicate(country="DE")
         status = result["final_epistemic_status"]
         pub = result["final_publishability"]

@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 5: Critical Inputs / Raw Materials Dependency
-Script 1: Ingest Gate
+"""ISI v0.1, Axis 5 (critical inputs): ingest gate.
 
-Validates the manually downloaded Eurostat Comext CSV for critical
-raw materials BEFORE any parsing or computation.
+Validates the manually downloaded Eurostat Comext CSV for critical raw
+materials before any parsing or computation. It does not download,
+modify or write anything. Results go to stdout/stderr, and the script
+exits non-zero if any check fails.
 
 Expected raw file:
   data/raw/critical_inputs/eu_comext_critical_inputs_cn8_2022_2024.csv
 
-Authoritative CN8 mapping:
+CN8 mapping:
   docs/mappings/critical_materials_cn8_mapping_v01.csv
-
-This script does NOT download data.
-This script does NOT modify data.
-This script does NOT write output files.
-All reporting is to stdout/stderr.
-
-If ANY validation fails, exit with non-zero status.
-
-Task: ISI-CRIT-INGEST
 """
 
 import csv
@@ -71,7 +63,7 @@ REJECT_REPORTER_PATTERNS = {
 
 
 def load_mapping_codes():
-    """Load the 66 authoritative CN8 codes from the mapping CSV."""
+    """Load the 66 CN8 codes from the mapping CSV."""
     if not MAPPING_FILE.exists():
         print(f"FATAL: mapping file not found: {MAPPING_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -103,10 +95,8 @@ def main():
     print("=" * 64)
     print()
 
-    # ── 0. Load authoritative mapping ────────────────────────────
     mapping_codes = load_mapping_codes()
 
-    # ── 1. File existence ────────────────────────────────────────
     print(f"Raw file: {RAW_FILE}")
     if not RAW_FILE.exists():
         print(f"FATAL: raw file not found.", file=sys.stderr)
@@ -125,7 +115,6 @@ def main():
     print(f"  File exists: {RAW_FILE.stat().st_size:,} bytes")
     print()
 
-    # ── 2. Column validation ─────────────────────────────────────
     with open(RAW_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         fieldnames = reader.fieldnames
@@ -142,12 +131,10 @@ def main():
     print(f"  All {len(REQUIRED_COLUMNS)} required columns present.")
     print()
 
-    # ── 3–7. Row-level validation ────────────────────────────────
     total_rows = 0
     rows_kept = 0
     zero_value_count = 0
 
-    # Drop-reason counters
     dropped_flow = 0
     dropped_year_invalid = 0
     dropped_product_not_8digit = 0
@@ -174,18 +161,15 @@ def main():
             period = row["PERIOD"].strip()
             value_str = row["VALUE_IN_EUROS"].strip()
 
-            # ── 6. Flow validation ───────────────────────────────
             if flow != "1":
                 dropped_flow += 1
                 continue
 
-            # ── 5. Temporal validation ───────────────────────────
             if period not in VALID_YEARS:
                 dropped_year_invalid += 1
                 continue
             years_seen.add(period)
 
-            # ── 3. CN8 code validation ───────────────────────────
             if len(product) != 8 or not product.isdigit():
                 dropped_product_not_8digit += 1
                 continue
@@ -194,7 +178,6 @@ def main():
                 dropped_product_not_in_mapping += 1
                 continue
 
-            # ── 4. Geographic validation ─────────────────────────
             if declarant in REJECT_REPORTER_PATTERNS:
                 dropped_reporter_aggregate += 1
                 continue
@@ -203,7 +186,6 @@ def main():
                 dropped_reporter_not_eu27 += 1
                 continue
 
-            # ── 7. Value validation ──────────────────────────────
             try:
                 value = float(value_str)
             except (ValueError, TypeError):
@@ -217,13 +199,11 @@ def main():
             if value == 0:
                 zero_value_count += 1
 
-            # Row passes all checks
             rows_kept += 1
             reporters_seen.add(declarant)
             cn8_codes_seen.add(product)
             partners_seen.add(partner)
 
-    # ── Compute totals ───────────────────────────────────────────
     total_dropped = (
         dropped_flow
         + dropped_year_invalid
@@ -235,18 +215,15 @@ def main():
         + dropped_value_negative
     )
 
-    # ── CN8 coverage check ───────────────────────────────────────
     mapping_missing = mapping_codes - cn8_codes_seen
     data_only = cn8_codes_seen - mapping_codes  # should be 0 by filter logic
 
-    # ── Reporter coverage check ──────────────────────────────────
     # Normalise GR → EL for coverage comparison
     reporters_normalised = set()
     for r in reporters_seen:
         reporters_normalised.add("EL" if r == "GR" else r)
     eu27_missing = EU27 - reporters_normalised
 
-    # ── 8. Audit summary ─────────────────────────────────────────
     print("=" * 64)
     print("AUDIT SUMMARY")
     print("=" * 64)
@@ -274,7 +251,6 @@ def main():
     print(f"Years present:                {sorted(years_seen)}")
     print()
 
-    # ── Hard-fail checks ─────────────────────────────────────────
     fatal = False
 
     if total_rows == 0:
@@ -325,7 +301,6 @@ def main():
         print("Ingest gate: FAIL", file=sys.stderr)
         sys.exit(1)
 
-    # ── PASS ─────────────────────────────────────────────────────
     print("=" * 64)
     print("Ingest gate: PASS")
     print("=" * 64)

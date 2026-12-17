@@ -1,45 +1,10 @@
-"""
-backend.epistemic_hierarchy — Epistemic Hierarchy Model
+"""Epistemic hierarchy: which source prevails when claims disagree.
 
-SECTION 1 of Ultimate Pass: Epistemic Override Layer.
-
-Problem addressed:
-    The ISI system produces values from multiple sources — internal
-    computation, structural benchmarks, external authority data, and
-    derived inferences. Without an explicit epistemic hierarchy, the
-    system cannot determine WHICH source should prevail when they disagree.
-
-Solution:
-    A formal epistemic hierarchy that ranks every claim by its source.
-    External authority outranks internal elegance. Structural constraints
-    outrank statistical computation. Measurement always yields to
-    calibration from authoritative bodies.
-
-Design contract:
-    - Every value in the system has an epistemic level.
-    - Higher-level claims override lower-level claims.
-    - The hierarchy is fixed — no runtime reconfiguration.
-    - Claims must carry their epistemic provenance.
-    - NEVER allow a derived inference to override an external authority.
-
-Priority order (from HIGHEST to LOWEST epistemic authority):
-    1. EXTERNAL_AUTHORITY — data from recognized international bodies
-       (BIS, IMF, IEA, Eurostat, OECD, SIPRI, USGS, EU CRM)
-    2. STRUCTURAL_BENCHMARK — hard structural constraints that cannot
-       be overridden by data (e.g., EU membership, geographic facts)
-    3. INTERNAL_GOVERNANCE — ISI's own governance assessment (tiers,
-       eligibility, comparability) based on data quality evaluation
-    4. INTERNAL_COMPUTATION — ISI's computed values (axis scores,
-       composite, HHI concentrations)
-    5. DERIVED_INFERENCE — anything inferred from computed values
-       (rankings, classifications, scenario simulations)
-
-Honesty note:
-    This hierarchy enforces epistemic humility. ISI's own computations
-    are at level 4 — they can be overridden by governance (level 3),
-    structural constraints (level 2), and external authority (level 1).
-    No internal computation may contradict external authority without
-    explicit conflict documentation.
+From highest to lowest authority: external authority (BIS, IMF, IEA,
+Eurostat, OECD, SIPRI, USGS, EU CRM), structural benchmarks, ISI's own
+governance assessment, ISI's computed values, and inferences derived from
+those values. A higher level overrides a lower one, so a derived inference
+can never override an external authority. The order is fixed.
 """
 
 from __future__ import annotations
@@ -48,15 +13,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EPISTEMIC LEVEL — ordered from HIGHEST to LOWEST authority
-# ═══════════════════════════════════════════════════════════════════════════
-
 class EpistemicLevel:
-    """Classification of epistemic authority.
+    """Epistemic authority levels, highest first.
 
-    Ordered from HIGHEST authority (index 0) to LOWEST (index 4).
-    Higher authority ALWAYS overrides lower authority in conflicts.
+    A higher level always overrides a lower one in a conflict.
     """
     EXTERNAL_AUTHORITY = "EXTERNAL_AUTHORITY"
     STRUCTURAL_BENCHMARK = "STRUCTURAL_BENCHMARK"
@@ -65,7 +25,7 @@ class EpistemicLevel:
     DERIVED_INFERENCE = "DERIVED_INFERENCE"
 
 
-# Authority ordering — lower index = higher authority
+# Lower value is higher authority.
 EPISTEMIC_ORDER: dict[str, int] = {
     EpistemicLevel.EXTERNAL_AUTHORITY: 0,
     EpistemicLevel.STRUCTURAL_BENCHMARK: 1,
@@ -76,7 +36,6 @@ EPISTEMIC_ORDER: dict[str, int] = {
 
 VALID_EPISTEMIC_LEVELS = frozenset(EPISTEMIC_ORDER.keys())
 
-# Human-readable descriptions
 EPISTEMIC_DESCRIPTIONS: dict[str, str] = {
     EpistemicLevel.EXTERNAL_AUTHORITY: (
         "Data from recognized international bodies (BIS, IMF, IEA, "
@@ -103,16 +62,12 @@ EPISTEMIC_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EPISTEMIC CLAIM — carries provenance metadata
-# ═══════════════════════════════════════════════════════════════════════════
-
 @dataclass(frozen=True)
 class EpistemicClaim:
     """A single claim with epistemic provenance.
 
     Every value in the system should be traceable to an EpistemicClaim
-    that records WHO says it, at WHAT level, and with WHAT confidence.
+    that records who says it, at what level, and with what confidence.
 
     Attributes:
         field: The field this claim is about (e.g., "governance_tier").
@@ -153,10 +108,7 @@ def epistemic_authority(level: str) -> int:
 
 
 def outranks(level_a: str, level_b: str) -> bool:
-    """True if level_a has strictly higher epistemic authority than level_b.
-
-    Higher authority = lower index in EPISTEMIC_ORDER.
-    """
+    """True if level_a has strictly higher epistemic authority than level_b."""
     return epistemic_authority(level_a) < epistemic_authority(level_b)
 
 
@@ -166,9 +118,8 @@ def resolve_conflict(
 ) -> tuple[EpistemicClaim, EpistemicClaim, str]:
     """Resolve a conflict between two claims by epistemic authority.
 
-    The claim with higher epistemic authority wins.
-    If both are at the same level, the more conservative claim wins
-    (the one that restricts more).
+    The claim with higher epistemic authority wins. On a tie, claim_a is
+    kept and the returned reason flags the conflict for domain logic.
 
     Returns:
         (winner, loser, resolution_reason)
@@ -193,9 +144,8 @@ def resolve_conflict(
             f"Higher epistemic authority prevails.",
         )
     else:
-        # Same level — more conservative (more restrictive) wins
-        # Convention: alphabetically later values are more restrictive
-        # This is a heuristic; real resolution depends on domain semantics
+        # Which value is more restrictive depends on the field, so keep the
+        # first claim and leave the decision to domain logic.
         return (
             claim_a,
             claim_b,
@@ -214,10 +164,7 @@ def build_claim(
     confidence: float | None = None,
     justification: str = "",
 ) -> EpistemicClaim:
-    """Factory function for creating epistemic claims.
-
-    Convenience wrapper that validates level and confidence.
-    """
+    """Build an EpistemicClaim. source_id defaults to a slug of source."""
     return EpistemicClaim(
         field=field,
         value=value,
@@ -230,7 +177,6 @@ def build_claim(
 
 
 def claim_to_dict(claim: EpistemicClaim) -> dict[str, Any]:
-    """Serialize an epistemic claim to a JSON-safe dict."""
     return {
         "field": claim.field,
         "value": claim.value,
@@ -244,7 +190,7 @@ def claim_to_dict(claim: EpistemicClaim) -> dict[str, Any]:
 
 
 def get_hierarchy() -> list[dict[str, Any]]:
-    """Return the full epistemic hierarchy for documentation/export."""
+    """Return the hierarchy as a list, highest authority first."""
     return [
         {
             "level": level,

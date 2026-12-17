@@ -1,44 +1,16 @@
-"""
-backend.epistemic_invariants — Epistemic Monotonicity Invariants
+"""Epistemic monotonicity invariants (EMI-001 to EMI-010, ARB-001 to ARB-008).
 
-ENDGAME PASS v2, SECTION 1: Epistemic Monotonicity Guarantees.
-
-Problem addressed:
-    Downstream layers can produce outputs that are epistemically
-    stronger, cleaner, or more usable than their weakest upstream
-    constraint actually allows. This class of error is eliminated
-    by monotonicity invariants that verify: NO layer may inflate
-    confidence, resurrect rankings, clean caveats, or upgrade
-    publishability beyond what its inputs justify.
-
-Solution:
-    10 invariants (EMI-001 through EMI-010) that together guarantee
-    epistemic monotonicity across the full pipeline. Each invariant
-    is a pure function that takes a before-state and after-state and
-    returns PASS or VIOLATION. Violations are HARD ERRORS — the
-    system must not proceed.
-
-Design contract:
-    - All checks are pure functions — no side effects.
-    - Violation = HARD ERROR (not a warning).
-    - Each invariant has a unique ID (EMI-xxx).
-    - Violations produce structured records identical to invariants.py format.
-    - The system must run ALL 10 checks after every pipeline step.
-
-Honesty note:
-    "If a competent external reviewer can extract a stronger claim
-    from your output than your system is justified in making, your
-    system has failed." These invariants enforce that principle.
+No layer may raise confidence, restore a ranking or comparability flag
+that was turned off, drop a required caveat, or upgrade publishability
+beyond what its inputs allow. Each check is a pure function. Violation
+records use the invariants.py format, and a violation is a hard error,
+not a warning.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# EMI INVARIANT DEFINITIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 EMI_INVARIANTS: list[dict[str, str]] = [
     {
@@ -179,7 +151,7 @@ EMI_INVARIANTS: list[dict[str, str]] = [
 ]
 
 
-# Publishability ordering — lower index = more permissive
+# Lower index = more permissive.
 _PUBLISHABILITY_ORDER: dict[str, int] = {
     "PUBLISHABLE": 0,
     "PUBLISHABLE_WITH_CAVEATS": 1,
@@ -188,16 +160,11 @@ _PUBLISHABILITY_ORDER: dict[str, int] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INVARIANT VIOLATION CONSTRUCTOR
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _emi_violation(
     invariant_id: str,
     description: str,
     evidence: dict[str, Any],
 ) -> dict[str, Any]:
-    """Construct a canonical EMI violation record."""
     return {
         "invariant_id": invariant_id,
         "type": "EPISTEMIC_MONOTONICITY",
@@ -206,10 +173,6 @@ def _emi_violation(
         "evidence": evidence,
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# INDIVIDUAL INVARIANT CHECKS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _check_emi_001(
     state_before: dict[str, Any],
@@ -319,7 +282,6 @@ def _check_emi_005(
     """
     violations: list[str] = []
 
-    # Confidence
     int_conf = internal_state.get("confidence", 1.0)
     api_conf = api_output.get("confidence", int_conf)
     if api_conf > int_conf:
@@ -327,7 +289,6 @@ def _check_emi_005(
             f"API confidence {api_conf} > internal {int_conf}."
         )
 
-    # Ranking
     int_rank = internal_state.get("ranking_eligible", True)
     api_rank = api_output.get("ranking_eligible", int_rank)
     if not int_rank and api_rank:
@@ -335,7 +296,6 @@ def _check_emi_005(
             "API shows ranking_eligible=True but internal is False."
         )
 
-    # Comparability
     int_comp = internal_state.get("cross_country_comparable", True)
     api_comp = api_output.get("cross_country_comparable", int_comp)
     if not int_comp and api_comp:
@@ -437,7 +397,6 @@ def _check_emi_008(
     n_resolved = len(resolutions)
     n_contradictions = len(contradictions)
 
-    # Check if downstream claims "clean" state without resolving all contradictions
     truth_status_after = state_after.get("truth_status", "VALID")
     if truth_status_after == "VALID" and n_resolved < n_contradictions:
         return _emi_violation(
@@ -517,7 +476,6 @@ def _check_emi_010(
     if not actual_changes:
         return None
 
-    # Check if diff_report captured all changes
     reported_changes = set(diff_report.get("epistemic_changes_detected", []))
     missed = set(actual_changes) - reported_changes
 
@@ -537,10 +495,6 @@ def _check_emi_010(
         )
     return None
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# COMPOSITE CHECK FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def check_epistemic_monotonicity(
     state_before: dict[str, Any],
@@ -775,11 +729,9 @@ def check_pre_arbiter_disclosure(
     list indicates hidden authority leakage.
 
     Detection logic:
-        For each verdict, check whether the arbiter's own reasoning
-        references sources that correspond to TRANSFORM narrowing
-        (governance tier != FULLY_COMPARABLE, trust != full, critical
-        reality conflicts) — if such constraints bind the verdict
-        but pre_arbiter_narrowing is absent or empty, that's a
+        A reason from governance, failure_visibility or reality_conflicts
+        with decision SUPPRESSED or BLOCKED counts as hard narrowing.
+        Hard narrowing with an empty pre_arbiter_narrowing list is a
         violation.
 
     Args:
@@ -791,7 +743,6 @@ def check_pre_arbiter_disclosure(
     violations: list[dict[str, Any]] = []
     ids_checked = ["ARB-004"]
 
-    # Sources whose binding presence implies pre-arbiter narrowing occurred
     narrowing_indicators = {
         "governance", "failure_visibility", "reality_conflicts",
     }
@@ -801,8 +752,6 @@ def check_pre_arbiter_disclosure(
         binding = set(verdict.get("binding_constraints", []))
         reasons = verdict.get("arbiter_reasoning", [])
 
-        # Check: did any narrowing-indicator source produce a
-        # SUPPRESSED or BLOCKED reason?
         has_hard_narrowing = False
         narrowing_sources: list[str] = []
         for reason in reasons:
@@ -843,10 +792,8 @@ def check_calibration_lock(
 ) -> dict[str, Any]:
     """Check ARB-005: calibration lock invariant.
 
-    Verifies that all arbiter verdicts used the same calibration
-    version and that the weights in the verdict match the declared
-    version. Runtime weights must match the versioned calibration
-    config — no silent drift.
+    Each verdict's calibration version and weights must match the
+    active calibration config, so runtime weights cannot drift silently.
 
     Args:
         country_verdicts: {country: arbiter_verdict} from country JSONs.
@@ -864,7 +811,6 @@ def check_calibration_lock(
         verdict_version = verdict.get("calibration_version")
         verdict_weights = verdict.get("calibration_weights", {})
 
-        # Check version matches active config
         if verdict_version is not None and verdict_version != active.version:
             violations.append(_emi_violation(
                 "ARB-005",
@@ -879,7 +825,6 @@ def check_calibration_lock(
             ))
             continue
 
-        # Check weights match
         if verdict_weights and verdict_weights != active.weights:
             violations.append(_emi_violation(
                 "ARB-005",
@@ -911,8 +856,8 @@ def check_causal_consistency(
     a valid decision path to the final outcome. A constraint that is
     severe but lies outside the decision path should not be dominant.
 
-    NOTE: This checks structural path association, not causal
-    inference in the interventionist sense.
+    This checks structural path association, not causal inference in
+    the interventionist sense.
 
     Args:
         country_verdicts: {country: arbiter_verdict} from country JSONs.
@@ -956,7 +901,7 @@ def check_no_external_override(
 
     Verifies that no external authority signal produced a decision
     without proper domain-typed conflict resolution. External authority
-    is an INPUT SIGNAL — it can influence but never override.
+    is an input signal: it can influence a decision but never override it.
 
     Detection logic:
         An accepted signal that has a recognized domain is fine.
@@ -978,7 +923,6 @@ def check_no_external_override(
         warnings = set(verdict.get("final_required_warnings", []))
 
         for signal in ext_report:
-            # Check 1: accepted signal with unrecognized domain
             if signal.get("accepted") and not signal.get("domain_recognized", True):
                 violations.append(_emi_violation(
                     "ARB-007",
@@ -993,11 +937,8 @@ def check_no_external_override(
                     },
                 ))
 
-            # Check 2: accepted signal with internal conflict must
-            # have surfaced the conflict
             if signal.get("internal_conflict") and signal.get("accepted"):
                 conflict_detail = signal.get("conflict_detail", "")
-                # Look for any warning that references this conflict
                 conflict_surfaced = any(
                     conflict_detail in w for w in warnings
                 )
@@ -1047,7 +988,6 @@ def check_calibration_honesty(
         mode = verdict.get("calibration_mode", "HEURISTIC_DEFAULT")
         artifact_present = verdict.get("calibration_artifact_present", False)
 
-        # If mode claims FITTED but artifact is not present → violation
         if mode == "FITTED" and not artifact_present:
             violations.append(_emi_violation(
                 "ARB-008",
@@ -1062,11 +1002,10 @@ def check_calibration_honesty(
                 },
             ))
 
-        # If mode is HEURISTIC_DEFAULT, no outward label should
-        # say "empirical" or "fitted" — check honesty_note
+        # A heuristic-mode honesty note must not claim fitted weights.
         honesty_note = verdict.get("calibration_honesty_note", "")
         if mode == "HEURISTIC_DEFAULT" and "fitted" in honesty_note.lower():
-            # Only flag if note says "fitted to data" while mode is heuristic
+            # "not fitted" is the honest wording, so allow it.
             if "not fitted" not in honesty_note.lower():
                 violations.append(_emi_violation(
                     "ARB-008",
@@ -1093,12 +1032,11 @@ def enforce_epistemic_monotonicity(
     state_before: dict[str, Any],
     state_after: dict[str, Any],
 ) -> dict[str, Any]:
-    """Enforce epistemic monotonicity — clamp state_after to respect state_before.
+    """Clamp state_after so it is never stronger than state_before.
 
-    Unlike check_epistemic_monotonicity (which detects violations),
-    this function CORRECTS violations by clamping downstream values
-    to upstream ceilings. It returns the corrected state plus a
-    record of any corrections applied.
+    Unlike check_epistemic_monotonicity, which only detects violations,
+    this corrects them by clamping downstream values to upstream
+    ceilings and restoring dropped caveats.
 
     Args:
         state_before: Upstream epistemic state (ceiling).
@@ -1110,7 +1048,6 @@ def enforce_epistemic_monotonicity(
     corrected = dict(state_after)
     corrections: list[dict[str, Any]] = []
 
-    # Confidence: clamp to upstream ceiling
     conf_before = state_before.get("confidence", 1.0)
     conf_after = state_after.get("confidence", 1.0)
     if conf_after > conf_before:
@@ -1122,7 +1059,6 @@ def enforce_epistemic_monotonicity(
             "reason": "Clamped to upstream confidence ceiling.",
         })
 
-    # Publishability: clamp to upstream ceiling
     pub_before = state_before.get("publishability_status", "PUBLISHABLE")
     pub_after = state_after.get("publishability_status", "PUBLISHABLE")
     idx_before = _PUBLISHABILITY_ORDER.get(pub_before, 0)
@@ -1136,7 +1072,6 @@ def enforce_epistemic_monotonicity(
             "reason": "Clamped to upstream publishability ceiling.",
         })
 
-    # Boolean fields: cannot re-enable if disabled upstream
     bool_fields = [
         "ranking_eligible",
         "cross_country_comparable",
@@ -1153,7 +1088,6 @@ def enforce_epistemic_monotonicity(
                 "reason": f"{field} disabled upstream — cannot re-enable.",
             })
 
-    # Caveats: accumulate, never remove
     caveats_before = set(state_before.get("required_caveats", []))
     caveats_after = set(state_after.get("required_caveats", []))
     if not caveats_before.issubset(caveats_after):

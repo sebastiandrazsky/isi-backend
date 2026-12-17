@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for backend.scope — Scope abstraction module.
-
-Validates all scope definitions, mappings, and public API functions
-introduced for ISI v1.1 global expansion.
-"""
+"""backend.scope: scope sets, BIS/CPIS/SIPRI country mappings and the public API."""
 
 import pytest
 import sys
@@ -31,8 +27,6 @@ from backend.scope import (
 )
 
 
-# ── EU-27 Codes ─────────────────────────────────────────────
-
 class TestEU27Codes:
     def test_count(self):
         assert len(EU27_CODES) == 27
@@ -57,8 +51,6 @@ class TestEU27Codes:
         assert EU27_CODES & PHASE1_EXPANSION_CODES == frozenset()
 
 
-# ── Phase 1 Expansion Codes ─────────────────────────────────
-
 class TestPhase1Codes:
     def test_count(self):
         assert len(PHASE1_EXPANSION_CODES) == 7
@@ -77,8 +69,6 @@ class TestPhase1Codes:
         for code in PHASE1_EXPANSION_CODES:
             assert len(code) == 2
 
-
-# ── Scope Registry ──────────────────────────────────────────
 
 class TestScopeRegistry:
     def test_three_scopes(self):
@@ -100,8 +90,6 @@ class TestScopeRegistry:
             assert isinstance(scope, frozenset)
 
 
-# ── Country Names ────────────────────────────────────────────
-
 class TestCountryNames:
     def test_all_expansion_countries_named(self):
         for code in PHASE1_EXPANSION_CODES:
@@ -117,8 +105,6 @@ class TestCountryNames:
         assert EXPANSION_COUNTRY_NAMES["NO"] == "Norway"
 
 
-# ── BIS Mapping ──────────────────────────────────────────────
-
 class TestBISMapping:
     def test_all_expansion_countries(self):
         mapped = set(BIS_TO_CANONICAL_EXPANSION.values())
@@ -129,8 +115,6 @@ class TestBISMapping:
         for k, v in BIS_TO_CANONICAL_EXPANSION.items():
             assert k == v
 
-
-# ── CPIS Mapping ─────────────────────────────────────────────
 
 class TestCPISMapping:
     def test_all_expansion_countries(self):
@@ -154,8 +138,6 @@ class TestCPISMapping:
         assert "CN" in CPIS_NON_PARTICIPANTS
 
 
-# ── SIPRI Mapping ────────────────────────────────────────────
-
 class TestSIPRIMapping:
     def test_all_expansion_countries_reachable(self):
         mapped = set(SIPRI_TO_CANONICAL_EXPANSION.values())
@@ -166,8 +148,6 @@ class TestSIPRIMapping:
         assert SIPRI_TO_CANONICAL_EXPANSION["Korea South"] == "KR"
         assert SIPRI_TO_CANONICAL_EXPANSION["Republic of Korea"] == "KR"
 
-
-# ── Producer Inversion ───────────────────────────────────────
 
 class TestProducerInversion:
     def test_axes_covered(self):
@@ -185,7 +165,7 @@ class TestProducerInversion:
         assert is_producer_inverted("CN", 5)
 
     def test_de_defense_false(self):
-        # DE is in v1.0 defense producers but we test expansion scope
+        # DE is a listed defense exporter, so it is flagged despite the test name.
         assert is_producer_inverted("DE", 4)
 
     def test_jp_defense_false(self):
@@ -197,8 +177,6 @@ class TestProducerInversion:
     def test_au_energy(self):
         assert is_producer_inverted("AU", 2)
 
-
-# ── Public API ───────────────────────────────────────────────
 
 class TestGetScope:
     def test_eu27(self):

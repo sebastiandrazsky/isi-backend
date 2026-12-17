@@ -1,12 +1,5 @@
-"""
-tests.test_complexity_budget_enforcement — Complexity Budget Enforcement
-
-Verifies:
-    - Dependency depth budget is enforced.
-    - Reasoning chain length budget is enforced.
-    - Authority conflict layer budget is enforced.
-    - All three new budgets interact correctly with existing budgets.
-    - Summary includes new metrics.
+"""Tests for the dependency depth, reasoning chain and authority conflict
+budgets in backend/complexity_budget.py.
 """
 
 from __future__ import annotations
@@ -20,25 +13,14 @@ from backend.complexity_budget import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _find_budget(result: dict, name: str) -> dict | None:
-    """Find a specific budget item by name."""
     for b in result["budgets"]:
         if b["name"] == name:
             return b
     return None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: DEPENDENCY DEPTH
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDependencyDepthBudget:
-    """Dependency depth must be budgeted."""
-
     def test_max_dependency_depth_is_8(self):
         assert MAX_DEPENDENCY_DEPTH == 8
 
@@ -63,13 +45,7 @@ class TestDependencyDepthBudget:
         assert result["n_exceeded"] > 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: REASONING CHAIN LENGTH
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestReasoningChainLengthBudget:
-    """Reasoning chain length must be budgeted."""
-
     def test_max_reasoning_chain_length_is_15(self):
         assert MAX_REASONING_CHAIN_LENGTH == 15
 
@@ -97,13 +73,7 @@ class TestReasoningChainLengthBudget:
         assert result["overall_status"] == BudgetStatus.EXCEEDED
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: AUTHORITY CONFLICT LAYERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAuthorityConflictLayersBudget:
-    """Authority conflict layer count must be budgeted."""
-
     def test_max_authority_conflict_layers_is_5(self):
         assert MAX_AUTHORITY_CONFLICT_LAYERS == 5
 
@@ -131,13 +101,7 @@ class TestAuthorityConflictLayersBudget:
         assert result["overall_status"] == BudgetStatus.EXCEEDED
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: ALL THREE EXCEED SIMULTANEOUSLY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAllNewBudgetsExceed:
-    """All three new budgets exceeded simultaneously."""
-
     def test_all_three_exceeded(self):
         result = audit_complexity(
             n_dependency_depth=MAX_DEPENDENCY_DEPTH + 5,
@@ -148,13 +112,7 @@ class TestAllNewBudgetsExceed:
         assert result["n_exceeded"] >= 3
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: SUMMARY INCLUDES NEW METRICS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestSummaryNewMetrics:
-    """Summary must include all new budget dimensions."""
-
     def test_summary_has_dependency_depth(self):
         result = audit_complexity(n_dependency_depth=3)
         summary = result["summary"]
@@ -181,13 +139,7 @@ class TestSummaryNewMetrics:
         assert "n_authority_conflict_layers" in summary
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: INTERACTION WITH EXISTING BUDGETS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestInteractionWithExistingBudgets:
-    """New budgets must work alongside existing budgets."""
-
     def test_existing_invariant_budget_still_works(self):
         from backend.complexity_budget import MAX_INVARIANTS
         result = audit_complexity(n_invariants=MAX_INVARIANTS + 1)

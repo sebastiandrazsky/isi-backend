@@ -1,42 +1,12 @@
-"""
-pipeline.ingest.comtrade — UN Comtrade bilateral trade data ingestion.
+"""UN Comtrade bilateral import ingestion (energy, technology, critical_inputs).
 
-Data acquisition strategy (priority order):
-    1. Cached API responses in data/raw/comtrade_cache/
-    2. Local CSV files in data/raw/comtrade/
-    3. Live UN Comtrade API download (with caching + retry)
+A local CSV in data/raw/comtrade/ is used when present. Otherwise data comes
+from the public Comtrade API (no key, about 100 requests a day), with
+responses cached under data/raw/comtrade_cache/. EU-27 reporters use Eurostat
+Comext instead, in a separate module.
 
-For EU-27 countries, Eurostat Comext bulk data is preferred (separate module).
-For non-EU countries (JP, US, CN, etc.), this module downloads from the
-UN Comtrade API or reads cached responses.
-
-UN Comtrade API v1 (public tier):
-    Base:    https://comtradeapi.un.org/public/v1/preview/C/A/HS
-    Auth:    None (public) — rate-limited ~100 req/day
-    Params:  reporterCode, period, cmdCode, flowCode
-    Returns: JSON with {"data": [...], "count": N, ...}
-
-Key response fields:
-    reporterISO   = ISO-3 alpha
-    partnerISO    = ISO-3 alpha
-    flowCode      = M (imports) / X (exports)
-    cmdCode       = HS commodity code
-    cmdDesc       = commodity description
-    primaryValue  = trade value in USD
-    period        = year (int)
-
-ISI perspective:
-    Import flows (flowCode=M): reporter imports FROM partner
-    → bilateral import dependency
-
-Axis HS code sets:
-    energy:          {2701, 2709, 2710, 2711, 2716}
-    technology:      {8541, 8542}
-    critical_inputs: {2504, 2602, 2605, 2610, 2611, 2612, 2614,
-                      2615, 2804, 2825, 2836, 2846, 7110, 8105, 8108}
-
-Output:
-    BilateralDataset per reporter/axis with source="un_comtrade"
+Only import flows (flowCode M) are kept: the reporter imports from the
+partner. Values are in USD.
 """
 
 from __future__ import annotations
@@ -72,10 +42,6 @@ from pipeline.status import IngestionStatus
 
 logger = logging.getLogger("pipeline.ingest.comtrade")
 
-# ---------------------------------------------------------------------------
-# UN Comtrade API configuration
-# ---------------------------------------------------------------------------
-
 COMTRADE_API_BASE = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
 COMTRADE_CACHE_DIR = RAW_DIR / "comtrade_cache"
 
@@ -84,9 +50,8 @@ RETRY_BACKOFF_SECONDS = 2.0
 REQUEST_TIMEOUT_SECONDS = 60
 RATE_LIMIT_SLEEP = 1.5  # seconds between API requests
 
-# SSL context — use certifi CA bundle if system certs are missing
+# Use the certifi CA bundle when installed, in case system certs are missing.
 def _build_ssl_context() -> ssl.SSLContext:
-    """Build an SSL context with proper CA certificates."""
     ctx = ssl.create_default_context()
     try:
         import certifi
@@ -97,14 +62,10 @@ def _build_ssl_context() -> ssl.SSLContext:
 
 _SSL_CTX = _build_ssl_context()
 
-# Reverse mapping: ISO-2 → Comtrade numeric reporter code
 ISO2_TO_COMTRADE_NUM: dict[str, int] = {v: k for k, v in COMTRADE_NUM_TO_ISO2.items()}
 
 
-# ---------------------------------------------------------------------------
-# Local CSV field names
-# ---------------------------------------------------------------------------
-
+# Column names in the local bulk CSVs. API rows use camelCase keys instead.
 FLD_REPORTER_ISO = "ReporterISO"
 FLD_PARTNER_ISO = "PartnerISO"
 FLD_FLOW_CODE = "FlowCode"
@@ -117,10 +78,6 @@ FLD_CIF_VALUE = "Cifvalue"
 FLOW_IMPORTS = "M"
 FLOW_IMPORTS_NUMERIC = "1"
 
-
-# ---------------------------------------------------------------------------
-# Axis configuration
-# ---------------------------------------------------------------------------
 
 AXIS_CONFIG = {
     "energy": {
@@ -143,10 +100,6 @@ AXIS_CONFIG = {
     },
 }
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _resolve_comtrade_field(row: dict, field_name: str) -> str:
     """Case-insensitive field lookup for Comtrade CSVs/JSON."""
@@ -176,13 +129,11 @@ def _iso3_to_iso2(iso3: str) -> str | None:
 
 
 def _resolve_country(row: dict, iso_key: str, code_key: str) -> str | None:
-    """Resolve a country from API row, trying ISO first then numeric code.
+    """Resolve a country from an API row, trying the ISO field first.
 
-    The Comtrade preview API often returns null for ISO fields but always
-    provides numeric codes.  We try the ISO field first; if that fails we
-    fall back to the numeric code → COMTRADE_NUM_TO_ISO2 mapping.
+    The Comtrade preview API often returns null ISO fields but always
+    provides numeric codes, which map through COMTRADE_NUM_TO_ISO2.
     """
-    # 1. Try ISO field (works for local CSVs and some API endpoints)
     iso_val = row.get(iso_key) or row.get(iso_key[0].upper() + iso_key[1:])
     if iso_val is not None:
         iso_str = str(iso_val).strip()
@@ -190,7 +141,6 @@ def _resolve_country(row: dict, iso_key: str, code_key: str) -> str | None:
         if resolved:
             return resolved
 
-    # 2. Fall back to numeric code → ISO-2 mapping
     code_val = row.get(code_key) or row.get(code_key[0].upper() + code_key[1:])
     if code_val is not None:
         try:
@@ -213,16 +163,11 @@ def _matches_hs_set(cmd_code: str, hs_codes: frozenset[str]) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# UN Comtrade API download with retry + caching
-# ---------------------------------------------------------------------------
-
 def _build_comtrade_api_url(
     reporter_num: int,
     hs_codes: frozenset[str],
     year_range: tuple[int, int],
 ) -> str:
-    """Build the public UN Comtrade API URL."""
     years = ",".join(str(y) for y in range(year_range[0], year_range[1] + 1))
     cmd_codes = ",".join(sorted(hs_codes))
 
@@ -243,7 +188,6 @@ def _fetch_comtrade_api(
     cache_path: Path | None = None,
 ) -> list[dict] | None:
     """Fetch from UN Comtrade API with retry. Returns records or None."""
-    # Check cache first
     if cache_path and cache_path.is_file():
         logger.info("  Using cached Comtrade response: %s", cache_path.name)
         try:
@@ -271,7 +215,6 @@ def _fetch_comtrade_api(
                 len(records), attempt, MAX_RETRIES,
             )
 
-            # Cache successful response
             if cache_path and records:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
                 with open(cache_path, "w", encoding="utf-8") as f:
@@ -315,10 +258,6 @@ def _fetch_comtrade_api(
     return None
 
 
-# ---------------------------------------------------------------------------
-# Record parsing — shared between API and local CSV
-# ---------------------------------------------------------------------------
-
 def _parse_api_records(
     api_records: list[dict],
     reporter_iso2: str,
@@ -333,13 +272,11 @@ def _parse_api_records(
     for row in api_records:
         stats["rows_read"] += 1
 
-        # Flow filter
         flow_code = str(row.get("flowCode", "")).strip()
         if flow_code not in ("M", "1"):
             stats["rows_flow_filtered"] += 1
             continue
 
-        # Year filter
         try:
             year = int(row.get("period", 0))
         except (ValueError, TypeError):
@@ -348,19 +285,16 @@ def _parse_api_records(
             stats["rows_year_filtered"] += 1
             continue
 
-        # HS code filter
         cmd_code = str(row.get("cmdCode", "")).strip()
         if hs_codes and not _matches_hs_set(cmd_code, hs_codes):
             stats["rows_hs_filtered"] += 1
             continue
 
-        # Reporter match — try ISO field first, fall back to numeric code
         rep_iso2 = _resolve_country(row, "reporterISO", "reporterCode")
         if rep_iso2 != reporter_iso2:
             stats["rows_reporter_mismatch"] += 1
             continue
 
-        # Partner — try ISO field first, fall back to numeric code
         partner_iso2 = _resolve_country(row, "partnerISO", "partnerCode")
         if partner_iso2 is None:
             stats["rows_unmapped_partner"] += 1
@@ -368,7 +302,7 @@ def _parse_api_records(
         if partner_iso2 == reporter_iso2:
             continue
 
-        # Value
+        # Use primaryValue, falling back to CIF value when it is missing or zero.
         value = 0.0
         for vk in ("primaryValue", "PrimaryValue", "cifvalue", "Cifvalue"):
             try:
@@ -482,10 +416,6 @@ def _parse_local_csv(
     return records
 
 
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
-
 def ingest_comtrade(
     reporter_iso2: str,
     axis: str,
@@ -496,11 +426,9 @@ def ingest_comtrade(
 ) -> tuple[BilateralDataset | None, dict]:
     """Ingest UN Comtrade data for a single reporter and axis.
 
-    Data acquisition strategy:
-        1. If raw_path provided and exists → local CSV
-        2. If default local CSV exists → local CSV
-        3. If use_api=True → UN Comtrade API (with disk cache)
-        4. All fail → (None, stats)
+    Reads raw_path (default: the axis CSV in data/raw/comtrade/) if it exists,
+    otherwise downloads from the API when use_api is True. Returns
+    (None, stats) if neither gives data.
 
     Args:
         reporter_iso2: ISO-2 code of the ISI reporter.
@@ -549,7 +477,6 @@ def ingest_comtrade(
         "status": IngestionStatus.PENDING,
     }
 
-    # --- Strategy 1: Local CSV -------------------------------------------------
     if raw_path is None:
         raw_path = RAW_DIR / "comtrade" / cfg["raw_filename"]
 
@@ -565,7 +492,6 @@ def ingest_comtrade(
             raw_path, reporter_iso2, axis, hs_codes, year_range, stats,
         )
 
-    # --- Strategy 2: UN Comtrade API -------------------------------------------
     elif use_api:
         reporter_num = ISO2_TO_COMTRADE_NUM.get(reporter_iso2)
         if reporter_num is None:
@@ -623,12 +549,10 @@ def ingest_comtrade(
         )
         return None, stats
 
-    # --- Normalize -------------------------------------------------------------
     normalized, norm_audit = normalize_records(
         raw_records, source="un_comtrade", axis=axis, reporter_filter=reporter_iso2,
     )
 
-    # --- Build dataset ---------------------------------------------------------
     dataset = BilateralDataset(
         reporter=reporter_iso2, axis=axis, source="un_comtrade", year_range=year_range,
     )

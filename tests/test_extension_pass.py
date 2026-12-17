@@ -1,12 +1,5 @@
-"""
-tests.test_extension_pass — ISI EXTENSION PASS tests.
-
-Validates all three extensions:
-  Extension A: Calibration — weights applied, fallback works, lock enforced.
-  Extension B: Causal graph — dominant on path, invalid rejected.
-  Extension C: External authority — influences but does not override.
-  Integration: arbiter remains single terminal authority.
-"""
+"""Tests for the arbiter extensions: dominance-weight calibration, the
+decision-path graph and external authority signals."""
 
 from __future__ import annotations
 
@@ -44,10 +37,6 @@ from backend.epistemic_invariants import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _verdict(
     country: str = "DE",
     *,
@@ -61,7 +50,6 @@ def _verdict(
     pre_arbiter_narrowing: list[dict[str, str]] | None = None,
     external_authority_signals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Helper to call arbiter_adjudicate with minimal boilerplate."""
     return arbiter_adjudicate(
         country=country,
         runtime_status=runtime_status,
@@ -78,18 +66,12 @@ def _verdict(
 
 @pytest.fixture(autouse=True)
 def _reset_calibration():
-    """Ensure calibration is reset to heuristic defaults after each test."""
+    """load_calibration sets global state, so reset it after each test."""
     yield
     reset_to_heuristic()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXTENSION A: DOMINANCE WEIGHT CALIBRATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCalibrationConfig:
-    """CalibrationConfig data artifact."""
-
     def test_default_calibration_is_heuristic(self):
         config = get_active_calibration()
         assert config.version == HEURISTIC_VERSION
@@ -154,8 +136,6 @@ class TestCalibrationConfig:
 
 
 class TestCalibrationInArbiter:
-    """Calibration weights used in arbiter scoring."""
-
     def test_verdict_exposes_calibration_version(self):
         v = _verdict()
         assert v["calibration_version"] == HEURISTIC_VERSION
@@ -196,7 +176,6 @@ class TestCalibrationInArbiter:
         assert v["dominant_constraint_source"] == "truth_resolution"
 
     def test_heuristic_fallback_when_no_calibration(self):
-        """Default heuristic weights produce same results as before."""
         reset_to_heuristic()
         v = _verdict(
             runtime_status={"pipeline_status": "FAILED", "failed_layers": ["x"]},
@@ -206,7 +185,7 @@ class TestCalibrationInArbiter:
 
 
 class TestCalibrationLockInvariant:
-    """ARB-005: Calibration lock — runtime weights match config."""
+    """ARB-005: verdict weights and version must match the active config."""
 
     def test_matching_calibration_passes(self):
         v = _verdict()
@@ -227,13 +206,7 @@ class TestCalibrationLockInvariant:
         assert result["passed"] is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXTENSION B: DECISION-PATH GRAPH
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCausalGraph:
-    """Static causal graph structure."""
-
     def test_all_module_nodes_have_edges(self):
         for node in MODULE_NODES:
             assert node in CAUSAL_EDGES, f"Module {node} has no causal edges"
@@ -247,7 +220,6 @@ class TestCausalGraph:
                 )
 
     def test_every_module_reaches_final_status(self):
-        """Every module can affect the final status."""
         for node in MODULE_NODES:
             assert reaches_outcome(node, "final_status"), (
                 f"Module {node} does not reach final_status"
@@ -297,14 +269,13 @@ class TestCausalPathValidation:
             {"source": "failure_visibility", "decision": "FLAGGED",
              "detail": "low trust"},
         ]
-        # With forbidden_claims=["ranking"], relevant outcomes are
-        # {"final_status", "ranking"}. runtime_status reaches both.
-        # failure_visibility reaches final_status, so it IS on causal path.
+        # With ranking forbidden, the relevant outcomes are final_status and
+        # ranking. Both sources reach final_status, so both are on the path.
         path = trace_causal_path(reasons, "BLOCKED", ["ranking"])
         assert path[0]["is_on_causal_path"] is True   # runtime reaches ranking + final_status
         assert path[1]["is_on_causal_path"] is True   # FV reaches final_status
 
-        # But FV does NOT reach "ranking" specifically:
+        # Only runtime_status reaches ranking itself.
         assert "ranking" in path[0]["causally_relevant_outcomes"]
         assert "ranking" not in path[1]["causally_relevant_outcomes"]
 
@@ -317,18 +288,13 @@ class TestCausalPathValidation:
         assert v["causal_validation"]["passed"] is True
 
     def test_causal_filtering_prefers_path_connected(self):
-        """Between two SUPPRESSED reasons, one on causal path (governance)
-        and one off path (failure_visibility), the on-path one should
-        be dominant."""
+        """Of two SUPPRESSED reasons, governance should beat failure_visibility."""
         v = _verdict(
             governance={"governance_tier": "NON_COMPARABLE"},
             failure_visibility={"trust_level": "NO_TRUST"},
         )
-        # Governance reaches ranking/comparison/country_ordering — on path.
-        # Failure visibility only reaches final_status — still on path
-        # but with fewer reachable outcomes.
-        # Governance: severity=3, claims=3, primary=1 → on path, full score
-        # FV: severity=3, claims=0, primary=0 → on path, lower score
+        # Both reach final_status, so both are on the path. Governance wins on
+        # the other features: severity=3, claims=3, primary=1 vs FV's 3, 0, 0.
         assert v["dominant_constraint_source"] == "governance"
 
 
@@ -348,20 +314,14 @@ class TestCausalConsistencyInvariant:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXTENSION C: EXTERNAL AUTHORITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestExternalAuthoritySignals:
-    """External authority signals as arbiter inputs."""
-
     def test_no_signals_clean_verdict(self):
         v = _verdict()
         assert v["external_authority_report"] == []
         assert v["n_external_signals"] == 0
 
     def test_more_restrictive_signal_accepted(self):
-        """BLOCKED external signal on a VALID country → accepted."""
+        """A BLOCKED external signal on a VALID country is accepted."""
         signals = [{
             "source_id": "BIS",
             "claim_type": "governance",
@@ -372,13 +332,12 @@ class TestExternalAuthoritySignals:
         v = _verdict(external_authority_signals=signals)
         assert v["n_external_accepted"] == 1
         assert v["final_epistemic_status"] == "BLOCKED"
-        # Must show up in reasoning
         ext_reasons = [r for r in v["arbiter_reasoning"]
                        if r["source"].startswith("external_authority:")]
         assert len(ext_reasons) == 1
 
     def test_less_restrictive_signal_rejected(self):
-        """VALID external signal on a BLOCKED country → rejected."""
+        """A VALID external signal on a BLOCKED country is rejected."""
         signals = [{
             "source_id": "IMF",
             "claim_type": "fiscal_assessment",
@@ -394,7 +353,7 @@ class TestExternalAuthoritySignals:
         assert v["final_epistemic_status"] == "BLOCKED"
 
     def test_conflicting_signal_surfaced_as_warning(self):
-        """External signal contradicting internal → conflict surfaced."""
+        """An external signal that contradicts governance is reported as a conflict."""
         signals = [{
             "source_id": "OECD",
             "claim_type": "governance_assessment",
@@ -406,9 +365,8 @@ class TestExternalAuthoritySignals:
             governance={"governance_tier": "NON_COMPARABLE"},
             external_authority_signals=signals,
         )
-        # Internal governance says SUPPRESSED, external says VALID.
-        # External is less restrictive → rejected.
-        # But internal conflict should be surfaced as warning.
+        # Governance says SUPPRESSED and the signal says VALID. The less
+        # restrictive signal is rejected, but the conflict is still reported.
         assert v["n_external_conflicts"] >= 1
 
     def test_external_report_in_verdict(self):
@@ -463,15 +421,10 @@ class TestNoExternalOverrideInvariant:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestIntegration:
     """All three extensions integrated without breaking single authority."""
 
     def test_all_three_in_one_verdict(self):
-        """Calibration + causal + external in a single verdict."""
         signals = [{
             "source_id": "IMF",
             "claim_type": "fiscal",
@@ -483,22 +436,17 @@ class TestIntegration:
             governance={"governance_tier": "LOW_CONFIDENCE"},
             external_authority_signals=signals,
         )
-        # Calibration
         assert "calibration_version" in v
         assert "calibration_weights" in v
-        # Causal
         assert "causal_path" in v
         assert "causal_validation" in v
-        # External
         assert "external_authority_report" in v
         assert v["n_external_signals"] == 1
-        # Arbiter still terminal
         assert v["final_epistemic_status"] in (
             "VALID", "RESTRICTED", "FLAGGED", "SUPPRESSED", "BLOCKED"
         )
 
     def test_arbiter_remains_terminal(self):
-        """No new bypass paths — arbiter status is still the only truth."""
         v = _verdict(
             runtime_status={"pipeline_status": "FAILED", "failed_layers": ["x"]},
             external_authority_signals=[{
@@ -526,10 +474,6 @@ class TestIntegration:
         assert "External signals:" in note
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FINALE: HONESTY CLOSURE TESTS (20 required tests)
-# ═══════════════════════════════════════════════════════════════════════════
-
 from backend.calibration_config import CalibrationMode
 from backend.causal_graph import (
     GRAPH_TYPE,
@@ -541,17 +485,13 @@ from backend.epistemic_invariants import check_calibration_honesty
 
 
 class TestCalibrationHonesty:
-    """FINALE: Calibration honesty tests (1-4)."""
-
-    # Test 1: empirical label forbidden when fitted artifact absent
     def test_heuristic_mode_forbids_fitted_label(self):
-        """Default heuristic weights must NOT be labeled as FITTED."""
+        """Default heuristic weights must not be labeled FITTED."""
         v = _verdict()
         assert v["calibration_mode"] == CalibrationMode.HEURISTIC_DEFAULT
         assert v["calibration_artifact_present"] is False
         assert "not fitted" in v["calibration_honesty_note"].lower()
 
-    # Test 2: fitted artifact present → empirical mode allowed
     def test_fitted_artifact_enables_fitted_mode(self):
         """Weights with real method+dataset can be labeled FITTED."""
         fitted = CalibrationConfig(
@@ -568,7 +508,6 @@ class TestCalibrationHonesty:
         assert v["calibration_artifact_present"] is True
         assert "fitted to" in v["calibration_honesty_note"].lower()
 
-    # Test 3: fallback mode correctly labeled heuristic
     def test_fallback_correctly_labeled_heuristic(self):
         """After reset, mode must be HEURISTIC_DEFAULT."""
         fitted = CalibrationConfig(
@@ -584,7 +523,6 @@ class TestCalibrationHonesty:
         assert config.mode == CalibrationMode.HEURISTIC_DEFAULT
         assert not config.is_fitted()
 
-    # Test 4: runtime uses locked weights from declared artifact/version
     def test_runtime_uses_locked_weights(self):
         """Verdict weights must exactly match active config."""
         v = _verdict()
@@ -594,16 +532,15 @@ class TestCalibrationHonesty:
 
 
 class TestCalibrationHonestyInvariant:
-    """FINALE: ARB-008 calibration honesty invariant."""
+    """ARB-008: Calibration honesty."""
 
     def test_arb008_passes_heuristic_mode(self):
-        """Heuristic mode with honest labels passes ARB-008."""
         v = _verdict()
         result = check_calibration_honesty({"DE": v})
         assert result["passed"] is True
 
     def test_arb008_catches_fake_fitted_claim(self):
-        """If mode says FITTED but artifact_present is False → violation."""
+        """Mode FITTED with no calibration artifact is a violation."""
         v = _verdict()
         v["calibration_mode"] = "FITTED"
         v["calibration_artifact_present"] = False
@@ -613,30 +550,21 @@ class TestCalibrationHonestyInvariant:
 
 
 class TestDecisionPathGraph:
-    """FINALE: Decision-path graph tests (5-8)."""
-
-    # Test 5: graph acyclic
     def test_graph_is_acyclic(self):
         """Decision-path graph must be acyclic (bipartite guarantee)."""
         result = check_acyclicity()
         assert result["is_acyclic"] is True
 
-    # Test 6: dominant constraint outside graph path rejected
     def test_dominant_outside_path_gets_penalty(self):
-        """A dominant constraint outside decision path gets score halved."""
-        # failure_visibility only reaches final_status — NOT ranking.
-        # When ranking is forbidden, governance (which reaches ranking)
-        # should be preferred over failure_visibility.
+        """Off-path reasons get half weight. Both reasons here reach
+        final_status, so neither is penalized and governance wins on claims
+        forbidden and primary path."""
         v = _verdict(
             governance={"governance_tier": "NON_COMPARABLE"},
             failure_visibility={"trust_level": "NO_TRUST"},
         )
-        # governance reaches ranking/comparison/country_ordering + final_status
-        # failure_visibility only reaches final_status
-        # Both are SUPPRESSED, but governance has more path coverage
         assert v["dominant_constraint_source"] == "governance"
 
-    # Test 7: decision-path explanation backed by graph traversal
     def test_path_explanation_backed_by_graph(self):
         """Every path entry must have reachable_outcomes from the graph."""
         v = _verdict(
@@ -650,7 +578,6 @@ class TestDecisionPathGraph:
                 f"Path entry for {src} has {actual} but graph says {expected}"
             )
 
-    # Test 8: graph has honest type label
     def test_graph_type_is_honest(self):
         """Graph type must be 'decision_path_dependency', not 'causal'."""
         v = _verdict()
@@ -662,9 +589,6 @@ class TestDecisionPathGraph:
 
 
 class TestExternalAuthorityDomainTyped:
-    """FINALE: External authority domain-typed tests (9-12)."""
-
-    # Test 9: same-domain tighter signal can constrain through arbiter
     def test_same_domain_tighter_constrains(self):
         """BLOCKED signal in 'governance' domain constrains governance outcomes."""
         signals = [{
@@ -680,7 +604,6 @@ class TestExternalAuthorityDomainTyped:
         assert report["domain_recognized"] is True
         assert "ranking" in report["domain"]  # governance domain covers ranking
 
-    # Test 10: different-domain signal becomes typed conflict, not silent override
     def test_unrecognized_domain_rejected_as_mismatch(self):
         """Signal with unrecognized claim_type is rejected as domain mismatch."""
         signals = [{
@@ -696,7 +619,6 @@ class TestExternalAuthorityDomainTyped:
         assert report["domain_recognized"] is False
         assert "domain mismatch" in report["reason"].lower()
 
-    # Test 11: rejected external signal is surfaced as rejected
     def test_rejected_signal_surfaced_with_reason(self):
         """Less-restrictive signal rejected with clear reason."""
         signals = [{
@@ -714,7 +636,6 @@ class TestExternalAuthorityDomainTyped:
         assert report["accepted"] is False
         assert "rejected" in report["reason"].lower()
 
-    # Test 12: accepted signal surfaced with domain + reason
     def test_accepted_signal_has_domain_and_reason(self):
         """Accepted signal must expose domain and constraint scope."""
         signals = [{
@@ -733,39 +654,31 @@ class TestExternalAuthorityDomainTyped:
 
 
 class TestClaimsScrub:
-    """FINALE: Claims scrub / language deflation tests (13-15)."""
+    """Outward labels must not overstate calibration or causality."""
 
-    # Test 13: outward-facing labels match active mode
     def test_outward_labels_match_mode(self):
         """Verdict calibration_mode must match active config mode."""
         v = _verdict()
         config = get_active_calibration()
         assert v["calibration_mode"] == config.mode
 
-    # Test 14: no empirical wording leaks in heuristic mode
     def test_no_empirical_leak_in_heuristic_mode(self):
-        """In heuristic mode, calibration_honesty_note must NOT claim fitted."""
+        """In heuristic mode, the honesty note must not claim fitted weights."""
         v = _verdict()
         assert v["calibration_mode"] == CalibrationMode.HEURISTIC_DEFAULT
         note = v["calibration_honesty_note"]
-        # Must say "not fitted" — must NOT say "fitted to data" without "not"
         assert "heuristic" in note.lower() or "not fitted" in note.lower()
 
-    # Test 15: no formal-causal wording when only execution association
     def test_no_causal_inflation_in_graph_type(self):
-        """Graph type must not claim 'causal' — only 'decision_path_dependency'."""
+        """Graph type must be 'decision_path_dependency', never 'causal'."""
         v = _verdict(governance={"governance_tier": "NON_COMPARABLE"})
         assert v["decision_path_type"] == "decision_path_dependency"
-        # Validation explanation_type must be honest
         validation = v["causal_validation"]
         if validation["passed"]:
             assert validation["explanation_type"] == "decision_path_associated"
 
 
 class TestFinaleIntegration:
-    """FINALE: Integration tests (16-20)."""
-
-    # Test 16: arbiter still sole terminal authority
     def test_arbiter_sole_terminal(self):
         """Arbiter status is the only outward truth source."""
         v = _verdict(
@@ -780,7 +693,6 @@ class TestFinaleIntegration:
         )
         assert v["final_epistemic_status"] == "BLOCKED"
 
-    # Test 17: no new bypass path
     def test_no_bypass_via_external(self):
         """External VALID signals cannot bypass internal BLOCKED status."""
         v = _verdict(
@@ -795,7 +707,6 @@ class TestFinaleIntegration:
         )
         assert v["final_epistemic_status"] == "BLOCKED"
 
-    # Test 18: no downstream override
     def test_no_downstream_override(self):
         """Arbiter output validation catches forbidden claim violations."""
         from backend.epistemic_arbiter import validate_output_against_arbiter
@@ -807,14 +718,12 @@ class TestFinaleIntegration:
         validation = validate_output_against_arbiter(bad_output, v)
         assert validation["passed"] is False
 
-    # Test 19: no regression in micro kill-patch guarantees
     def test_pre_arbiter_narrowing_disclosure(self):
         """Pre-arbiter narrowing is disclosed, not hidden."""
         narrowing = [{"module": "test_module", "action": "narrowed_scope"}]
         v = _verdict(pre_arbiter_narrowing=narrowing)
         assert v["pre_arbiter_narrowing"] == narrowing
 
-    # Test 20: graph coverage is complete
     def test_graph_coverage_complete(self):
         """Every outcome is reachable, every module has edges."""
         coverage = check_coverage()

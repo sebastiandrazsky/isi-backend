@@ -1,15 +1,8 @@
-"""
-pipeline.normalize — Normalization engine for ISI data ingestion.
+"""Normalization of ingested bilateral records.
 
-Handles:
-    - ISO-3 → ISO-2 country code mapping
-    - HS code → category mapping
-    - Currency normalization (ensure value consistency)
-    - Duplicate removal (deterministic aggregation)
-    - Aggregate partner filtering
-
-All transformations are LOGGED. No silent data modification.
-Every normalization step produces an audit record.
+Maps country codes to ISO-2 and HS codes to categories, drops aggregate
+partners, self-trades and non-positive values, and sums duplicates. A
+NormalizationAudit keeps counts of what was remapped, dropped and summed.
 """
 
 from __future__ import annotations
@@ -30,13 +23,9 @@ from pipeline.config import (
 from pipeline.schema import BilateralRecord, BilateralDataset
 
 
-# ---------------------------------------------------------------------------
-# Normalization audit record
-# ---------------------------------------------------------------------------
-
 @dataclass
 class NormalizationAudit:
-    """Tracks every normalization action for auditability."""
+    """Counts of what normalize_records dropped, remapped or merged."""
     records_input: int = 0
     records_output: int = 0
     country_codes_remapped: int = 0
@@ -64,35 +53,28 @@ class NormalizationAudit:
         }
 
 
-# ---------------------------------------------------------------------------
-# Country code normalization
-# ---------------------------------------------------------------------------
-
 def normalize_country_code(
     code: str,
     source: str = "generic",
     audit: NormalizationAudit | None = None,
 ) -> str | None:
-    """Normalize a country code to ISI canonical ISO-2.
+    """Map a country code to ISI's canonical ISO-2, or return None.
 
     Resolution order:
-    1. If already valid ISO-2 (2 chars, alpha): return as-is
-    2. Source-specific mapping (BIS, CPIS, SIPRI)
-    3. Generic ISO-3 → ISO-2 mapping
-    4. If unmapped: return None (caller decides how to handle)
-
-    Returns None for aggregate/invalid codes.
+    1. Known aggregate codes: return None
+    2. Source-specific table (BIS, CPIS, SIPRI), if the code is in it
+    3. Any two-letter alphabetic code: return it uppercased
+    4. Generic ISO-3 to ISO-2 table
+    5. Otherwise: record the code as unmapped and return None
     """
     if not code or not code.strip():
         return None
 
     code = code.strip()
 
-    # Check for known aggregate codes first
     if code in AGGREGATE_PARTNER_ISO2:
         return None
 
-    # Source-specific mappings
     if source == "bis_lbs":
         if code in BIS_TO_ISO2:
             mapped = BIS_TO_ISO2[code]
@@ -120,33 +102,26 @@ def normalize_country_code(
                 audit.country_codes_remapped += 1
             return mapped
 
-    # Already ISO-2?
     if len(code) == 2 and code.isalpha():
         return code.upper()
 
-    # ISO-3 → ISO-2
     if code.upper() in ISO3_TO_ISO2:
         mapped = ISO3_TO_ISO2[code.upper()]
         if audit:
             audit.country_codes_remapped += 1
         return mapped
 
-    # Unmapped
     if audit:
         audit.unmapped_codes.append(code)
     return None
 
 
-# ---------------------------------------------------------------------------
-# Aggregate partner filter
-# ---------------------------------------------------------------------------
-
 def is_aggregate_partner(partner: str) -> bool:
-    """Check if a partner code/name represents an aggregate.
+    """Return True if the partner is an aggregate and should be dropped.
 
-    Returns True if the partner should be REMOVED from bilateral data.
-    Covers ISO-2 aggregate codes, aggregate names, and free-text heuristics
-    for all sources (Comtrade, BIS, IMF CPIS, Eurostat, SIPRI).
+    Checks ISO-2 aggregate codes, known aggregate names, and keywords that
+    mark aggregates in Comtrade, BIS, IMF CPIS, Eurostat and SIPRI labels.
+    An empty partner also counts as an aggregate.
     """
     if not partner:
         return True
@@ -155,7 +130,6 @@ def is_aggregate_partner(partner: str) -> bool:
         return True
     if partner_stripped in AGGREGATE_PARTNER_ISO2:
         return True
-    # Heuristic keywords covering all data sources
     partner_lower = partner_stripped.lower()
     for agg in ("world", "total", "other", "unspecified", "not specified",
                  "not allocated", "unallocated", "rest of", "areas, nes",
@@ -166,32 +140,24 @@ def is_aggregate_partner(partner: str) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# Full normalization pipeline for a record list
-# ---------------------------------------------------------------------------
-
 def normalize_records(
     records: list[BilateralRecord],
     source: str,
     axis: str,
     reporter_filter: str | None = None,
 ) -> tuple[list[BilateralRecord], NormalizationAudit]:
-    """Apply full normalization pipeline to a list of raw records.
+    """Normalize raw records and return them with a NormalizationAudit.
 
-    Steps (in order):
-    1. Country code normalization (reporter + partner)
-    2. Aggregate partner removal
-    3. Self-trade removal
-    4. Zero/negative value removal
-    5. Duplicate aggregation
-
-    All steps are LOGGED in the audit record.
+    Steps, in order:
+    1. Map reporter and partner codes to ISO-2; drop records that don't map
+    2. Drop aggregate partners
+    3. Drop self-trades
+    4. Drop zero and negative values
+    5. Sum duplicates
 
     Args:
-        records: Raw BilateralRecords.
-        source: Data source identifier.
-        axis: Axis slug.
-        reporter_filter: If set, only keep records with this reporter.
+        source: Source identifier; selects the country-code table.
+        reporter_filter: If set, keep only records with this reporter.
 
     Returns:
         (normalized_records, audit)
@@ -199,7 +165,6 @@ def normalize_records(
     audit = NormalizationAudit()
     audit.records_input = len(records)
 
-    # Step 1: Country code normalization
     step1: list[BilateralRecord] = []
     for r in records:
         reporter = normalize_country_code(r.reporter, source, audit)
@@ -227,7 +192,7 @@ def normalize_records(
             sub_category=r.sub_category,
         ))
 
-    # Step 2: Aggregate partner removal (belt-and-suspenders)
+    # Repeats the aggregate check in normalize_country_code as a safety net.
     step2: list[BilateralRecord] = []
     for r in step1:
         if is_aggregate_partner(r.partner):
@@ -235,7 +200,6 @@ def normalize_records(
             continue
         step2.append(r)
 
-    # Step 3: Self-trade removal
     step3: list[BilateralRecord] = []
     for r in step2:
         if r.reporter == r.partner:
@@ -243,7 +207,6 @@ def normalize_records(
             continue
         step3.append(r)
 
-    # Step 4: Zero/negative value removal
     step4: list[BilateralRecord] = []
     for r in step3:
         if r.value < 0:
@@ -254,9 +217,8 @@ def normalize_records(
             continue
         step4.append(r)
 
-    # Step 5: Duplicate aggregation
-    # Key: (reporter, partner, year, product_code, sub_category)
-    # Values from duplicate keys are SUMMED (they represent fragments)
+    # Records sharing (reporter, partner, year, product_code, sub_category)
+    # are fragments of one flow, so their values are summed.
     agg_key = {}
     for r in step4:
         key = (r.reporter, r.partner, r.year, r.product_code or "", r.sub_category or "")
@@ -284,11 +246,6 @@ def normalize_records(
     return result, audit
 
 
-# ---------------------------------------------------------------------------
-# HS code → category mapping
-# ---------------------------------------------------------------------------
-
-# Energy HS codes → fuel category
 HS_TO_ENERGY_CATEGORY: dict[str, str] = {
     "2701": "coal",
     "270112": "coal_bituminous",
@@ -304,7 +261,6 @@ HS_TO_ENERGY_CATEGORY: dict[str, str] = {
     "2716": "electricity",
 }
 
-# Tech HS codes → category
 HS_TO_TECH_CATEGORY: dict[str, str] = {
     "8541": "semiconductor_devices",
     "854110": "diodes",
@@ -323,7 +279,6 @@ HS_TO_TECH_CATEGORY: dict[str, str] = {
     "854290": "ic_parts",
 }
 
-# Critical inputs HS codes → material group
 HS_TO_CRITICAL_MATERIAL: dict[str, str] = {
     "2504": "natural_graphite",
     "2602": "manganese_ore",
@@ -346,8 +301,8 @@ HS_TO_CRITICAL_MATERIAL: dict[str, str] = {
 def map_hs_to_category(hs_code: str, axis: str) -> str | None:
     """Map an HS code to its ISI category for a given axis.
 
-    Returns None if the HS code is not relevant for the axis.
-    Tries exact match first, then prefix matching.
+    Tries an exact match, then the 4-digit and 2-digit prefixes. Returns
+    None if the code is not relevant for the axis.
     """
     if axis == "energy":
         mapping = HS_TO_ENERGY_CATEGORY
@@ -358,11 +313,9 @@ def map_hs_to_category(hs_code: str, axis: str) -> str | None:
     else:
         return None
 
-    # Exact match
     if hs_code in mapping:
         return mapping[hs_code]
 
-    # Prefix match (4-digit code matches 6-digit entries)
     for prefix_len in (4, 2):
         prefix = hs_code[:prefix_len]
         if prefix in mapping:

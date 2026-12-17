@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Parse Eurostat Comext bilateral semiconductor imports to flat table.
+"""Parse Eurostat Comext bilateral semiconductor imports into a flat table.
 
 Input:
   data/raw/tech/eu_comext_semiconductors_cn8_2022_2024.csv
@@ -18,8 +18,8 @@ Output (waterfall):
 
 Raw CSV structure (Eurostat Comext ds-045409, CN8 level):
   19 columns, UTF-8, flat bilateral.
-  DUPLICATE TIME_PERIOD column: index 15 has year data,
-  index 16 is always empty. Parser uses index-based access.
+  TIME_PERIOD appears twice: index 15 holds the year and index 16 is
+  always empty, so fields are read by index.
   Mixed granularity: CN8 for HS 8541 subcodes, HS4 for 8542.
 
 Key column indices:
@@ -32,7 +32,7 @@ Key column indices:
 
 Country code mapping:
   Comext uses GR for Greece; ISI project standard is EL.
-  GR → EL applied to BOTH reporter and partner fields.
+  GR → EL is applied to both reporter and partner.
 
 CN8 → Category mapping (authoritative v0.1):
   85411000 → legacy_discrete      (diodes)
@@ -43,9 +43,9 @@ CN8 → Category mapping (authoritative v0.1):
   85419000 → legacy_components    (parts/other)
   8542     → integrated_circuits  (ICs, HS4 aggregate)
 
-Defensive guard:
-  ANY row with PRODUCT_NC starting with "854140" triggers
-  a FATAL error. Solar PV cells must never enter the pipeline.
+Solar PV guard:
+  A PRODUCT_NC starting with "854140" (photovoltaic cells) is a fatal
+  error. Solar PV must never enter the pipeline.
 
 Exclusions:
   - Reporter EU27_2020 (aggregate, not a country)
@@ -54,8 +54,6 @@ Exclusions:
   - Rows outside year range 2022-2024
   - Rows with PRODUCT_NC not in the authoritative mapping
   - Rows with FLOW != 1
-
-Task: ISI-TECH-PARSE
 """
 
 import csv
@@ -72,20 +70,19 @@ OUT_FILE = OUT_DIR / "comext_semiconductor_2022_2024_flat.csv"
 AUDIT_FILE = OUT_DIR / "comext_semiconductor_2022_2024_audit.csv"
 WATERFALL_FILE = AUDIT_DIR / "tech_parser_waterfall_2024.csv"
 
-# Column indices (verified during inspection)
 COL_REPORTER = 5
 COL_PARTNER = 7
 COL_PRODUCT = 9
 COL_FLOW = 11
-COL_TIME_PERIOD = 15  # first occurrence — has data
+COL_TIME_PERIOD = 15  # first TIME_PERIOD column; the second is empty
 COL_OBS_VALUE = 17
 
 VALID_YEARS = {"2022", "2023", "2024"}
 VALID_FLOWS = {"1"}
 
-# Authoritative CN8 → semiconductor capability category mapping (v0.1)
-# Mixed granularity: 8-digit CN8 codes for HS 8541, 4-digit for HS 8542.
-# This is deterministic — every product code must appear here or be rejected.
+# CN8 → semiconductor capability category (v0.1); must match MAPPING_FILE.
+# 8-digit CN8 codes for HS 8541, 4-digit for HS 8542. Codes not listed
+# here are dropped.
 CN8_CATEGORY_MAP = {
     "85411000": "legacy_discrete",       # Diodes
     "85412100": "legacy_discrete",       # Transistors < 1W
@@ -96,7 +93,6 @@ CN8_CATEGORY_MAP = {
     "8542":     "integrated_circuits",   # Electronic integrated circuits (HS4 aggregate)
 }
 
-# Solar PV defensive guard prefix
 SOLAR_PV_PREFIX = "854140"
 
 EU27 = frozenset([
@@ -145,7 +141,7 @@ def main():
         print(f"FATAL: CN8 category mapping not found: {MAPPING_FILE}", file=sys.stderr)
         sys.exit(1)
 
-    # Load and validate the authoritative mapping file
+    # The hardcoded map and the audit mapping file must agree exactly.
     mapping_from_file = {}
     with open(MAPPING_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
@@ -164,7 +160,6 @@ def main():
 
     print(f"Input:  {RAW_FILE}")
 
-    # Waterfall counters
     total_raw = 0
     dropped_flow = 0
     dropped_year = 0
@@ -176,7 +171,6 @@ def main():
     dropped_zero_value = 0
     kept = 0
 
-    # Flat output rows (accumulated, then written)
     flat_rows = []
 
     with open(RAW_FILE, "r", encoding="utf-8", newline="") as f:
@@ -186,7 +180,6 @@ def main():
         for parts in reader:
             total_raw += 1
 
-            # Extract fields by index
             reporter_raw = parts[COL_REPORTER].strip()
             partner_raw = parts[COL_PARTNER].strip()
             product = parts[COL_PRODUCT].strip()
@@ -194,48 +187,40 @@ def main():
             year = parts[COL_TIME_PERIOD].strip()
             value_str = parts[COL_OBS_VALUE].strip()
 
-            # Filter: flow must be imports (1)
             if flow not in VALID_FLOWS:
                 dropped_flow += 1
                 continue
 
-            # Filter: year must be in range
             if year not in VALID_YEARS:
                 dropped_year += 1
                 continue
 
-            # DEFENSIVE GUARD: solar PV must never enter the pipeline
+            # Solar PV must never enter the pipeline, so this is fatal.
             if product.startswith(SOLAR_PV_PREFIX):
                 print(f"FATAL: solar PV product code detected: {product}", file=sys.stderr)
                 print(f"  Row {total_raw}: reporter={reporter_raw} partner={partner_raw}", file=sys.stderr)
                 print(f"  CN 854140xx (photovoltaic cells) must NOT be in the data.", file=sys.stderr)
                 sys.exit(1)
 
-            # Filter: product must be in CN8 category mapping
             if product not in CN8_CATEGORY_MAP:
                 dropped_product_unmapped += 1
                 continue
 
-            # Exclude aggregate reporters
             if reporter_raw in EXCLUDE_REPORTERS:
                 dropped_reporter_aggregate += 1
                 continue
 
-            # Map country codes
             reporter = map_code(reporter_raw)
             partner = map_code(partner_raw)
 
-            # Filter: reporter must be EU-27
             if reporter not in EU27:
                 dropped_reporter_not_eu27 += 1
                 continue
 
-            # Exclude self-pairs
             if reporter == partner:
                 dropped_self_pair += 1
                 continue
 
-            # Parse value
             if not value_str:
                 dropped_zero_value += 1
                 continue
@@ -255,7 +240,6 @@ def main():
     # Sort output: reporter, partner, product_nc, year
     flat_rows.sort(key=lambda r: (r[0], r[1], r[2], r[4]))
 
-    # Write flat output
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -267,7 +251,6 @@ def main():
 
     print(f"  Flat output: {OUT_FILE} ({kept} rows)")
 
-    # Audit summary per reporter
     reporter_partners = defaultdict(set)
     reporter_values = defaultdict(float)
     reporter_products = defaultdict(set)
@@ -290,7 +273,6 @@ def main():
 
     print(f"  Audit:       {AUDIT_FILE} ({len(reporter_partners)} reporters)")
 
-    # Waterfall
     waterfall = [
         ("raw_rows", total_raw),
         ("dropped_flow_not_import", dropped_flow),
@@ -311,13 +293,11 @@ def main():
 
     print(f"  Waterfall:   {WATERFALL_FILE}")
 
-    # Print waterfall summary
     print()
     print("  Parser waterfall:")
     for stage, count in waterfall:
         print(f"    {stage}: {count}")
 
-    # EU-27 coverage check
     reporters_present = set(reporter_partners.keys())
     present = sorted(EU27 & reporters_present)
     missing = sorted(EU27 - reporters_present)
@@ -327,7 +307,6 @@ def main():
     if missing:
         print(f"  EU-27 reporters missing: {missing}")
 
-    # Sanity checks
     if kept == 0:
         print("FATAL: zero rows kept after filtering.", file=sys.stderr)
         sys.exit(1)

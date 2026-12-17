@@ -1,22 +1,16 @@
 """
-backend.reproduce_snapshot — Reproducibility verification for ISI snapshots.
+Check that an ISI snapshot is reproducible.
 
-Re-exports a snapshot into a temporary directory and compares:
-    - HASH_SUMMARY.json (snapshot hash + country hashes)
-    - MANIFEST.json (file hashes)
-    - All JSON file bytes (byte-for-byte)
-
-If re-export produces identical artifacts, the snapshot is reproducible.
-If any difference is detected, the tool exits with a non-zero code.
+Re-exports the snapshot into a temporary directory and compares
+HASH_SUMMARY.json (snapshot and country hashes), MANIFEST.json (file
+hashes) and every other JSON file byte for byte.
 
 Usage:
     python -m backend.reproduce_snapshot --methodology v1.0 --year 2024
     python -m backend.reproduce_snapshot --methodology v1.0 --year 2024 --json
 
-Exit codes:
-    0: Reproducible — re-export matches committed snapshot.
-    1: Not reproducible — differences detected.
-    2: Error — re-export failed.
+Exits 0 if the re-export matches the committed snapshot, and 1 if anything
+differs or the re-export fails.
 """
 
 from __future__ import annotations
@@ -30,7 +24,6 @@ from pathlib import Path
 
 
 def sha256_file(filepath: Path) -> str:
-    """SHA-256 hex digest of a file."""
     h = hashlib.sha256()
     with open(filepath, "rb") as fh:
         while chunk := fh.read(65536):
@@ -51,10 +44,10 @@ def compare_snapshots(
     """
     differences: list[str] = []
 
-    # Files to skip in comparison (timestamps differ)
+    # Not used. The field check below lists the stable keys by name, which
+    # already leaves these per-run timestamps out.
     timestamp_fields = {"computed_at", "generated_at"}
 
-    # 1. Compare HASH_SUMMARY.json — snapshot hash and country hashes
     for name in ("HASH_SUMMARY.json",):
         committed = committed_dir / name
         reproduced = reproduced_dir / name
@@ -71,12 +64,10 @@ def compare_snapshots(
         with open(reproduced, encoding="utf-8") as fh:
             r_data = json.load(fh)
 
-        # Compare stable fields (skip timestamps)
         for key in ("snapshot_hash", "country_hashes", "methodology_version", "year", "round_precision"):
             if c_data.get(key) != r_data.get(key):
                 differences.append(f"{name}: field '{key}' differs")
 
-    # 2. Compare MANIFEST.json — file hashes
     for name in ("MANIFEST.json",):
         committed = committed_dir / name
         reproduced = reproduced_dir / name
@@ -103,7 +94,7 @@ def compare_snapshots(
             if path not in c_files:
                 differences.append(f"MANIFEST: {path} unexpected in reproduced")
 
-    # 3. Byte-level comparison of data files (excluding meta files)
+    # Meta files hold timestamps or a signature, so the byte check skips them.
     meta_files = {"HASH_SUMMARY.json", "MANIFEST.json", "SIGNATURE.json"}
     committed_files = set()
     for p in committed_dir.rglob("*.json"):
@@ -167,7 +158,8 @@ def reproduce_and_compare(
     with tempfile.TemporaryDirectory(prefix="isi_repro_") as tmp:
         tmp_path = Path(tmp)
 
-        # Temporarily override SNAPSHOTS_ROOT for re-export
+        # materialize_snapshot writes under the module-level SNAPSHOTS_ROOT,
+        # so point it at the temp dir and restore it afterwards.
         import backend.export_snapshot as _exp
 
         original_root = _exp.SNAPSHOTS_ROOT
@@ -178,7 +170,7 @@ def reproduce_and_compare(
                 year=year,
                 methodology_version=methodology,
                 force=True,
-                no_sign=True,  # Don't sign reproduced snapshot — compare data only
+                no_sign=True,  # compare data only, not the signature
             )
         except SystemExit:
             return {
@@ -204,7 +196,6 @@ def reproduce_and_compare(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point."""
     parser = argparse.ArgumentParser(
         prog="reproduce_snapshot",
         description="Verify ISI snapshot reproducibility by re-exporting and comparing.",

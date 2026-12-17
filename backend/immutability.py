@@ -1,15 +1,7 @@
-"""
-backend.immutability — Runtime immutability verification for ISI snapshots.
+"""Read-only checks that snapshot directories are immutable at runtime.
 
-Enforces that snapshot directories are read-only at runtime.
-In STRICT mode, the application refuses to start if any snapshot
-file has write permissions or the snapshot directory is writable.
-
-Design contract:
-    - check_snapshot_immutability() scans all files in a snapshot directory.
-    - Returns structured result: {immutable: bool, violations: list[str]}.
-    - No writes. No modifications. Read-only inspection.
-    - Called at startup in STRICT mode.
+In STRICT mode the app refuses to start if any snapshot file or directory
+is writable.
 """
 
 from __future__ import annotations
@@ -39,7 +31,6 @@ def check_snapshot_immutability(snapshot_dir: Path) -> dict:
     if not snapshot_dir.is_dir():
         return {"immutable": False, "violations": [f"Directory not found: {snapshot_dir.name}"]}
 
-    # Check files
     for p in snapshot_dir.rglob("*"):
         if p.is_file():
             mode = p.stat().st_mode
@@ -47,7 +38,6 @@ def check_snapshot_immutability(snapshot_dir: Path) -> dict:
                 rel = p.relative_to(snapshot_dir).as_posix()
                 violations.append(f"File writable: {rel} (mode={oct(mode)})")
 
-    # Check directories
     for p in [snapshot_dir] + list(snapshot_dir.rglob("*")):
         if p.is_dir():
             mode = p.stat().st_mode

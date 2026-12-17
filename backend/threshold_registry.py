@@ -1,36 +1,15 @@
-"""
-backend.threshold_registry — Machine-Readable Threshold Justification Registry
+"""Justification registry for every ISI threshold.
 
-LAYER 1: Every threshold in the ISI system is registered here with:
-- Unique threshold_id
-- Current value
-- Functional role in the system
-- Rationale type (EMPIRICAL / SEMI_EMPIRICAL / HEURISTIC / STRUCTURAL_NORMATIVE)
-- Justification text
-- Sensitivity band (range within which output is stable)
-- Breakpoints (values at which qualitative output changes)
-- Alternative plausible values considered
-- Risk assessment if the threshold is misspecified
-
-This module is the SINGLE registry of all thresholds. It imports values
-from their authoritative source modules (governance.py, severity.py,
-eligibility.py) rather than duplicating them. Every threshold can be
-queried, exported to JSON, and surfaced in the API.
-
-Design contract:
-    - ONE registry, ONE schema, ONE query interface
-    - NO threshold value is defined here — values are imported from source
-    - Every entry answers: "Why this value? What if it's wrong?"
+Each entry records the threshold's value, role, rationale type, justification,
+sensitivity band, breakpoints, alternatives considered and the risk if it is
+misspecified. Values are copied from the module named in source_module.
+Tests check the governance and severity values against their sources.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# RATIONALE TYPES
-# ═══════════════════════════════════════════════════════════════════════════
 
 class RationaleType:
     """Classification of how a threshold value was determined."""
@@ -48,10 +27,6 @@ VALID_RATIONALE_TYPES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# RISK LEVELS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class RiskLevel:
     """Risk if a threshold is misspecified."""
     LOW = "LOW"
@@ -67,10 +42,6 @@ VALID_RISK_LEVELS = frozenset({
     RiskLevel.CRITICAL,
 })
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# THRESHOLD ENTRY BUILDER
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _t(
     *,
@@ -112,16 +83,7 @@ def _t(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# THE REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-# Organized by source module, then by functional category.
-
 THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
-
-    # ───────────────────────────────────────────────────────────────────
-    # GOVERNANCE: Axis Confidence Baselines
-    # ───────────────────────────────────────────────────────────────────
 
     _t(
         threshold_id="GOV_BASELINE_AX1",
@@ -325,10 +287,6 @@ THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
         source_module="governance.py",
         affects=["axis_confidence", "governance_tier", "composite_eligibility"],
     ),
-
-    # ───────────────────────────────────────────────────────────────────
-    # GOVERNANCE: Confidence Penalties
-    # ───────────────────────────────────────────────────────────────────
 
     _t(
         threshold_id="GOV_PENALTY_SINGLE_CHANNEL_A",
@@ -554,10 +512,6 @@ THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
         affects=["axis_confidence"],
     ),
 
-    # ───────────────────────────────────────────────────────────────────
-    # GOVERNANCE: Confidence Level Thresholds
-    # ───────────────────────────────────────────────────────────────────
-
     _t(
         threshold_id="GOV_CONF_HIGH",
         name="HIGH Confidence Level Threshold",
@@ -651,10 +605,6 @@ THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
         source_module="governance.py",
         affects=["confidence_level"],
     ),
-
-    # ───────────────────────────────────────────────────────────────────
-    # GOVERNANCE: Composite & Ranking Thresholds
-    # ───────────────────────────────────────────────────────────────────
 
     _t(
         threshold_id="GOV_MIN_AXES_COMPOSITE",
@@ -861,10 +811,6 @@ THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
         source_module="governance.py",
         affects=["axis_confidence", "governance_tier"],
     ),
-
-    # ───────────────────────────────────────────────────────────────────
-    # SEVERITY: Weight Thresholds
-    # ───────────────────────────────────────────────────────────────────
 
     _t(
         threshold_id="SEV_W_HS6_GRANULARITY",
@@ -1073,17 +1019,12 @@ THRESHOLD_JUSTIFICATION_REGISTRY: list[dict[str, Any]] = [
 ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# QUERY INTERFACE
-# ═══════════════════════════════════════════════════════════════════════════
-
 def get_threshold_justification_registry() -> list[dict[str, Any]]:
-    """Return the complete threshold justification registry."""
     return list(THRESHOLD_JUSTIFICATION_REGISTRY)
 
 
 def get_threshold_by_id(threshold_id: str) -> dict[str, Any] | None:
-    """Look up a single threshold entry by ID."""
+    """Return a copy of the entry, or None if the ID is not registered."""
     for entry in THRESHOLD_JUSTIFICATION_REGISTRY:
         if entry["threshold_id"] == threshold_id:
             return dict(entry)
@@ -1091,7 +1032,6 @@ def get_threshold_by_id(threshold_id: str) -> dict[str, Any] | None:
 
 
 def get_thresholds_by_source(source_module: str) -> list[dict[str, Any]]:
-    """Return all thresholds from a given source module."""
     return [
         e for e in THRESHOLD_JUSTIFICATION_REGISTRY
         if e["source_module"] == source_module
@@ -1099,7 +1039,6 @@ def get_thresholds_by_source(source_module: str) -> list[dict[str, Any]]:
 
 
 def get_thresholds_by_rationale(rationale_type: str) -> list[dict[str, Any]]:
-    """Return all thresholds of a given rationale type."""
     return [
         e for e in THRESHOLD_JUSTIFICATION_REGISTRY
         if e["rationale_type"] == rationale_type
@@ -1107,7 +1046,6 @@ def get_thresholds_by_rationale(rationale_type: str) -> list[dict[str, Any]]:
 
 
 def get_thresholds_by_risk(risk_level: str) -> list[dict[str, Any]]:
-    """Return all thresholds at a given risk level."""
     return [
         e for e in THRESHOLD_JUSTIFICATION_REGISTRY
         if e["risk_level"] == risk_level
@@ -1115,7 +1053,6 @@ def get_thresholds_by_risk(risk_level: str) -> list[dict[str, Any]]:
 
 
 def get_registry_summary() -> dict[str, Any]:
-    """Return summary statistics of the threshold registry."""
     total = len(THRESHOLD_JUSTIFICATION_REGISTRY)
     by_rationale: dict[str, int] = {}
     by_risk: dict[str, int] = {}

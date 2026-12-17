@@ -1,6 +1,4 @@
-"""
-tests/test_permitted_scope.py — Tests for Permitted Output Scope Engine (Section 4)
-"""
+"""Tests for the permitted output scope engine."""
 
 from __future__ import annotations
 
@@ -17,8 +15,6 @@ from backend.permitted_scope import (
 
 
 class TestScopeLevel(unittest.TestCase):
-    """Scope levels must be formally defined and ordered."""
-
     def test_five_scope_levels(self):
         self.assertEqual(len(VALID_SCOPE_LEVELS), 5)
 
@@ -34,8 +30,6 @@ class TestScopeLevel(unittest.TestCase):
 
 
 class TestScopePermissions(unittest.TestCase):
-    """Scope permissions must be consistent with level semantics."""
-
     def test_full_permits_everything(self):
         perms = SCOPE_PERMISSIONS[ScopeLevel.FULL]
         self.assertTrue(perms["ranking_permitted"])
@@ -72,8 +66,6 @@ class TestScopePermissions(unittest.TestCase):
 
 
 class TestDeterminePermittedScope(unittest.TestCase):
-    """Scope determination must follow truth/override/data checks."""
-
     def test_no_inputs_returns_full(self):
         result = determine_permitted_scope()
         self.assertEqual(result["scope_level"], ScopeLevel.FULL)
@@ -153,7 +145,6 @@ class TestDeterminePermittedScope(unittest.TestCase):
         result = determine_permitted_scope(
             truth_result=truth, data_completeness=data,
         )
-        # Should be CONTEXT_ONLY or worse (multiple restrictions)
         self.assertIn(result["scope_level"], {
             ScopeLevel.CONTEXT_ONLY,
             ScopeLevel.SUPPRESSED,
@@ -166,8 +157,6 @@ class TestDeterminePermittedScope(unittest.TestCase):
 
 
 class TestEnforceScope(unittest.TestCase):
-    """enforce_scope must modify output according to permissions."""
-
     def test_full_scope_no_changes(self):
         output = {
             "isi_composite": 0.42,
@@ -210,7 +199,6 @@ class TestEnforceScope(unittest.TestCase):
         )
         result = enforce_scope(output, scope)
         self.assertIsNone(result["isi_composite"])
-        # Axes scores should be suppressed
         for ax in result.get("axes", []):
             self.assertIsNone(ax.get("score"))
 
@@ -223,10 +211,9 @@ class TestEnforceScope(unittest.TestCase):
 
 
 class TestCriticalScopeEnforcement(unittest.TestCase):
-    """CRITICAL: The system must NEVER produce output beyond scope."""
+    """Output must never exceed the permitted scope."""
 
     def test_blocked_country_gets_no_scores(self):
-        """A blocked country must not have any usable scores."""
         output = {
             "isi_composite": 0.42,
             "isi_classification": "moderate",
@@ -246,7 +233,6 @@ class TestCriticalScopeEnforcement(unittest.TestCase):
             self.assertIsNone(ax["score"])
 
     def test_non_comparable_gets_no_ranking(self):
-        """NON_COMPARABLE country must not have ranking position."""
         output = {
             "isi_composite": 0.42,
             "ranking_position": 5,

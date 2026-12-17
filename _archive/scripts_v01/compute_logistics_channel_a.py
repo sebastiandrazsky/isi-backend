@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Script 3a: Channel A — Transport Mode Concentration
+"""ISI v0.1 Axis 6 (logistics), Channel A: transport mode concentration.
 
 Computes per-reporter HHI across transport modes (road, rail,
 maritime, iww). Measures how concentrated a country's international
@@ -23,10 +22,8 @@ HHI = SUM_m (s_m)^2 where s_m = T_m / T_total
   s_m is the share of mode m in total freight tonnage.
   HHI ∈ [0, 1]. HHI = 1.0 when all freight is on one mode.
 
-This script does NOT compute partner concentration (Channel B).
-This script does NOT aggregate across channels.
-
-Task: ISI-LOGISTICS-CHANNEL-A
+Partner concentration (Channel B) and the cross-channel aggregation
+are computed by separate scripts.
 """
 
 import csv
@@ -66,7 +63,6 @@ def main():
     print("=" * 68)
     print()
 
-    # ── 1. Read input ────────────────────────────────────────
     if not INPUT_FILE.exists():
         print(f"FATAL: input file not found: {INPUT_FILE}", file=sys.stderr)
         print(f"Run parse_logistics_freight_raw.py first.", file=sys.stderr)
@@ -74,7 +70,6 @@ def main():
 
     print(f"Input: {INPUT_FILE}")
 
-    # Accumulate tonnage per (reporter, mode)
     # reporter → mode → total tonnes
     reporter_mode_tonnes = defaultdict(lambda: defaultdict(float))
     rows_read = 0
@@ -83,7 +78,6 @@ def main():
     with open(INPUT_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
 
-        # Validate header
         required = {"reporter", "partner", "mode", "year", "tonnes"}
         if not required.issubset(set(reader.fieldnames)):
             missing = required - set(reader.fieldnames)
@@ -97,19 +91,16 @@ def main():
             mode = row["mode"].strip()
             tonnes_str = row["tonnes"].strip()
 
-            # Validate reporter
             if reporter not in EU27:
                 print(f"FATAL: non-EU-27 reporter in input: "
                       f"'{reporter}' (row {rows_read + 1})", file=sys.stderr)
                 sys.exit(1)
 
-            # Validate mode
             if mode not in VALID_MODES:
                 print(f"FATAL: invalid mode '{mode}' for reporter "
                       f"{reporter} (row {rows_read + 1})", file=sys.stderr)
                 sys.exit(1)
 
-            # Parse tonnes
             try:
                 tonnes = float(tonnes_str)
             except (ValueError, TypeError):
@@ -134,7 +125,6 @@ def main():
         print("FATAL: input file contains zero data rows.", file=sys.stderr)
         sys.exit(1)
 
-    # ── 2. Verify all 27 EU reporters present ────────────────
     reporters_present = frozenset(reporter_mode_tonnes.keys())
     missing_reporters = EU27 - reporters_present
     extra_reporters = reporters_present - EU27
@@ -149,16 +139,13 @@ def main():
               f"{sorted(extra_reporters)}", file=sys.stderr)
         sys.exit(1)
 
-    # ── 3. Compute Channel A HHI per reporter ────────────────
     results = []
 
     for reporter in sorted(EU27):
         mode_tonnes = reporter_mode_tonnes[reporter]
 
-        # Total tonnage across all modes
         total_tonnes = sum(mode_tonnes.values())
 
-        # Count modes with positive volume
         modes_used = [m for m, t in mode_tonnes.items() if t > 0]
         n_modes_used = len(modes_used)
 
@@ -167,7 +154,6 @@ def main():
                   f"across all modes.", file=sys.stderr)
             sys.exit(1)
 
-        # Mode shares and HHI
         hhi = 0.0
         for mode in modes_used:
             share = mode_tonnes[mode] / total_tonnes
@@ -180,7 +166,6 @@ def main():
             "n_modes_used": n_modes_used,
         })
 
-    # ── 4. Write output ──────────────────────────────────────
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     with open(OUT_FILE, "w", encoding="utf-8", newline="") as f:
@@ -198,13 +183,11 @@ def main():
     print(f"  Rows: {len(results)}")
     print()
 
-    # ── 5. Validation & Audit ────────────────────────────────
     print("-" * 68)
     print("VALIDATION & AUDIT")
     print("-" * 68)
     print()
 
-    # A. Coverage
     print("A. Coverage")
     print(f"   Unique reporters:    {len(results)}")
     if len(results) != 27:
@@ -214,7 +197,6 @@ def main():
     print(f"   Modes observed:      {sorted(modes_observed)}")
     print()
 
-    # B. Numerical checks
     hhi_values = [r["channel_a_mode_hhi"] for r in results]
     hhi_min = min(hhi_values)
     hhi_max = max(hhi_values)
@@ -233,7 +215,6 @@ def main():
     print(f"   All HHI in [0, 1]:   PASS")
     print()
 
-    # C. Sanity flags
     print("C. Sanity flags")
 
     reporters_hhi_1 = [r["reporter"] for r in results
@@ -252,7 +233,6 @@ def main():
 
     print()
 
-    # Per-reporter detail table
     print("-" * 68)
     print(f"  {'Reporter':<10s} {'HHI':>12s} {'Total tonnes':>16s} {'Modes':>6s}")
     print("  " + "-" * 46)
@@ -263,7 +243,6 @@ def main():
               f"{r['n_modes_used']:>6d}")
     print()
 
-    # ── 6. Final verdict ─────────────────────────────────────
     print("=" * 68)
     print("Channel A: PASS")
     print("=" * 68)

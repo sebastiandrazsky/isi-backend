@@ -1,35 +1,10 @@
-"""
-backend.external_authority_registry — External Authority Registry
+"""Registry of external data authorities and what each may override in ISI.
 
-SECTION 2 of Ultimate Pass: External Authority Integration.
-
-Problem addressed:
-    The system references external data sources (BIS, IMF, IEA, etc.)
-    but has no formal registry of their epistemic authority, coverage
-    scope, or override permissions. Without this, the system cannot
-    systematically determine when an external source should override
-    an internal computation.
-
-Solution:
-    A formal registry of external authorities with:
-    - AuthorityTier: classification of epistemic weight
-    - Coverage scope: which ISI axes each authority is relevant to
-    - Override permissions: what each authority can override
-    - Conflict resolution rules: what happens when authorities disagree
-
-Design contract:
-    - Every external data source has an explicit authority entry.
-    - Higher-tier authorities override lower-tier authorities.
-    - No internal computation may override a Tier 1 authority.
-    - Missing authority data is NEVER silently ignored.
-    - Authority conflicts produce explicit conflict records.
-
-Honesty note:
-    External authority does not mean "always correct." It means
-    "more defensible than internal computation." When BIS reports
-    banking concentration that contradicts ISI's calculation, the
-    BIS figure is epistemically superior because BIS has primary
-    access to the underlying data.
+Higher tiers override lower ones, and no internal computation overrides a
+Tier 1 authority. An external authority is not always correct, but it is
+more defensible than ISI's own computation. If BIS banking figures
+contradict ISI's, the BIS figure wins because BIS has primary access to
+the underlying data.
 """
 
 from __future__ import annotations
@@ -39,18 +14,14 @@ from typing import Any
 from backend.epistemic_hierarchy import EpistemicLevel
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AUTHORITY TIER — classification of external source authority
-# ═══════════════════════════════════════════════════════════════════════════
-
 class AuthorityTier:
-    """Classification of external authority epistemic weight.
+    """Epistemic weight of an external authority.
 
-    Tier 1: Primary data custodian — has direct access to underlying
-            data that ISI derives from. Override is mandatory.
-    Tier 2: Authoritative secondary — recognized international body
-            with strong empirical basis. Override is recommended.
-    Tier 3: Supporting reference — useful for validation but not
+    Tier 1: Primary data custodian with direct access to the data ISI
+            derives from. Override is mandatory.
+    Tier 2: Recognized international body with a strong empirical
+            basis. Override is recommended.
+    Tier 3: Supporting reference, useful for validation but not
             authoritative enough to override. Flag only.
     """
     TIER_1_PRIMARY = "TIER_1_PRIMARY"
@@ -64,7 +35,7 @@ VALID_AUTHORITY_TIERS = frozenset({
     AuthorityTier.TIER_3_SUPPORTING,
 })
 
-# Tier ordering — lower index = higher authority
+# Lower value means higher authority.
 AUTHORITY_TIER_ORDER: dict[str, int] = {
     AuthorityTier.TIER_1_PRIMARY: 0,
     AuthorityTier.TIER_2_AUTHORITATIVE: 1,
@@ -87,10 +58,6 @@ AUTHORITY_TIER_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# OVERRIDE PERMISSION — what an authority can override
-# ═══════════════════════════════════════════════════════════════════════════
-
 class OverridePermission:
     """What an external authority is permitted to override."""
     RANKING = "RANKING"                     # Can override ranking eligibility
@@ -112,10 +79,6 @@ VALID_OVERRIDE_PERMISSIONS = frozenset({
     OverridePermission.CLASSIFICATION,
 })
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# AUTHORITY REGISTRY — formal record of external authorities
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _authority_entry(
     *,
@@ -162,8 +125,6 @@ def _authority_entry(
         "url": url,
     }
 
-
-# ── Tier 1: Primary Data Custodians ──
 
 AUTHORITY_BIS = _authority_entry(
     authority_id="AUTH_BIS",
@@ -259,8 +220,6 @@ AUTHORITY_EUROSTAT = _authority_entry(
     ),
     url="https://ec.europa.eu/eurostat",
 )
-
-# ── Tier 2: Authoritative Secondary Sources ──
 
 AUTHORITY_IMF = _authority_entry(
     authority_id="AUTH_IMF",
@@ -470,10 +429,6 @@ AUTHORITY_UNCTAD = _authority_entry(
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# REGISTRY — all authorities in a list
-# ═══════════════════════════════════════════════════════════════════════════
-
 EXTERNAL_AUTHORITY_REGISTRY: list[dict[str, Any]] = [
     AUTHORITY_BIS,
     AUTHORITY_IEA,
@@ -489,7 +444,6 @@ EXTERNAL_AUTHORITY_REGISTRY: list[dict[str, Any]] = [
 
 
 def get_authority_by_id(authority_id: str) -> dict[str, Any] | None:
-    """Look up an authority by ID."""
     for auth in EXTERNAL_AUTHORITY_REGISTRY:
         if auth["authority_id"] == authority_id:
             return auth
@@ -497,7 +451,6 @@ def get_authority_by_id(authority_id: str) -> dict[str, Any] | None:
 
 
 def get_authorities_for_axis(axis_id: int) -> list[dict[str, Any]]:
-    """Get all authorities relevant to a specific ISI axis."""
     return [
         auth for auth in EXTERNAL_AUTHORITY_REGISTRY
         if axis_id in auth["relevant_axes"]
@@ -505,7 +458,6 @@ def get_authorities_for_axis(axis_id: int) -> list[dict[str, Any]]:
 
 
 def get_tier_1_authorities() -> list[dict[str, Any]]:
-    """Get all Tier 1 (primary data custodian) authorities."""
     return [
         auth for auth in EXTERNAL_AUTHORITY_REGISTRY
         if auth["tier"] == AuthorityTier.TIER_1_PRIMARY
@@ -515,7 +467,6 @@ def get_tier_1_authorities() -> list[dict[str, Any]]:
 def get_authorities_with_permission(
     permission: str,
 ) -> list[dict[str, Any]]:
-    """Get all authorities that have a specific override permission."""
     return [
         auth for auth in EXTERNAL_AUTHORITY_REGISTRY
         if permission in auth["override_permissions"]
@@ -533,7 +484,6 @@ def authority_outranks(
 
 
 def get_registry_summary() -> dict[str, Any]:
-    """Return a summary of the authority registry for export/docs."""
     tier_counts: dict[str, int] = {}
     for auth in EXTERNAL_AUTHORITY_REGISTRY:
         tier = auth["tier"]

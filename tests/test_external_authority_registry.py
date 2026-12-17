@@ -1,6 +1,4 @@
-"""
-tests/test_external_authority_registry.py — Tests for External Authority Registry (Section 2)
-"""
+"""Tests for the external authority registry."""
 
 from __future__ import annotations
 
@@ -25,8 +23,6 @@ from backend.epistemic_hierarchy import EpistemicLevel
 
 
 class TestAuthorityTier(unittest.TestCase):
-    """Authority tiers must be formally defined."""
-
     def test_exactly_three_tiers(self):
         self.assertEqual(len(VALID_AUTHORITY_TIERS), 3)
 
@@ -46,8 +42,6 @@ class TestAuthorityTier(unittest.TestCase):
 
 
 class TestOverridePermission(unittest.TestCase):
-    """Override permissions must be formally defined."""
-
     def test_at_least_five_permissions(self):
         self.assertGreaterEqual(len(VALID_OVERRIDE_PERMISSIONS), 5)
 
@@ -59,8 +53,6 @@ class TestOverridePermission(unittest.TestCase):
 
 
 class TestAuthorityRegistry(unittest.TestCase):
-    """The authority registry must be populated and valid."""
-
     def test_registry_has_10_authorities(self):
         self.assertEqual(len(EXTERNAL_AUTHORITY_REGISTRY), 10)
 
@@ -103,8 +95,6 @@ class TestAuthorityRegistry(unittest.TestCase):
 
 
 class TestSpecificAuthorities(unittest.TestCase):
-    """Specific authority entries must have correct properties."""
-
     def test_bis_is_tier_1(self):
         bis = get_authority_by_id("AUTH_BIS")
         self.assertIsNotNone(bis)
@@ -139,8 +129,6 @@ class TestSpecificAuthorities(unittest.TestCase):
 
 
 class TestGetAuthoritiesForAxis(unittest.TestCase):
-    """Axis-based authority lookup must work correctly."""
-
     def test_axis_1_has_authorities(self):
         auths = get_authorities_for_axis(1)
         self.assertGreater(len(auths), 0)
@@ -169,8 +157,6 @@ class TestGetAuthoritiesForAxis(unittest.TestCase):
 
 
 class TestGetTier1Authorities(unittest.TestCase):
-    """Tier 1 lookup must return only primaries."""
-
     def test_tier_1_includes_bis_iea_eurostat(self):
         tier_1 = get_tier_1_authorities()
         ids = [a["authority_id"] for a in tier_1]
@@ -185,8 +171,6 @@ class TestGetTier1Authorities(unittest.TestCase):
 
 
 class TestAuthorityOutranks(unittest.TestCase):
-    """authority_outranks must compare tiers correctly."""
-
     def test_tier_1_outranks_tier_2(self):
         bis = get_authority_by_id("AUTH_BIS")
         imf = get_authority_by_id("AUTH_IMF")
@@ -204,8 +188,6 @@ class TestAuthorityOutranks(unittest.TestCase):
 
 
 class TestGetAuthoritiesWithPermission(unittest.TestCase):
-    """Permission-based lookup must work."""
-
     def test_ranking_permission(self):
         auths = get_authorities_with_permission(OverridePermission.RANKING)
         self.assertGreater(len(auths), 0)
@@ -218,8 +200,6 @@ class TestGetAuthoritiesWithPermission(unittest.TestCase):
 
 
 class TestRegistrySummary(unittest.TestCase):
-    """Registry summary must be complete."""
-
     def test_summary_has_required_fields(self):
         summary = get_registry_summary()
         self.assertIn("n_authorities", summary)

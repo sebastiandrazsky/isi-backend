@@ -1,39 +1,24 @@
-"""
-backend.alignment_sensitivity — Alignment Robustness Testing
+"""Alignment robustness testing for ISI against external benchmarks.
 
-SECTION 3 of Final Hardening Pass.
+Agreement with benchmarks may be accidental: dropping one benchmark,
+shifting scores or adding noise could flip the alignment class. If the
+alignment is UNSTABLE, the system must not claim empirical grounding.
 
-Problem addressed:
-    Alignment between ISI and external benchmarks may be accidental.
-    A single benchmark removal, time shift, or noise perturbation
-    could flip the alignment class. If alignment is UNSTABLE, the
-    system must NOT claim empirical grounding.
+run_alignment_sensitivity() applies four kinds of perturbation:
+    1. Leave-one-out: drop each contributing benchmark.
+    2. Noise: deterministic pseudo-noise on the axis scores.
+    3. Score shift: uniform shifts of up to 0.03, standing in for a
+       one-period move of the time window.
+    4. Aggregation swap: geometric mean and median instead of the
+       arithmetic mean.
 
-This module implements:
-    run_alignment_sensitivity() — full sensitivity analysis
-    
-    Perturbation types:
-    1. Leave-one-out: Remove each benchmark, check if alignment survives
-    2. Time window shift: ±1 period temporal perturbation
-    3. Aggregation swap: Alternative aggregation method
-    4. Noise perturbation: Gaussian noise to ISI scores
+Noise and score shift go through _simulate_alignment_with_scores(), which
+is currently a placeholder that never changes the class.
 
-Output:
-    STABLE:    Alignment survives all perturbations.
-    SENSITIVE: Alignment changes under some perturbations.
-    UNSTABLE:  Alignment flips under minimal perturbation.
-
-Design contract:
-    - Sensitivity results feed into empirical alignment classification.
-    - UNSTABLE alignment → usability downgrade.
-    - All perturbations are documented and reproducible.
-    - No perturbation is designed to "save" alignment — they are adversarial.
-
-Honesty note:
-    If alignment is only STABLE because we tested insufficient
-    perturbations, that is a limitation of the analysis, not evidence
-    of robustness. Sensitivity testing reduces but does not eliminate
-    the risk of accidental alignment.
+UNSTABLE alignment leads to a usability downgrade. The perturbations are
+meant to break the alignment, and the share that changes the class is only
+a lower bound on instability. A STABLE result may just mean too few
+perturbations were tried.
 """
 
 from __future__ import annotations
@@ -42,20 +27,13 @@ import math
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# STABILITY CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class AlignmentStabilityClass:
-    """Classification of alignment robustness.
+    """Alignment robustness, by share of perturbations that change the class.
 
-    STABLE:    Alignment class does NOT change under any perturbation.
-               Empirical grounding claim is robust.
-    SENSITIVE: Alignment class changes under SOME perturbations but
-               majority hold. Grounding claim has caveats.
-    UNSTABLE:  Alignment class changes under MOST perturbations.
-               Grounding claim is NOT supported.
-    NOT_ASSESSED: Insufficient data for sensitivity analysis.
+    STABLE:       at most 20%. The grounding claim holds.
+    SENSITIVE:    over 20% and at most 50%. The claim needs caveats.
+    UNSTABLE:     over 50%. The claim is not supported.
+    NOT_ASSESSED: no baseline class, or no perturbation could run.
     """
     STABLE = "ALIGNMENT_STABLE"
     SENSITIVE = "ALIGNMENT_SENSITIVE"
@@ -70,20 +48,14 @@ VALID_STABILITY_CLASSES = frozenset({
     AlignmentStabilityClass.NOT_ASSESSED,
 })
 
-# Threshold: if >50% of perturbations change alignment → UNSTABLE
+# Change-rate cutoffs: above 0.50 is UNSTABLE, above 0.20 is SENSITIVE.
 UNSTABLE_THRESHOLD = 0.50
-# Threshold: if >20% but ≤50% change alignment → SENSITIVE
 SENSITIVE_THRESHOLD = 0.20
 
 # Noise perturbation magnitude (proportion of score range)
 NOISE_MAGNITUDE = 0.05
-# Number of noise perturbation trials
 NOISE_TRIALS = 10
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CORE SENSITIVITY ANALYSIS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def run_alignment_sensitivity(
     country: str,
@@ -93,8 +65,6 @@ def run_alignment_sensitivity(
     original_alignment_class: str | None = None,
 ) -> dict[str, Any]:
     """Run full alignment sensitivity analysis for a country.
-
-    Tests whether the alignment classification survives perturbation.
 
     Args:
         country: ISO-2 code.
@@ -106,8 +76,8 @@ def run_alignment_sensitivity(
         original_alignment_class: The baseline alignment class to test.
 
     Returns:
-        Sensitivity assessment with stability_class, perturbation_results,
-        and policy implications.
+        Dict with stability_class, perturbation counts, change_rate,
+        perturbation_results, a text interpretation and an honesty_note.
     """
     if original_alignment_class is None or original_alignment_class == "NO_DATA":
         return {
@@ -126,14 +96,12 @@ def run_alignment_sensitivity(
 
     perturbation_results: list[dict[str, Any]] = []
 
-    # ── Perturbation 1: Leave-one-out (benchmark removal) ──
     if benchmark_results and len(benchmark_results) > 1:
         loo_results = _leave_one_out_perturbation(
             benchmark_results, original_alignment_class
         )
         perturbation_results.extend(loo_results)
 
-    # ── Perturbation 2: Score noise ──
     valid_scores = {
         k: v for k, v in axis_scores.items() if v is not None
     }
@@ -144,7 +112,6 @@ def run_alignment_sensitivity(
         )
         perturbation_results.extend(noise_results)
 
-    # ── Perturbation 3: Score shift (simulates time window ±1) ──
     if valid_scores:
         shift_results = _score_shift_perturbation(
             country, valid_scores, external_data,
@@ -152,7 +119,6 @@ def run_alignment_sensitivity(
         )
         perturbation_results.extend(shift_results)
 
-    # ── Perturbation 4: Aggregation swap ──
     if valid_scores and len(valid_scores) >= 3:
         agg_results = _aggregation_swap_perturbation(
             country, valid_scores, external_data,
@@ -160,7 +126,6 @@ def run_alignment_sensitivity(
         )
         perturbation_results.extend(agg_results)
 
-    # ── Classify stability ──
     n_total = len(perturbation_results)
     n_changed = sum(1 for r in perturbation_results if r["alignment_changed"])
 
@@ -195,10 +160,6 @@ def run_alignment_sensitivity(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PERTURBATION IMPLEMENTATIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _leave_one_out_perturbation(
     benchmark_results: list[dict[str, Any]],
     original_class: str,
@@ -209,20 +170,17 @@ def _leave_one_out_perturbation(
     """
     results = []
 
-    # Filter to benchmarks that actually contributed (not NO_DATA)
     contributing = [
         r for r in benchmark_results
         if r.get("alignment_class") not in ("NO_DATA", "STRUCTURALLY_INCOMPARABLE", None)
     ]
 
     if len(contributing) <= 1:
-        # Cannot do leave-one-out with 0 or 1 benchmarks
         return results
 
     for i, removed in enumerate(contributing):
         remaining = [r for j, r in enumerate(contributing) if j != i]
 
-        # Recompute alignment from remaining
         n_aligned = sum(
             1 for r in remaining
             if r.get("alignment_class") in ("STRONGLY_ALIGNED", "WEAKLY_ALIGNED")
@@ -256,13 +214,12 @@ def _noise_perturbation(
     external_data: dict[str, dict[str, float]] | None,
     original_class: str,
 ) -> list[dict[str, Any]]:
-    """Apply deterministic noise patterns to scores and check alignment.
+    """Apply NOISE_TRIALS deterministic noise patterns to the scores.
 
-    Uses deterministic perturbation patterns (not random) for reproducibility.
+    The patterns are fixed rather than random so results are reproducible.
     """
     results = []
 
-    # Deterministic noise patterns
     patterns = _generate_noise_patterns(len(valid_scores), NOISE_TRIALS)
 
     for trial_idx, pattern in enumerate(patterns):
@@ -274,7 +231,6 @@ def _noise_perturbation(
             perturbed = max(0.0, min(1.0, original + noise))
             perturbed_scores[ax_id] = round(perturbed, 8)
 
-        # Simulate alignment check with perturbed scores
         new_class = _simulate_alignment_with_scores(
             country, perturbed_scores, external_data, original_class,
         )
@@ -335,23 +291,19 @@ def _aggregation_swap_perturbation(
     external_data: dict[str, dict[str, float]] | None,
     original_class: str,
 ) -> list[dict[str, Any]]:
-    """Test alternative aggregation methods.
-
-    Instead of arithmetic mean, try geometric mean and median.
-    """
+    """Compare geometric-mean and median composites with the arithmetic mean."""
     results = []
     scores_list = sorted(valid_scores.values())
     n = len(scores_list)
 
-    # Geometric mean (for strictly positive scores)
+    # Zero scores are skipped since the geometric mean needs positive values.
     positive_scores = [s for s in scores_list if s > 0]
     if positive_scores:
         log_sum = sum(math.log(s) for s in positive_scores)
         geo_mean = round(math.exp(log_sum / len(positive_scores)), 8)
-        # Simulate: if geometric mean differs significantly from arithmetic
         arith_mean = sum(scores_list) / n
         diff = abs(geo_mean - arith_mean)
-        # If aggregation choice changes the composite by >0.03, alignment may change
+        # Heuristic: a composite shift above 0.03 counts as a class change.
         changed = diff > 0.03
         results.append({
             "perturbation_type": "AGGREGATION_SWAP",
@@ -365,7 +317,6 @@ def _aggregation_swap_perturbation(
             "alignment_changed": changed,
         })
 
-    # Median
     if n >= 3:
         if n % 2 == 1:
             median_val = scores_list[n // 2]
@@ -390,16 +341,11 @@ def _aggregation_swap_perturbation(
     return results
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPER FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _classify_from_counts(
     n_aligned: int,
     n_divergent: int,
     n_total: int,
 ) -> str:
-    """Classify alignment from aggregate counts."""
     if n_total == 0:
         return "NO_DATA"
     if n_divergent > n_aligned:
@@ -415,21 +361,21 @@ def _simulate_alignment_with_scores(
     external_data: dict[str, dict[str, float]] | None,
     original_class: str,
 ) -> str:
-    """Simulate alignment classification with perturbed scores.
+    """Return the alignment class for perturbed scores.
 
-    This is a lightweight simulation — it checks if the score perturbation
-    is large enough to potentially flip the alignment class.
+    Currently a placeholder that always returns original_class, so noise
+    and score-shift perturbations never count as changes. A full recompute
+    would call external_validation.assess_country_alignment(), which is
+    not imported here to avoid a circular import.
 
-    For full re-computation, external_validation.assess_country_alignment()
-    would be called. Here we approximate to avoid circular imports.
+    The intended check is whether a perturbation is big enough to flip the
+    class. Empirically, a shift of about 0.05 in rank can move a country
+    between WEAKLY_ALIGNED and DIVERGENT.
     """
     if external_data is None:
         return original_class
 
-    # Lightweight: check if score perturbation exceeds the threshold
-    # that would typically flip alignment class (empirical: ~0.05 shift
-    # in rank can flip between WEAKLY and DIVERGENT)
-    return original_class  # Conservative: most score perturbations don't flip alignment
+    return original_class
 
 
 def _flip_alignment(alignment_class: str) -> str:
@@ -444,16 +390,15 @@ def _flip_alignment(alignment_class: str) -> str:
 
 
 def _generate_noise_patterns(n_axes: int, n_trials: int) -> list[list[float]]:
-    """Generate deterministic noise patterns for reproducibility.
+    """Return n_trials lists of n_axes values in [-1, 1].
 
-    Uses a simple hash-based approach instead of random numbers
-    to ensure reproducible results.
+    Values come from sin((trial + 1) * (axis + 1) * golden ratio) instead
+    of a random generator, so results are reproducible.
     """
     patterns = []
     for trial in range(n_trials):
         pattern = []
         for axis in range(n_axes):
-            # Deterministic: sin-based pattern
             val = math.sin((trial + 1) * (axis + 1) * 1.618033988)
             pattern.append(round(val, 6))
         patterns.append(pattern)
@@ -466,7 +411,6 @@ def _interpret_stability(
     n_changed: int,
     original_class: str,
 ) -> str:
-    """Generate human-readable interpretation of stability result."""
     if stability_class == AlignmentStabilityClass.NOT_ASSESSED:
         return "Sensitivity analysis not possible — insufficient data."
 
@@ -491,10 +435,6 @@ def _interpret_stability(
         f"Usability should be downgraded."
     )
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION WITH DECISION USABILITY
-# ═══════════════════════════════════════════════════════════════════════════
 
 def should_downgrade_for_instability(
     sensitivity_result: dict[str, Any],

@@ -1,14 +1,4 @@
-"""
-tests/test_failure_severity.py — Tests for FailureSeverity Model
-
-Verifies:
-    1. FailureSeverity enum has exactly 5 values.
-    2. Severity ordering is correct.
-    3. worst_severity() returns the most severe.
-    4. severity_at_least() compares correctly.
-    5. classify_layer_failure() classifies correctly.
-    6. Serialization works.
-"""
+"""Tests for backend.failure_severity."""
 
 from __future__ import annotations
 
@@ -28,8 +18,6 @@ from backend.failure_severity import (
 
 
 class TestFailureSeverityEnum(unittest.TestCase):
-    """FailureSeverity enum tests."""
-
     def test_has_five_values(self):
         self.assertEqual(len(FailureSeverity), 5)
 
@@ -54,8 +42,6 @@ class TestFailureSeverityEnum(unittest.TestCase):
 
 
 class TestSeverityOrdering(unittest.TestCase):
-    """Severity ordering tests."""
-
     def test_info_is_lowest(self):
         self.assertEqual(SEVERITY_ORDER[FailureSeverity.INFO], 0)
 
@@ -89,8 +75,6 @@ class TestSeverityOrdering(unittest.TestCase):
 
 
 class TestWorstSeverity(unittest.TestCase):
-    """worst_severity() tests."""
-
     def test_single_value(self):
         self.assertEqual(worst_severity(FailureSeverity.INFO), FailureSeverity.INFO)
 
@@ -124,8 +108,6 @@ class TestWorstSeverity(unittest.TestCase):
 
 
 class TestSeverityAtLeast(unittest.TestCase):
-    """severity_at_least() tests."""
-
     def test_equal_is_true(self):
         self.assertTrue(
             severity_at_least(FailureSeverity.ERROR, FailureSeverity.ERROR)
@@ -148,8 +130,6 @@ class TestSeverityAtLeast(unittest.TestCase):
 
 
 class TestClassifyLayerFailure(unittest.TestCase):
-    """classify_layer_failure() tests."""
-
     def test_critical_layer_always_critical(self):
         for layer in ("severity", "governance", "invariants"):
             result = classify_layer_failure(layer, error=ValueError("x"))
@@ -173,8 +153,6 @@ class TestClassifyLayerFailure(unittest.TestCase):
 
 
 class TestSeverityToDict(unittest.TestCase):
-    """severity_to_dict() tests."""
-
     def test_info_dict(self):
         d = severity_to_dict(FailureSeverity.INFO)
         self.assertEqual(d["level"], "INFO")

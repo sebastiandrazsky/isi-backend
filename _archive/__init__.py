@@ -1,10 +1,7 @@
 """
-_archive — INERT. No code in this directory may be imported or executed.
+Legacy code from ISI v0.1 and earlier, kept for reference only.
 
-All files here are quarantined legacy code from ISI v0.1 and earlier.
-They are retained for historical reference ONLY.
-
-If you are importing from _archive, you have a bug.
+Nothing here may be imported or run. Importing this package raises ImportError.
 """
 
 raise ImportError(

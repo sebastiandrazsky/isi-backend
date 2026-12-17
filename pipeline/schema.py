@@ -1,8 +1,4 @@
-"""
-pipeline.schema — Canonical data schema for the ISI ingestion pipeline.
-
-ALL axes MUST output data conforming to this schema.
-No exceptions. No alternative formats. No silent degradation.
+"""Canonical bilateral data schema that every ISI axis outputs.
 
 The canonical row is:
     reporter: ISO-2 country code (the country whose dependency is measured)
@@ -12,7 +8,7 @@ The canonical row is:
     source:   string (upstream data source identifier)
     axis:     string (ISI axis slug)
 
-Additional context fields are permitted but MUST NOT replace these 6.
+Extra context fields are allowed but never replace these six.
 """
 
 from __future__ import annotations
@@ -28,16 +24,11 @@ from typing import Any, Iterator
 from pipeline.status import ValidationStatus
 
 
-# ---------------------------------------------------------------------------
-# Canonical record — the atomic unit of bilateral data
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True, slots=True)
 class BilateralRecord:
-    """One bilateral observation: reporter→partner flow for a given axis/year.
+    """One reporter-to-partner observation for a given axis and year.
 
-    This is the canonical schema. ALL ingestion modules must produce
-    instances of this class. ALL validation operates on lists of these.
+    Every ingest module produces these, and validation runs on lists of them.
     """
     reporter: str       # ISO-2 code
     partner: str        # ISO-2 code
@@ -46,7 +37,7 @@ class BilateralRecord:
     source: str         # source identifier (e.g., "imf_cpis", "bis_lbs")
     axis: str           # axis slug (e.g., "financial", "energy")
 
-    # Optional context fields — NEVER replace the 6 canonical fields
+    # Optional context; never a substitute for the six fields above.
     product_code: str | None = None    # HS code, CPIS indicator, etc.
     product_desc: str | None = None    # human-readable product name
     unit: str = "USD_MN"               # value unit
@@ -74,15 +65,11 @@ class BilateralRecord:
         return asdict(self)
 
 
-# ---------------------------------------------------------------------------
-# Dataset — a collection of bilateral records with metadata
-# ---------------------------------------------------------------------------
-
 @dataclass
 class BilateralDataset:
-    """A validated collection of BilateralRecords for one reporter/axis.
+    """BilateralRecords for one reporter, axis and source.
 
-    This is the unit of staging/validation/export.
+    This is the unit that gets staged, validated and exported.
     """
     reporter: str
     axis: str
@@ -90,7 +77,7 @@ class BilateralDataset:
     year_range: tuple[int, int]
     records: list[BilateralRecord] = field(default_factory=list)
 
-    # Metadata fields (populated during validation)
+    # Filled in by compute_metadata() and by validation.
     n_partners: int = 0
     total_value: float = 0.0
     partners: list[str] = field(default_factory=list)
@@ -119,14 +106,14 @@ class BilateralDataset:
         self.records.append(record)
 
     def compute_metadata(self) -> None:
-        """Compute summary metadata from records."""
+        """Set n_partners, total_value, partners and data_hash."""
         self.n_partners = len(set(r.partner for r in self.records))
         self.total_value = sum(r.value for r in self.records)
         self.partners = sorted(set(r.partner for r in self.records))
         self._compute_hash()
 
     def _compute_hash(self) -> None:
-        """Compute deterministic hash of all record values for auditability."""
+        """SHA-256 over the canonical fields, in reporter/partner/year order."""
         hasher = hashlib.sha256()
         for r in sorted(self.records, key=lambda x: (x.reporter, x.partner, x.year)):
             row_str = f"{r.reporter}|{r.partner}|{r.value}|{r.year}|{r.source}|{r.axis}"
@@ -134,7 +121,7 @@ class BilateralDataset:
         self.data_hash = hasher.hexdigest()
 
     def to_csv(self, path: Path) -> Path:
-        """Export to canonical CSV format."""
+        """Write records as canonical CSV, largest value first."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
@@ -151,15 +138,14 @@ class BilateralDataset:
         return path
 
     def to_metadata_json(self, path: Path) -> Path:
-        """Export metadata as JSON for audit trail.
+        """Write dataset metadata as JSON for the audit trail.
 
-        Includes interpretation_caveats — mandatory disclaimers about
-        what the data does and does NOT represent. Every downstream
-        consumer MUST read these before using the data.
+        The output includes interpretation_caveats: disclaimers about what the
+        values do and do not represent, which downstream users should read
+        before using the data.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Load axis-level constraints from AXIS_REGISTRY
         axis_constraints: dict[str, Any] = {}
         interpretation_caveats: list[str] = []
         try:
@@ -177,7 +163,6 @@ class BilateralDataset:
                         "window_semantics": info.get("window_semantics", ""),
                         "temporal_sensitivity": info.get("temporal_sensitivity", "unknown"),
                     }
-                    # Build caveats list
                     if info.get("interpretation_note"):
                         interpretation_caveats.append(info["interpretation_note"])
                     if info.get("exclusions"):
@@ -243,10 +228,6 @@ class BilateralDataset:
             for p, v in sorted_partners[:n]
         ]
 
-
-# ---------------------------------------------------------------------------
-# Ingestion manifest — tracks what was ingested and when
-# ---------------------------------------------------------------------------
 
 @dataclass
 class IngestionManifest:

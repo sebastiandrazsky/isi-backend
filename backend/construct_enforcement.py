@@ -1,36 +1,11 @@
-"""
-backend.construct_enforcement — Construct Validity Enforcement Engine
+"""Construct validity enforcement for ISI axes.
 
-SECTION 1 of Final Hardening Pass.
-
-Problem addressed:
-    The system detects construct substitution (axis 6 logistics using
-    Comtrade trade data instead of actual logistics metrics) but does
-    NOT enforce consequences. An axis using CONSTRUCT_SUBSTITUTION can
-    still contribute fully to the composite score, making the output
-    look stronger than it is.
-
-This module enforces:
-    - Axes with CONSTRUCT_SUBSTITUTION are CAPPED or EXCLUDED from
-      composite calculation.
-    - Axes with INVALID construct validity are REMOVED from composite.
-    - All enforcement decisions are logged with explicit rule_ids.
-    - Enforcement results propagate to governance and usability.
-
-Design contract:
-    - VALID: Axis construct is genuine. Full contribution to composite.
-    - DEGRADED: Axis uses construct substitution. Contribution CAPPED.
-    - INVALID: Axis construct is structurally incompatible AND no
-      external validation alignment. EXCLUDED from composite.
-    - Every decision has a rule_id and is machine-readable.
-    - No silent pass-through of invalid constructs.
-
-Honesty note:
-    Construct substitution is NOT the same as "low quality data."
-    It means the MEASUREMENT ITSELF does not capture what the axis
-    label claims. This is a structural issue, not a data issue.
-    Degrading or excluding these axes is epistemically honest —
-    it prevents the composite from being a weighted lie.
+Some axes measure a proxy instead of the construct their label names (for
+example, axis 6 logistics for non-EU countries uses Comtrade trade data).
+That is a measurement problem, not a data-quality one. At full weight such
+an axis would make the composite look better supported than it is, so it
+gets a capped weight or is excluded. Each decision records the rule_ids
+(CE-001 to CE-004) that produced it.
 """
 
 from __future__ import annotations
@@ -38,19 +13,14 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONSTRUCT VALIDITY CLASSES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ConstructValidityClass:
     """Classification of axis construct validity.
 
     VALID:    Axis measures what it claims. Full composite contribution.
     DEGRADED: Axis uses construct substitution (proxy, not genuine measurement).
               Contribution capped at DEGRADED_WEIGHT_CAP.
-    INVALID:  Axis construct is structurally incompatible with the axis label
-              AND external validation shows DIVERGENT or NO_DATA.
-              Excluded from composite entirely.
+    INVALID:  Substituted construct or axis 6 proxy with DIVERGENT external
+              alignment, or no data at all. Excluded from composite entirely.
     """
     VALID = "CONSTRUCT_VALID"
     DEGRADED = "CONSTRUCT_DEGRADED"
@@ -63,19 +33,12 @@ VALID_CONSTRUCT_CLASSES = frozenset({
     ConstructValidityClass.INVALID,
 })
 
-# Weight cap for DEGRADED axes in composite calculation.
-# A degraded axis contributes at most this fraction of its weight.
-# Rationale: construct substitution means the axis captures SOMETHING
-# related but not the stated construct. 50% is a generous cap.
+# Fraction of its composite weight a DEGRADED axis keeps. A substituted
+# construct still measures something related, so it is capped, not dropped.
 DEGRADED_WEIGHT_CAP = 0.50
 
-# Minimum number of VALID axes required for a defensible composite.
 MIN_VALID_AXES_FOR_COMPOSITE = 3
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CONSTRUCT ENFORCEMENT RULES
-# ═══════════════════════════════════════════════════════════════════════════
 
 CONSTRUCT_ENFORCEMENT_RULES: list[dict[str, str]] = [
     {
@@ -132,10 +95,6 @@ CONSTRUCT_ENFORCEMENT_RULES: list[dict[str, str]] = [
 ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CORE ENFORCEMENT FUNCTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def enforce_construct_validity(
     axis_id: int,
     readiness_level: str,
@@ -159,11 +118,10 @@ def enforce_construct_validity(
     applied_rules: list[str] = []
     reasons: list[str] = []
 
-    # Default: VALID
     validity_class = ConstructValidityClass.VALID
     weight_factor = 1.0
 
-    # ── Rule CE-001: Construct substitution degrades ──
+    # CE-001: construct substitution degrades the axis.
     if readiness_level == "CONSTRUCT_SUBSTITUTION":
         validity_class = ConstructValidityClass.DEGRADED
         weight_factor = DEGRADED_WEIGHT_CAP
@@ -173,7 +131,7 @@ def enforce_construct_validity(
             f"does not match axis label. Weight capped at {DEGRADED_WEIGHT_CAP}."
         )
 
-        # ── Rule CE-002: DIVERGENT alignment → INVALID ──
+        # CE-002: with DIVERGENT external alignment it is INVALID.
         if external_alignment_class == "DIVERGENT":
             validity_class = ConstructValidityClass.INVALID
             weight_factor = 0.0
@@ -183,7 +141,7 @@ def enforce_construct_validity(
                 f"external alignment → INVALID. Excluded from composite."
             )
 
-    # ── Rule CE-003: Logistics proxy requires alignment evidence ──
+    # CE-003: a logistics proxy needs alignment evidence.
     if axis_id == 6 and is_proxy:
         aligned_classes = {"STRONGLY_ALIGNED", "WEAKLY_ALIGNED"}
         if external_alignment_class not in aligned_classes:
@@ -210,7 +168,7 @@ def enforce_construct_validity(
                     f"stronger evidence."
                 )
 
-    # NOT_AVAILABLE → INVALID always
+    # No data makes the axis INVALID regardless of the rules above.
     if readiness_level == "NOT_AVAILABLE":
         validity_class = ConstructValidityClass.INVALID
         weight_factor = 0.0
@@ -242,7 +200,7 @@ def enforce_all_axes(
     """Enforce construct validity across all 6 axes for a country.
 
     Args:
-        readiness_matrix: Output of build_axis_readiness_matrix() — list of
+        readiness_matrix: Output of build_axis_readiness_matrix(), a list of
             per-axis readiness dicts with fields: axis_id, readiness_level,
             construct_substitution, proxy_used.
         axis_alignment_map: {axis_id: alignment_class} from external
@@ -269,7 +227,6 @@ def enforce_all_axes(
         )
         per_axis.append(result)
 
-    # Aggregate
     n_valid = sum(1 for r in per_axis if r["construct_validity_class"] == ConstructValidityClass.VALID)
     n_degraded = sum(1 for r in per_axis if r["construct_validity_class"] == ConstructValidityClass.DEGRADED)
     n_invalid = sum(1 for r in per_axis if r["construct_validity_class"] == ConstructValidityClass.INVALID)
@@ -280,7 +237,6 @@ def enforce_all_axes(
     if not composite_producible:
         blocked_rules.append("CE-004")
 
-    # Effective weights for composite calculation
     effective_weights: dict[int, float] = {}
     for r in per_axis:
         effective_weights[r["axis_id"]] = r["weight_factor"]
@@ -386,17 +342,13 @@ def _raw_mean(axis_scores: dict[int, float | None]) -> float | None:
     return round(sum(valid) / len(valid), 8)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SHOULD_EXCLUDE_FROM_RANKING
-# ═══════════════════════════════════════════════════════════════════════════
-
 def should_exclude_from_ranking(
     enforcement_result: dict[str, Any],
 ) -> dict[str, Any]:
-    """Determine if construct enforcement requires ranking exclusion.
+    """Decide whether construct enforcement keeps a country out of rankings.
 
-    Countries whose composite is blocked by construct invalidity
-    MUST NOT appear in rankings.
+    A country is excluded when its composite is blocked (too few VALID
+    axes) or when 3 or more of its axes are INVALID.
     """
     blocked = not enforcement_result["composite_producible"]
     n_invalid = enforcement_result["n_invalid"]
@@ -424,15 +376,10 @@ def should_exclude_from_ranking(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# REGISTRY ACCESSORS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def get_construct_enforcement_rules() -> list[dict[str, str]]:
-    """Return the full construct enforcement rule registry."""
+    """Return a shallow copy of the rule registry."""
     return list(CONSTRUCT_ENFORCEMENT_RULES)
 
 
 def get_degraded_weight_cap() -> float:
-    """Return the current weight cap for DEGRADED axes."""
     return DEGRADED_WEIGHT_CAP

@@ -1,8 +1,7 @@
 """
-Derivation logic: ranking, summary statistics, correlations, axis drivers.
+Ranking, summary statistics, correlations and axis drivers.
 
-All computations use float64 (Python native float).
-Derived stats stored at full precision; presentation formatting is in render.py.
+Values stay at full float precision. Rounding for display happens in render.py.
 """
 
 from __future__ import annotations
@@ -22,31 +21,20 @@ from .constants import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Types
-# ---------------------------------------------------------------------------
-
 CountryRecord = dict[str, Any]
 
 
-# ---------------------------------------------------------------------------
-# Ranking
-# ---------------------------------------------------------------------------
-
 def compute_ranking(isi_data: dict[str, Any]) -> list[CountryRecord]:
     """
-    Build ranked country list from isi.json data.
+    Rank the countries in isi.json, highest isi_composite first.
 
-    Ranking: descending by isi_composite (highest = rank 1).
-    Ties broken alphabetically by country code.
-
-    Returns list of dicts with all ISI_COUNTRIES_COLUMNS fields.
+    Ties go to the alphabetically earlier country code. Each record has
+    every ISI_COUNTRIES_COLUMNS field.
     """
     countries = isi_data["countries"]
     version = isi_data.get("version", "v1.0")
     window = isi_data.get("window", "")
 
-    # Sort: descending composite, then ascending country code for ties
     sorted_countries = sorted(
         countries,
         key=lambda c: (-c["isi_composite"], c["country"]),
@@ -76,10 +64,6 @@ def compute_ranking(isi_data: dict[str, Any]) -> list[CountryRecord]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Summary statistics
-# ---------------------------------------------------------------------------
-
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values)
 
@@ -107,7 +91,7 @@ def _median(values: list[float]) -> float:
 
 def _percentile(values: list[float], p: float) -> float:
     """
-    Compute percentile using linear interpolation (numpy-compatible 'linear' method).
+    Percentile by linear interpolation, matching numpy's 'linear' method.
     p is in [0, 100].
     """
     s = sorted(values)
@@ -127,9 +111,8 @@ def compute_summary_stats(
     isi_json_stats: dict[str, float],
 ) -> dict[str, Any]:
     """
-    Compute summary statistics for EU-27 ISI composite scores.
-
-    Returns dict with stats + validation against isi.json statistics.
+    Summary statistics of the composite scores, plus a check of min, max
+    and mean against the statistics block in isi.json (tolerance 1e-8).
     """
     composites = [r["isi_composite"] for r in ranked]
 
@@ -148,7 +131,6 @@ def compute_summary_stats(
         "p90": _percentile(composites, 90),
     }
 
-    # Validation against isi.json
     validation: dict[str, Any] = {}
     tolerance = 1e-8
 
@@ -180,12 +162,7 @@ def compute_summary_stats(
     }
 
 
-# ---------------------------------------------------------------------------
-# Per-axis summary statistics
-# ---------------------------------------------------------------------------
-
 def compute_per_axis_stats(ranked: list[CountryRecord]) -> dict[str, dict[str, float]]:
-    """Compute summary stats per axis across EU-27."""
     result: dict[str, dict[str, float]] = {}
     for axis_key in AXIS_ISI_KEYS:
         values = [r[axis_key] for r in ranked]
@@ -199,18 +176,14 @@ def compute_per_axis_stats(ranked: list[CountryRecord]) -> dict[str, dict[str, f
     return result
 
 
-# ---------------------------------------------------------------------------
-# Axis drivers
-# ---------------------------------------------------------------------------
-
 def compute_axis_drivers(ranked: list[CountryRecord]) -> list[dict[str, Any]]:
     """
-    For each country, identify max and second-max axis, and concentration profile type.
+    Find each country's two highest axes and its concentration profile.
 
-    Profile type:
-        'single-spike' if max_axis_score >= mean(axis_scores) + k * std(axis_scores)
-        'broad-based' otherwise
-    where k = SPIKE_THRESHOLD_K (1.0).
+    The profile is 'single-spike' if
+        max_axis_score >= mean(axis_scores) + k * std(axis_scores)
+    and 'broad-based' otherwise. k is SPIKE_THRESHOLD_K and std is the
+    population standard deviation.
     """
     result: list[dict[str, Any]] = []
 
@@ -219,7 +192,7 @@ def compute_axis_drivers(ranked: list[CountryRecord]) -> list[dict[str, Any]]:
         for i, key in enumerate(AXIS_ISI_KEYS):
             axis_scores.append((AXIS_SLUGS[i], r[key]))
 
-        # Sort by score descending, then by slug ascending for tie-break
+        # Equal scores go to the alphabetically earlier slug.
         axis_scores.sort(key=lambda x: (-x[1], x[0]))
 
         max_axis = axis_scores[0][0]
@@ -253,12 +226,11 @@ def compute_axis_drivers(ranked: list[CountryRecord]) -> list[dict[str, Any]]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Pearson correlation
-# ---------------------------------------------------------------------------
-
 def _pearson(x: list[float], y: list[float]) -> float:
-    """Compute Pearson correlation coefficient."""
+    """
+    Pearson r with population moments. Returns 0.0 for fewer than two
+    points or a constant series.
+    """
     n = len(x)
     if n < 2:
         return 0.0
@@ -274,7 +246,8 @@ def _pearson(x: list[float], y: list[float]) -> float:
 
 def compute_correlation_matrix(ranked: list[CountryRecord]) -> dict[str, Any]:
     """
-    Compute Pearson correlation matrix across 6 axes using EU-27 data.
+    Pearson correlation matrix of the six axes across EU-27. The pairs
+    list has each axis pair once, sorted by |r| descending.
 
     Returns:
         {
@@ -283,7 +256,6 @@ def compute_correlation_matrix(ranked: list[CountryRecord]) -> dict[str, Any]:
             "pairs": [{"axis_a": ..., "axis_b": ..., "r": ...}, ...]
         }
     """
-    # Extract axis vectors
     vectors: dict[str, list[float]] = {}
     for key in AXIS_ISI_KEYS:
         vectors[key] = [r[key] for r in ranked]
@@ -313,14 +285,7 @@ def compute_correlation_matrix(ranked: list[CountryRecord]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Distribution data
-# ---------------------------------------------------------------------------
-
 def compute_distribution_vectors(ranked: list[CountryRecord]) -> dict[str, Any]:
-    """
-    Extract distribution data for figures.
-    """
     composites = [r["isi_composite"] for r in ranked]
 
     axis_distributions: dict[str, list[float]] = {}
@@ -337,19 +302,14 @@ def compute_distribution_vectors(ranked: list[CountryRecord]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Country pages (appendix data)
-# ---------------------------------------------------------------------------
-
 def build_country_page(
     country_snapshot: dict[str, Any],
     country_v01: dict[str, Any] | None,
     rank: int,
 ) -> dict[str, Any]:
     """
-    Build per-country appendix data bundle.
-
-    Uses snapshot for authoritative scores, v01 for audit data if available.
+    Build one country's appendix record. Scores come from the snapshot;
+    audit fields come from the v01 file when there is one.
     """
     page: dict[str, Any] = {
         "country": country_snapshot["country"],
@@ -363,7 +323,6 @@ def build_country_page(
         "axes": [],
     }
 
-    # Build axis data — use v01 for audit details
     v01_axes: dict[int, dict[str, Any]] = {}
     if country_v01 is not None:
         for ax in country_v01.get("axes", []):
@@ -390,13 +349,8 @@ def build_country_page(
     return page
 
 
-# Need this import at module level for build_country_page
 from .constants import AXIS_FULL_NAMES  # noqa: E402
 
-
-# ---------------------------------------------------------------------------
-# Validation
-# ---------------------------------------------------------------------------
 
 def validate_data(
     ranked: list[CountryRecord],
@@ -404,9 +358,7 @@ def validate_data(
     summary_stats: dict[str, Any],
     country_snapshots: dict[str, dict[str, Any]],
 ) -> list[str]:
-    """
-    Run all validation checks. Returns list of report lines.
-    """
+    """Run the validation checks and return them as markdown report lines."""
     lines: list[str] = []
     pass_count = 0
     fail_count = 0
@@ -423,14 +375,12 @@ def validate_data(
             line += f": {detail}"
         lines.append(line)
 
-    # 1. EU-27 count
     check(
         "EU-27 country count = 27",
         len(ranked) == 27,
         f"got {len(ranked)}",
     )
 
-    # 2. Complete count
     complete_count = sum(1 for r in ranked if r["complete"])
     expected_complete = isi_data.get("countries_complete", 27)
     check(
@@ -439,7 +389,6 @@ def validate_data(
         f"computed={complete_count}, expected={expected_complete}",
     )
 
-    # 3. Stats validation
     for stat_name in ("min", "max", "mean"):
         v = summary_stats["validation_vs_isi_json"].get(stat_name, {})
         ok = v.get("pass", False)
@@ -450,7 +399,6 @@ def validate_data(
             f"diff={diff:.2e}, computed={v.get('computed')}, expected={v.get('expected')}",
         )
 
-    # 4. Ranking tie-break
     for i in range(len(ranked) - 1):
         a, b = ranked[i], ranked[i + 1]
         if a["isi_composite"] == b["isi_composite"]:
@@ -461,7 +409,6 @@ def validate_data(
             )
     check("Ranking tie-break logic applied", True, "descending composite, alphabetical for ties")
 
-    # 5. All axis scores in [0, 1]
     out_of_range: list[str] = []
     for r in ranked:
         for key in AXIS_ISI_KEYS:
@@ -474,7 +421,6 @@ def validate_data(
         f"{len(out_of_range)} violations" if out_of_range else "all 162 values valid",
     )
 
-    # 6. Countries with score == 1.0
     max_scores: list[str] = []
     for r in ranked:
         for key in AXIS_ISI_KEYS:
@@ -486,7 +432,6 @@ def validate_data(
         f"{len(max_scores)} instances: {', '.join(max_scores)}" if max_scores else "none",
     )
 
-    # 7. Valid axis slugs
     seen_slugs: set[str] = set()
     for code, snap in country_snapshots.items():
         for ax in snap.get("axes", []):
@@ -499,7 +444,6 @@ def validate_data(
         else f"all slugs valid: {sorted(seen_slugs)}",
     )
 
-    # 8. Country codes match EU-27
     codes = {r["country"] for r in ranked}
     missing = EU27_CODES - codes
     extra = codes - EU27_CODES
@@ -509,8 +453,8 @@ def validate_data(
         f"missing: {sorted(missing)}, extra: {sorted(extra)}" if (missing or extra) else "exact match",
     )
 
-    # 9. No scope contamination keywords
-    # (check would apply to LaTeX prose — here we just note it)
+    # The scope keyword check needs the LaTeX prose, which this build does
+    # not have, so the report only records that it was deferred.
     lines.append("")
     lines.append("### Scope Guard")
     lines.append("- No LaTeX prose files present in this evidence pack build.")

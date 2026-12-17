@@ -1,29 +1,12 @@
-"""
-Tests for empirical alignment dimension, policy usability classification,
-and external validation integration into export_snapshot.py.
-
-Validates:
-- EmpiricalAlignmentClass constants
-- PolicyUsabilityClass constants
-- classify_empirical_alignment() logic
-- classify_policy_usability() combined dimension
-- classify_decision_usability() with external_validation_result
-- export_snapshot.py external_validation integration
-"""
+"""Tests for empirical alignment and policy usability classification in
+backend/eligibility.py, and their export in backend/export_snapshot.py."""
 
 from __future__ import annotations
 
 import pytest
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: EMPIRICAL ALIGNMENT CLASS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestEmpiricalAlignmentClass:
-    """Verify EmpiricalAlignmentClass constants and registry."""
-
     def test_all_classes_defined(self):
         from backend.eligibility import EmpiricalAlignmentClass
         assert hasattr(EmpiricalAlignmentClass, "EMPIRICALLY_GROUNDED")
@@ -46,18 +29,11 @@ class TestEmpiricalAlignmentClass:
                _EMPIRICAL_RANK[EmpiricalAlignmentClass.EMPIRICALLY_WEAK] < \
                _EMPIRICAL_RANK[EmpiricalAlignmentClass.EMPIRICALLY_MIXED] < \
                _EMPIRICAL_RANK[EmpiricalAlignmentClass.EMPIRICALLY_GROUNDED]
-        # NOT_EMPIRICALLY_ASSESSED is special — -1
+        # NOT_EMPIRICALLY_ASSESSED sits outside the ordering at -1.
         assert _EMPIRICAL_RANK[EmpiricalAlignmentClass.NOT_EMPIRICALLY_ASSESSED] == -1
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: POLICY USABILITY CLASS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestPolicyUsabilityClass:
-    """Verify PolicyUsabilityClass constants."""
-
     def test_all_classes_defined(self):
         from backend.eligibility import PolicyUsabilityClass
         assert hasattr(PolicyUsabilityClass, "SOUND_AND_ALIGNED")
@@ -78,14 +54,7 @@ class TestPolicyUsabilityClass:
         assert "INVALID" in PolicyUsabilityClass.INVALID_FOR_POLICY_USE
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: classify_empirical_alignment
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestClassifyEmpiricalAlignment:
-    """Test empirical alignment classification logic."""
-
     def test_none_input_returns_not_assessed(self):
         from backend.eligibility import (
             classify_empirical_alignment,
@@ -152,7 +121,7 @@ class TestClassifyEmpiricalAlignment:
             classify_empirical_alignment,
             EmpiricalAlignmentClass,
         )
-        # No axes aligned or divergent — just weak comparisons
+        # Axes were compared, but none is aligned or divergent.
         result = classify_empirical_alignment({
             "overall_alignment": "WEAKLY_ALIGNED",
             "n_axes_compared": 3,
@@ -173,14 +142,7 @@ class TestClassifyEmpiricalAlignment:
         assert len(result["interpretation"]) > 10
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: classify_policy_usability
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestClassifyPolicyUsability:
-    """Test combined structural + empirical usability logic."""
-
     def test_invalid_structural_always_invalid_policy(self):
         from backend.eligibility import (
             classify_policy_usability,
@@ -293,14 +255,7 @@ class TestClassifyPolicyUsability:
         assert result["empirical_class"] == EmpiricalAlignmentClass.EMPIRICALLY_GROUNDED
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: classify_decision_usability WITH external_validation_result
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestDecisionUsabilityWithEmpirical:
-    """Test classify_decision_usability with the new empirical dimension."""
-
     def _make_governance(self, tier="FULLY_COMPARABLE", n_high=6):
         return {
             "country": "DE",
@@ -326,7 +281,7 @@ class TestDecisionUsabilityWithEmpirical:
         gov = self._make_governance()
         result = classify_decision_usability("DE", governance_result=gov)
         assert "decision_usability_class" in result
-        # Should now also have empirical fields
+        # Empirical fields are filled even without an external result.
         assert "empirical_alignment_class" in result
         assert "policy_usability_class" in result
 
@@ -390,14 +345,7 @@ class TestDecisionUsabilityWithEmpirical:
         assert "policy_guidance" in result["policy_usability"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: EXPORT INTEGRATION
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestExportExternalValidation:
-    """Test export_snapshot.py external validation integration."""
-
     def test_compute_external_validation_wrapper(self):
         from backend.export_snapshot import _compute_external_validation
         all_scores = {ax: {"DE": 0.5} for ax in range(1, 7)}
@@ -409,7 +357,7 @@ class TestExportExternalValidation:
         from backend.export_snapshot import _compute_external_validation
         all_scores = {ax: {"FR": 0.5} for ax in range(1, 7)}
         result = _compute_external_validation("XX", all_scores)
-        # Should not raise, should return a valid dict
+        # An unknown country must not raise.
         assert isinstance(result, dict)
 
     def test_get_external_validation_status(self):
@@ -484,14 +432,7 @@ class TestExportExternalValidation:
             assert "empirical_grounding_answer" in ext
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: EDGE CASES & ORTHOGONALITY
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestEmpiricalOrthogonality:
-    """Verify empirical dimension is truly orthogonal to structural."""
-
     def test_all_structural_x_empirical_combinations_produce_valid_policy(self):
         from backend.eligibility import (
             classify_policy_usability,

@@ -1,38 +1,14 @@
-"""
-backend.falsification — External Contradiction Testing Framework
+"""Check ISI governance outputs against known facts about countries.
 
-LAYER 2: Compares ISI outputs against external benchmark datasets to
-identify where the system contradicts observable reality.
-
-This module implements:
-1. Benchmark dataset definitions with expected ISI-vs-external relationships
-2. Per-country divergence scoring (synthetic, from structural analysis)
-3. Falsification flags: CONSISTENT / TENSION / CONTRADICTION
-4. Integration hooks for governance and export layers
-
-Design contract:
-    - EXTERNAL benchmarks define what the world looks like independently of ISI
-    - ISI outputs are compared to those benchmarks
-    - Contradictions are surfaced, not hidden
-    - Until real external data is integrated, benchmarks use structural
-      predictions (e.g., "a major energy exporter should show low
-      import concentration on Axis 2")
-
-HONESTY NOTE: This module currently performs STRUCTURAL falsification
-(checking ISI logic against known country characteristics) rather than
-EMPIRICAL falsification (comparing ISI scores against external datasets).
-Structural falsification is necessary but not sufficient. Integration
-of real external data (IEA, EU CRM, SIPRI MILEX) is the next step.
+The checks are structural for now: governance tiers are compared with known
+exporter status, sanctions and EU data coverage. The empirical benchmarks
+(IEA, EU CRM, SIPRI MILEX, BIS CBS) are registered but not yet integrated.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FALSIFICATION FLAGS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class FalsificationFlag:
     """Per-country falsification assessment result."""
@@ -50,12 +26,8 @@ VALID_FLAGS = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# BENCHMARK DEFINITIONS
-# ═══════════════════════════════════════════════════════════════════════════
-# Each benchmark defines an external data source or structural prediction
-# that ISI outputs should be consistent with.
-
+# Each entry is an external data source or structural prediction that ISI
+# outputs should agree with.
 BENCHMARK_REGISTRY: list[dict[str, Any]] = [
     {
         "benchmark_id": "STRUCTURAL_PRODUCER_INVERSION",
@@ -178,17 +150,12 @@ BENCHMARK_REGISTRY: list[dict[str, Any]] = [
 ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# KNOWN COUNTRY STRUCTURAL FACTS
-# ═══════════════════════════════════════════════════════════════════════════
-# These are externally verifiable facts about countries that ISI outputs
-# must be consistent with. They serve as structural falsification inputs.
-
+# Externally verifiable country facts used as inputs to the structural checks.
 STRUCTURAL_FACTS: dict[str, dict[str, Any]] = {
     "US": {
         "known_exporter_axes": [2, 4, 5],
         "sanctions_active": False,
-        "cpis_participant": False,  # Partial — US reports to CPIS but not as fully as EU
+        "cpis_participant": False,  # Partial: the US reports to CPIS less fully than the EU.
         "bis_reporter": True,
         "expected_min_governance": "NON_COMPARABLE",
         "reason": "3 producer-inverted axes → structural disqualification",
@@ -251,7 +218,7 @@ STRUCTURAL_FACTS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Governance tier ordering for comparison
+# Higher rank means a more comparable governance tier.
 _TIER_ORDER = {
     "FULLY_COMPARABLE": 4,
     "PARTIALLY_COMPARABLE": 3,
@@ -259,10 +226,6 @@ _TIER_ORDER = {
     "NON_COMPARABLE": 1,
 }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FALSIFICATION ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
 
 def assess_country_falsification(
     country: str,
@@ -284,15 +247,13 @@ def assess_country_falsification(
     actual_tier = governance_result.get("governance_tier", "UNKNOWN")
     actual_tier_rank = _TIER_ORDER.get(actual_tier, 0)
 
-    # ── CHECK 1: Producer Inversion Structural Consistency ──
     facts = STRUCTURAL_FACTS.get(country)
     if facts:
         expected_governance = facts["expected_min_governance"]
         expected_rank = _TIER_ORDER.get(expected_governance, 0)
 
-        # Country should be AT OR BELOW the expected governance tier
-        # (i.e., actual_tier_rank <= expected_rank is allowed,
-        #  actual_tier_rank > expected_rank means system is too generous)
+        # The expected tier is a ceiling. A higher actual tier means the
+        # governance model is too generous.
         if actual_tier_rank > expected_rank:
             check_flag = FalsificationFlag.CONTRADICTION
             detail = (
@@ -307,7 +268,7 @@ def assess_country_falsification(
                 f"expectation ({expected_governance}). {facts['reason']}"
             )
         else:
-            # Actual is stricter than expected — tension (conservative)
+            # Stricter than expected is conservative, so only TENSION.
             check_flag = FalsificationFlag.TENSION
             detail = (
                 f"ISI assigns {actual_tier}, stricter than structural "
@@ -323,7 +284,6 @@ def assess_country_falsification(
             "actual_governance": actual_tier,
         })
 
-        # ── CHECK 2: Sanctions consistency ──
         if facts.get("sanctions_active"):
             if actual_tier_rank >= _TIER_ORDER["PARTIALLY_COMPARABLE"]:
                 checks.append({
@@ -344,7 +304,6 @@ def assess_country_falsification(
                     ),
                 })
 
-        # ── CHECK 3: Producer inversion registry completeness ──
         from backend.governance import PRODUCER_INVERSION_REGISTRY
         registered_inversions = PRODUCER_INVERSION_REGISTRY.get(country, {})
         registered_axes = set(registered_inversions.get("inverted_axes", []))
@@ -375,11 +334,10 @@ def assess_country_falsification(
                     ),
                 })
 
-    # ── CHECK 4: EU-27 Data Architecture Advantage ──
-    # (Applied only for EU-27 countries)
     from backend.constants import EU27_CODES
     if country in EU27_CODES:
-        # EU-27 countries with clean profiles should reach PARTIALLY or above
+        # EU-27 countries with no producer inversions should reach
+        # PARTIALLY_COMPARABLE or above.
         n_inverted = governance_result.get("n_producer_inverted_axes", 0)
         if n_inverted == 0 and actual_tier_rank < _TIER_ORDER["PARTIALLY_COMPARABLE"]:
             checks.append({
@@ -401,7 +359,6 @@ def assess_country_falsification(
                 ),
             })
 
-    # ── Determine overall flag ──
     if not checks:
         overall_flag = FalsificationFlag.NOT_ASSESSED
     elif any(c["flag"] == FalsificationFlag.CONTRADICTION for c in checks):
@@ -432,14 +389,7 @@ def assess_country_falsification(
 def assess_all_countries_falsification(
     governance_results: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Run falsification assessment for all countries with governance results.
-
-    Args:
-        governance_results: {country: governance_assessment} dict.
-
-    Returns:
-        {country: falsification_result} dict.
-    """
+    """Map {country: governance_result} to {country: falsification_result}."""
     results = {}
     for country, gov in governance_results.items():
         results[country] = assess_country_falsification(country, gov)
@@ -505,12 +455,7 @@ def get_falsification_summary(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# BENCHMARK MANAGEMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def get_benchmark_registry() -> list[dict[str, Any]]:
-    """Return the complete benchmark registry."""
     return list(BENCHMARK_REGISTRY)
 
 
@@ -532,7 +477,6 @@ def _count_integrated_benchmarks() -> int:
 
 
 def _count_pending_benchmarks() -> int:
-    """Count benchmarks not yet integrated."""
     return sum(
         1 for b in BENCHMARK_REGISTRY
         if b["status"] == "NOT_INTEGRATED"

@@ -1,20 +1,4 @@
-"""
-tests/test_truth_resolution.py — Tests for the Truth Resolver (Section 3)
-
-Verifies:
-    1. Clean state → VALID truth status, no conflicts
-    2. Enforcement overrides governance tier → DEGRADED
-    3. DO_NOT_USE forces INVALID_FOR_COMPARISON
-    4. DIVERGENT alignment forces ranking exclusion
-    5. Reality conflicts CRITICAL forces ranking exclusion
-    6. Invariant CRITICAL forces usability downgrade
-    7. Construct not-producible forces composite suppression
-    8. NON_COMPARABLE forces all comparative flags off
-    9. LOW_CONFIDENCE forces ranking off
-    10. Export blocked → INVALID truth status
-    11. Multiple conflicts combine correctly
-    12. All resolution decisions logged
-"""
+"""Tests for backend.truth_resolver."""
 
 from __future__ import annotations
 
@@ -83,8 +67,6 @@ def _base_enforcement(**overrides) -> dict:
 
 
 class TestCleanState(unittest.TestCase):
-    """Clean state → VALID truth status."""
-
     def test_clean_state_valid(self):
         result = resolve_truth(_base_state(), _base_enforcement())
         self.assertEqual(result["truth_status"], TruthStatus.VALID)
@@ -101,8 +83,6 @@ class TestCleanState(unittest.TestCase):
 
 
 class TestTierConflict(unittest.TestCase):
-    """Enforcement tier override → conflict logged."""
-
     def test_tier_override_produces_conflict(self):
         state = _base_state()
         enf = _base_enforcement(enforced_governance_tier="LOW_CONFIDENCE")
@@ -121,8 +101,6 @@ class TestTierConflict(unittest.TestCase):
 
 
 class TestRankingConflict(unittest.TestCase):
-    """Enforcement ranking override → conflict logged."""
-
     def test_ranking_override_produces_conflict(self):
         state = _base_state()
         enf = _base_enforcement(enforced_ranking_eligible=False)
@@ -133,8 +111,6 @@ class TestRankingConflict(unittest.TestCase):
 
 
 class TestDoNotUseOverride(unittest.TestCase):
-    """DO_NOT_USE forces usability to INVALID_FOR_COMPARISON."""
-
     def test_do_not_use_forces_invalid(self):
         state = _base_state()
         state["failure_visibility"]["trust_level"] = "DO_NOT_USE"
@@ -147,8 +123,6 @@ class TestDoNotUseOverride(unittest.TestCase):
 
 
 class TestDivergentAlignment(unittest.TestCase):
-    """DIVERGENT alignment forces ranking exclusion."""
-
     def test_divergent_forces_ranking_off(self):
         state = _base_state()
         state["external_validation"]["overall_alignment"] = "DIVERGENT"
@@ -160,8 +134,6 @@ class TestDivergentAlignment(unittest.TestCase):
 
 
 class TestRealityCritical(unittest.TestCase):
-    """Reality conflicts CRITICAL → ranking exclusion."""
-
     def test_critical_reality_forces_ranking_off(self):
         state = _base_state()
         state["reality_conflicts"]["has_critical"] = True
@@ -174,8 +146,6 @@ class TestRealityCritical(unittest.TestCase):
 
 
 class TestInvariantCritical(unittest.TestCase):
-    """Invariant CRITICAL → usability downgrade."""
-
     def test_critical_invariants_downgrade(self):
         state = _base_state()
         state["invariant_assessment"]["has_critical"] = True
@@ -191,17 +161,14 @@ class TestInvariantCritical(unittest.TestCase):
         state["invariant_assessment"]["has_critical"] = True
         enf = _base_enforcement(enforced_usability_class="REQUIRES_CONTEXT")
         result = resolve_truth(state, enf)
-        # Already at REQUIRES_CONTEXT, no further downgrade
         self.assertEqual(result["final_decision_usability"], "REQUIRES_CONTEXT")
 
 
 class TestConstructSuppression(unittest.TestCase):
-    """Construct not-producible → composite suppressed."""
-
     def test_construct_not_producible_suppresses(self):
         state = _base_state()
         state["construct_enforcement"]["composite_producible"] = False
-        # If enforcement didn't catch this
+        # Enforcement missed it, so the resolver has to suppress the composite
         enf = _base_enforcement(enforced_composite_suppressed=False)
         result = resolve_truth(state, enf)
         self.assertTrue(result["final_composite_suppressed"])
@@ -210,8 +177,6 @@ class TestConstructSuppression(unittest.TestCase):
 
 
 class TestTierConsistency(unittest.TestCase):
-    """Tier consistency assertions."""
-
     def test_non_comparable_forces_all_off(self):
         state = _base_state()
         enf = _base_enforcement(
@@ -235,8 +200,6 @@ class TestTierConsistency(unittest.TestCase):
 
 
 class TestExportBlocked(unittest.TestCase):
-    """Export blocked → INVALID truth status."""
-
     def test_export_blocked_invalid(self):
         state = _base_state()
         enf = _base_enforcement(export_blocked=True, block_reasons=["Missing layer"])
@@ -247,8 +210,6 @@ class TestExportBlocked(unittest.TestCase):
 
 
 class TestMultipleConflicts(unittest.TestCase):
-    """Multiple conflicts combine correctly."""
-
     def test_divergent_and_critical_reality(self):
         state = _base_state()
         state["external_validation"]["overall_alignment"] = "DIVERGENT"
@@ -270,8 +231,6 @@ class TestMultipleConflicts(unittest.TestCase):
 
 
 class TestTruthMetadata(unittest.TestCase):
-    """Truth result includes proper metadata."""
-
     def test_honesty_note_present(self):
         result = resolve_truth(_base_state(), _base_enforcement())
         self.assertIn("honesty_note", result)
@@ -285,8 +244,6 @@ class TestTruthMetadata(unittest.TestCase):
 
 
 class TestTruthStatusValues(unittest.TestCase):
-    """TruthStatus constants are well-formed."""
-
     def test_all_statuses_in_valid_set(self):
         for status in [TruthStatus.VALID, TruthStatus.DEGRADED, TruthStatus.INVALID]:
             self.assertIn(status, VALID_TRUTH_STATUSES)

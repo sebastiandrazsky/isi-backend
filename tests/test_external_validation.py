@@ -1,14 +1,6 @@
 """
-tests.test_external_validation — Tests for External Validation & Benchmark System
-
-Covers:
-    1. benchmark_registry.py — registry integrity, query API, validation
-    2. external_validation.py — alignment engine, rank correlation, structural
-       consistency, construct validity, export block, grounding answer
-    3. invariants.py — EXTERNAL_VALIDITY invariant type and checks
-    4. Integration — end-to-end alignment assessment flow
-
-Test count target: comprehensive coverage of the entire external validation layer.
+Tests for the external validation layer: benchmark_registry, the alignment
+engine in external_validation and the EXTERNAL_VALIDITY invariants.
 """
 
 from __future__ import annotations
@@ -17,14 +9,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: BENCHMARK REGISTRY TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestBenchmarkRegistry:
-    """Tests for backend.benchmark_registry module."""
-
     def test_registry_is_non_empty(self):
         from backend.benchmark_registry import EXTERNAL_BENCHMARK_REGISTRY
         assert len(EXTERNAL_BENCHMARK_REGISTRY) >= 10
@@ -63,7 +48,6 @@ class TestBenchmarkRegistry:
             thresholds = b["alignment_thresholds"]
             assert "strong_alignment_min" in thresholds
             assert "weak_alignment_min" in thresholds
-            # Strong threshold must be >= weak threshold
             assert thresholds["strong_alignment_min"] >= thresholds["weak_alignment_min"], (
                 f"Benchmark {b['benchmark_id']}: strong < weak"
             )
@@ -140,7 +124,6 @@ class TestBenchmarkRegistry:
         assert len(issues) == 0, f"Registry validation issues: {issues}"
 
     def test_registry_returns_copies(self):
-        """Query functions should return copies, not mutable references."""
         from backend.benchmark_registry import get_benchmark_registry
         reg1 = get_benchmark_registry()
         reg2 = get_benchmark_registry()
@@ -195,14 +178,7 @@ class TestBenchmarkRegistry:
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: ALIGNMENT CLASSES AND CLASSIFICATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestAlignmentClasses:
-    """Tests for alignment classification logic."""
-
     def test_alignment_class_values(self):
         from backend.benchmark_registry import AlignmentClass
         assert AlignmentClass.STRONGLY_ALIGNED == "STRONGLY_ALIGNED"
@@ -232,14 +208,7 @@ class TestAlignmentClasses:
         assert IntegrationStatus.NOT_INTEGRATED == "NOT_INTEGRATED"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: COMPARE_TO_BENCHMARK TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestCompareToBenchmark:
-    """Tests for the core compare_to_benchmark function."""
-
     def test_unknown_benchmark_returns_no_data(self):
         from backend.external_validation import compare_to_benchmark
         result = compare_to_benchmark("FAKE_BENCHMARK", {}, {})
@@ -294,15 +263,16 @@ class TestCompareToBenchmark:
         isi = {"DE": 0.9, "FR": 0.7, "IT": 0.5, "ES": 0.3, "NL": 0.1}
         ext = {"DE": 0.1, "FR": 0.3, "IT": 0.5, "ES": 0.7, "NL": 0.9}
         result = compare_to_benchmark("EXT_IEA_ENERGY", isi, ext)
-        # IEA expects strong_alignment_min=0.65, so |rho|=1.0 → STRONGLY_ALIGNED
-        # because we use absolute value for rank correlation
+        # Rank correlation is classified on |rho|, so rho = -1 clears IEA's
+        # strong_alignment_min of 0.65.
         assert result["metric_value"] is not None
-        assert abs(result["metric_value"] + 1.0) < 0.01  # rho ≈ -1.0
-        assert result["alignment_class"] == "STRONGLY_ALIGNED"  # |rho| = 1.0
+        assert abs(result["metric_value"] + 1.0) < 0.01
+        assert result["alignment_class"] == "STRONGLY_ALIGNED"
 
     def test_random_ranking_divergent(self):
         from backend.external_validation import compare_to_benchmark
-        # Rankings that genuinely don't correlate (scrambled, not inverse)
+        # Scrambled rather than reversed: a reversed order still scores
+        # |rho| = 1 and would count as aligned.
         isi = {"DE": 0.9, "FR": 0.7, "IT": 0.5, "ES": 0.3, "NL": 0.1}
         ext = {"DE": 0.5, "FR": 0.1, "IT": 0.9, "ES": 0.3, "NL": 0.7}
         result = compare_to_benchmark("EXT_IEA_ENERGY", isi, ext)
@@ -336,8 +306,6 @@ class TestCompareToBenchmark:
 
 
 class TestStructuralConsistency:
-    """Tests for structural consistency comparison (SIPRI MILEX-type)."""
-
     def test_sipri_milex_consistency_check(self):
         from backend.external_validation import compare_to_benchmark
         # High MILEX + low ISI → producer inversion signal
@@ -350,7 +318,6 @@ class TestStructuralConsistency:
 
     def test_fully_consistent_structural_check(self):
         from backend.external_validation import compare_to_benchmark
-        # No inconsistencies
         isi = {"DE": 0.5, "FR": 0.4, "IT": 0.3, "ES": 0.2, "NL": 0.6}
         ext = {"DE": 0.2, "FR": 0.15, "IT": 0.1, "ES": 0.1, "NL": 0.3}
         result = compare_to_benchmark("EXT_SIPRI_MILEX", isi, ext)
@@ -360,8 +327,6 @@ class TestStructuralConsistency:
 
 
 class TestDirectionalAgreement:
-    """Tests for directional agreement comparison."""
-
     def test_directional_agreement_with_agreement(self):
         from backend.external_validation import compare_to_benchmark
         # Same top-half countries
@@ -370,17 +335,10 @@ class TestDirectionalAgreement:
         result = compare_to_benchmark("EXT_USGS_MINERALS", isi, ext)
         assert result["comparison_type"] == "DIRECTIONAL_AGREEMENT"
         assert result["metric_value"] is not None
-        assert result["metric_value"] >= 0.8  # High agreement
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: RANK CORRELATION INTERNALS
-# ═══════════════════════════════════════════════════════════════════════════
+        assert result["metric_value"] >= 0.8
 
 
 class TestRankComputation:
-    """Tests for internal rank computation."""
-
     def test_compute_ranks_simple(self):
         from backend.external_validation import _compute_ranks
         values = [10.0, 20.0, 30.0, 40.0]
@@ -416,8 +374,6 @@ class TestRankComputation:
 
 
 class TestAlignmentClassification:
-    """Tests for the _classify_alignment function."""
-
     def test_classify_strong_alignment(self):
         from backend.external_validation import _classify_alignment
         from backend.benchmark_registry import ComparisonType, AlignmentClass
@@ -445,21 +401,12 @@ class TestAlignmentClassification:
     def test_classify_negative_correlation_uses_absolute(self):
         from backend.external_validation import _classify_alignment
         from backend.benchmark_registry import ComparisonType, AlignmentClass
-        # -0.8 should be treated as |0.8| for rank correlation
         result = _classify_alignment(-0.8, 0.65, 0.35, ComparisonType.RANK_CORRELATION)
         assert result == AlignmentClass.STRONGLY_ALIGNED
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: COUNTRY ALIGNMENT ASSESSMENT TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestCountryAlignment:
-    """Tests for assess_country_alignment."""
-
     def _make_axis_scores(self, **kwargs):
-        """Create axis_scores dict with defaults."""
         defaults = {1: 0.5, 2: 0.4, 3: 0.3, 4: 0.2, 5: 0.6, 6: 0.35}
         defaults.update(kwargs)
         return defaults
@@ -498,7 +445,7 @@ class TestCountryAlignment:
     def test_missing_isi_score_flagged(self):
         from backend.external_validation import assess_country_alignment
         scores = self._make_axis_scores()
-        scores[3] = None  # Missing axis 3
+        scores[3] = None
         result = assess_country_alignment("DE", scores, external_data=None)
         axis3 = result["axis_alignments"][2]
         assert axis3["alignment_status"] == "ISI_SCORE_MISSING"
@@ -513,19 +460,11 @@ class TestCountryAlignment:
         result = assess_country_alignment(
             "DE", self._make_axis_scores(), external_data=ext_data,
         )
-        # Should have compared at least one benchmark
         axis2 = result["axis_alignments"][1]
         assert len(axis2["benchmark_results"]) > 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: CONSTRUCT VALIDITY TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestConstructValidity:
-    """Tests for assess_construct_validity."""
-
     def test_no_external_data_all_not_assessed(self):
         from backend.external_validation import assess_construct_validity
         all_scores = {
@@ -550,14 +489,7 @@ class TestConstructValidity:
         assert "honesty_note" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: EXTERNAL VALIDATION BLOCK TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestExternalValidationBlock:
-    """Tests for build_external_validation_block."""
-
     def test_block_structure_without_data(self):
         from backend.external_validation import build_external_validation_block
         scores = {ax: 0.5 for ax in range(1, 7)}
@@ -591,8 +523,6 @@ class TestExternalValidationBlock:
 
 
 class TestEmpiricalGroundingAnswer:
-    """Tests for the explicit YES/NO answer function."""
-
     def test_no_data_says_cannot_answer(self):
         from backend.external_validation import _empirical_grounding_answer
         alignment = {"overall_alignment": "NO_DATA", "n_axes_compared": 0}
@@ -636,14 +566,7 @@ class TestEmpiricalGroundingAnswer:
         assert "CANNOT ANSWER" in answer
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: EXTERNAL VALIDATION STATUS TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestExternalValidationStatus:
-    """Tests for get_external_validation_status."""
-
     def test_status_structure(self):
         from backend.external_validation import get_external_validation_status
         status = get_external_validation_status()
@@ -656,19 +579,11 @@ class TestExternalValidationStatus:
         """Currently no benchmarks are INTEGRATED (all STRUCTURALLY_DEFINED)."""
         from backend.external_validation import get_external_validation_status
         status = get_external_validation_status()
-        # No benchmarks have status=INTEGRATED yet
         assert status["validation_status"] == "NOT_EXTERNALLY_VALIDATED"
         assert "NO" in status["does_this_align_with_reality"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: INVARIANTS EXTERNAL VALIDITY TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestExternalValidityInvariants:
-    """Tests for EXTERNAL_VALIDITY invariant type in invariants.py."""
-
     def test_external_validity_type_exists(self):
         from backend.invariants import InvariantType, VALID_INVARIANT_TYPES
         assert InvariantType.EXTERNAL_VALIDITY == "EXTERNAL_VALIDITY"
@@ -688,7 +603,6 @@ class TestExternalValidityInvariants:
         assert "EXT-004" in ids
 
     def test_check_external_validity_no_alignment(self):
-        """No alignment data → no violations."""
         from backend.invariants import check_external_validity_invariants
         violations = check_external_validity_invariants(
             "DE", {"governance_tier": "FULLY_COMPARABLE"},
@@ -798,7 +712,6 @@ class TestExternalValidityInvariants:
         assert len(ext_004) == 0
 
     def test_assess_country_invariants_with_alignment(self):
-        """assess_country_invariants now accepts alignment_result."""
         from backend.invariants import assess_country_invariants
         axis_scores = {ax: 0.5 for ax in range(1, 7)}
         gov = {
@@ -838,7 +751,6 @@ class TestExternalValidityInvariants:
         assert len(ext_002) == 1
 
     def test_assess_country_invariants_backward_compatible(self):
-        """assess_country_invariants works without new optional params."""
         from backend.invariants import assess_country_invariants
         # Use varied scores to avoid CA-004 (uniform score anomaly, range < 0.02)
         axis_scores = {1: 0.4, 2: 0.5, 3: 0.6, 4: 0.5, 5: 0.45, 6: 0.55}
@@ -859,28 +771,19 @@ class TestExternalValidityInvariants:
                 for ax in range(1, 7)
             ],
         }
-        # Call without alignment_result — backward compatible
         result = assess_country_invariants("DE", axis_scores, gov)
-        assert result["n_violations"] == 0  # No violations expected
+        assert result["n_violations"] == 0
 
     def test_invariant_registry_total_count(self):
         from backend.invariants import INVARIANT_REGISTRY
-        # Was 13, then 17 (4 external validity), then 21 (4 construct enforcement),
-        # then 25 (2 failure visibility + 2 authority consistency),
-        # then 28 (3 reality conflict), 33 (5 pipeline integrity from Final Closure Pass),
-        # then 37 (4 runtime invariants from Production Hardening Pass),
-        # now 47 (10 epistemic monotonicity invariants from Endgame Pass v2)
+        # Per type: cross-axis 4, governance 6, temporal 3, external validity 4,
+        # construct enforcement 4, failure visibility 2, authority consistency 2,
+        # reality conflict 3, pipeline integrity 5, runtime 4,
+        # epistemic monotonicity 10.
         assert len(INVARIANT_REGISTRY) == 47
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 10: SPEARMAN RHO MATHEMATICAL CORRECTNESS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestSpearmanRhoCorrectness:
-    """Verify Spearman rho computation against known results."""
-
     def test_perfect_positive_correlation(self):
         from backend.external_validation import _compute_rank_correlation
         isi = {"A": 1.0, "B": 2.0, "C": 3.0, "D": 4.0, "E": 5.0}
@@ -898,7 +801,6 @@ class TestSpearmanRhoCorrectness:
         assert abs(result["metric"] + 1.0) < 1e-6
 
     def test_zero_correlation(self):
-        """Orthogonal rankings should give rho near 0."""
         from backend.external_validation import _compute_rank_correlation
         # Ranks: 1,2,3,4,5 vs 3,5,2,1,4 → d²: 4,9,1,9,1 → Σ=24
         # rho = 1 - 6*24/(5*24) = 1 - 1.2 = -0.2
@@ -919,14 +821,7 @@ class TestSpearmanRhoCorrectness:
         assert result["metric"] <= 1.0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 11: LEVEL COMPARISON TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestLevelComparison:
-    """Tests for level comparison metric."""
-
     def test_perfect_level_match(self):
         from backend.external_validation import _compute_level_comparison
         isi = {"A": 0.5, "B": 0.3, "C": 0.8, "D": 0.2, "E": 0.6}
@@ -946,16 +841,8 @@ class TestLevelComparison:
         assert result["mean_absolute_difference"] == 1.0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 12: INTEGRATION FLOW TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestIntegrationFlow:
-    """End-to-end integration tests."""
-
     def test_full_comparison_flow(self):
-        """Run a complete comparison from benchmark to alignment class."""
         from backend.external_validation import compare_to_benchmark
         from backend.benchmark_registry import AlignmentClass
 
@@ -979,7 +866,6 @@ class TestIntegrationFlow:
         assert result["metric_name"] == "spearman_rho"
 
     def test_full_country_alignment_flow(self):
-        """Run country alignment with actual benchmark data."""
         from backend.external_validation import assess_country_alignment
 
         scores = {1: 0.5, 2: 0.6, 3: 0.4, 4: 0.2, 5: 0.7, 6: 0.35}
@@ -994,7 +880,6 @@ class TestIntegrationFlow:
         assert "overall_alignment" in result
 
     def test_construct_validity_flow(self):
-        """Run construct validity check across all axes."""
         from backend.external_validation import assess_construct_validity
 
         all_scores = {
@@ -1014,20 +899,12 @@ class TestIntegrationFlow:
         assert result["per_axis_validity"][2]["n_benchmarks_compared"] >= 1
 
     def test_external_validation_status_api(self):
-        """get_external_validation_status is callable and structured."""
         from backend.external_validation import get_external_validation_status
         status = get_external_validation_status()
         assert status["validation_status"] == "NOT_EXTERNALLY_VALIDATED"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 13: EDGE CASES
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestEdgeCases:
-    """Edge case tests for robustness."""
-
     def test_single_country_overlap(self):
         from backend.external_validation import compare_to_benchmark
         isi = {"DE": 0.5}
@@ -1056,11 +933,10 @@ class TestEdgeCases:
         from backend.external_validation import assess_country_alignment
         scores = {1: None, 2: None, 3: None, 4: None, 5: None, 6: None}
         result = assess_country_alignment("DE", scores, external_data=None)
-        # All axes missing → no comparisons
         assert result["n_axes_compared"] == 0
 
     def test_negative_isi_values_handled(self):
-        """ISI scores should be 0-1, but engine shouldn't crash on negatives."""
+        """ISI scores are in [0, 1]; out-of-range inputs must not crash the engine."""
         from backend.external_validation import compare_to_benchmark
         isi = {"A": -0.1, "B": 0.2, "C": 0.5, "D": 0.8, "E": 1.1}
         ext = {"A": 0.1, "B": 0.3, "C": 0.5, "D": 0.7, "E": 0.9}
@@ -1068,21 +944,11 @@ class TestEdgeCases:
         assert result["alignment_class"] is not None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 14: CONSISTENCY WITH EXISTING SYSTEMS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestConsistencyWithExistingSystems:
-    """Verify new external validation integrates with existing modules."""
-
     def test_benchmark_registry_consistent_with_falsification(self):
-        """benchmark_registry covers the same axes as falsification.py's
-        BENCHMARK_REGISTRY (legacy)."""
         from backend.benchmark_registry import get_benchmarks_for_axis
         from backend.falsification import BENCHMARK_REGISTRY as LEGACY_REG
 
-        # Every legacy benchmark axis should have a new registry entry
         for legacy_b in LEGACY_REG:
             for ax in legacy_b["relevant_axes"]:
                 new_benchmarks = get_benchmarks_for_axis(ax)

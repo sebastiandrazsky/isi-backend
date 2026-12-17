@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Parse SIPRI Trade Register to flat bilateral TIV table.
+"""ISI v0.1: parse the SIPRI Trade Register into a flat bilateral TIV table.
 
 Input:
   data/raw/sipri/sipri_trade_register_2019_2024.csv
@@ -20,20 +20,14 @@ Output (waterfall):
   data/audit/defense_parser_waterfall_2024.csv
   Schema: stage,count
 
-SIPRI Trade Register CSV has one row per DEAL (order).
-A single deal may span multiple delivery years.
-
-TIV per delivery is computed as:
-  tiv_per_unit = TIV_deal_unit  (per-unit TIV from SIPRI)
-  For each delivery year, we need the number delivered.
-
-SIPRI Trade Register format provides:
+The Trade Register has one row per deal (order), and a deal can span
+several delivery years. Fields used:
   - "No. delivered/produced" = total delivered under the deal
   - "Year(s) of deliveries" = year range or list (e.g., "2019-2022" or "2020")
   - "TIV deal unit" = TIV per unit
 
-We compute total deal TIV = no_delivered * tiv_per_unit
-and distribute evenly across delivery years within our window.
+Deal TIV = no_delivered * tiv_per_unit, spread evenly over all of the
+deal's delivery years. Only years inside 2019-2024 are written.
 
 Capability block mapping uses keyword matching on the
 "Weapon description" field. Every unique description is logged
@@ -47,10 +41,8 @@ Exclusions:
   - Deals with no delivery years within 2019-2024
   - Self-pairs (recipient == supplier after code mapping)
   - Recipients not in EU-27
-  - Ammunition, consumables, maintenance, MRO, training (excluded
-    by SIPRI scope — the Trade Register covers major weapons only)
-
-Task: ISI-DEFENSE-PARSE
+  - Ammunition, consumables, maintenance, MRO, training (outside
+    SIPRI scope: the Trade Register covers major weapons only)
 """
 
 import csv
@@ -96,8 +88,7 @@ ALL_BLOCKS = [
     "isr_support",
 ]
 
-# ── SIPRI country name → Eurostat geo code ───────────────────────
-# EU-27 members as named in SIPRI Trade Register exports.
+# EU-27 members as named in SIPRI exports, mapped to Eurostat geo codes.
 SIPRI_TO_EUROSTAT = {
     "Austria": "AT",
     "Belgium": "BE",
@@ -131,13 +122,10 @@ SIPRI_TO_EUROSTAT = {
 
 EU27_EUROSTAT = frozenset(SIPRI_TO_EUROSTAT.values())
 
-# Supplier names also need mapping. We map all known supplier
-# countries to a short code. For non-EU suppliers, we use
-# ISO-2 codes. This is a comprehensive list of likely suppliers.
+# Non-EU suppliers map to ISO-2 codes. Names missing here get a code
+# derived from the name at parse time.
 SUPPLIER_NAME_TO_CODE = {
-    # EU-27 (same mapping)
     **SIPRI_TO_EUROSTAT,
-    # Major non-EU suppliers
     "United States": "US",
     "Russia": "RU",
     "China": "CN",
@@ -193,15 +181,12 @@ SUPPLIER_NAME_TO_CODE = {
 }
 
 
-# ── Capability block classification ──────────────────────────────
-# Each rule is (block_name, compiled_regex_pattern).
-# Rules are evaluated in ORDER. First match wins.
-# The regex is matched against the FULL weapon description string
-# (case-insensitive).
+# Rules are tried in order and the first match wins. Each pattern is
+# searched case-insensitively in the full weapon description.
 
 CAPABILITY_RULES = [
-    # Block 3: Air & missile defense — must come BEFORE missiles
-    # to capture SAM, MANPADS, SPAAG, AAA, CIWS
+    # Checked first so SAM, MANPADS, SPAAG, AAA and CIWS are not claimed
+    # by the aircraft or missile rules.
     ("air_missile_defense", re.compile(
         r"SAM system|SAM|MANPADS|SPAAG|anti-aircraft|AAA|AAV|"
         r"air defence|air defense|AD system|CIWS|"
@@ -210,7 +195,6 @@ CAPABILITY_RULES = [
         re.IGNORECASE
     )),
 
-    # Block 1: Air power — aircraft of all types
     ("air_power", re.compile(
         r"aircraft|helicopter|FGA|fighter|trainer.*ac|"
         r"transport.*ac|tanker.*ac|AEW|AWACS|"
@@ -222,7 +206,6 @@ CAPABILITY_RULES = [
         re.IGNORECASE
     )),
 
-    # Block 2: Land combat systems — armoured vehicles, artillery
     ("land_combat", re.compile(
         r"tank|IFV|AIFV|APC|armoured|armored|"
         r"AFSV|ARV|AEV|AMV|APV|ACRV|"
@@ -235,7 +218,6 @@ CAPABILITY_RULES = [
         re.IGNORECASE
     )),
 
-    # Block 4: Naval combat platforms — ships and naval engines
     ("naval_combat", re.compile(
         r"frigate|corvette|submarine|destroyer|"
         r"aircraft carrier|cruiser|"
@@ -251,7 +233,6 @@ CAPABILITY_RULES = [
         re.IGNORECASE
     )),
 
-    # Block 5: Strike / missile systems (non-SAM missiles)
     ("strike_missile", re.compile(
         r"air-to-surface missile|surface-to-surface missile|"
         r"guided rocket|guided shell|loitering munition|"
@@ -266,9 +247,7 @@ CAPABILITY_RULES = [
         re.IGNORECASE
     )),
 
-    # Block 6: ISR & support — sensors, satellites, other
-    # This is the FALLBACK block. Anything not matched above
-    # goes here.
+    # Fallback block for anything not matched above.
     ("isr_support", re.compile(
         r"radar|sensor|EO|electro-optical|"
         r"SIGINT|ELINT|surveillance|"
@@ -291,7 +270,6 @@ def classify_weapon(description):
 
     for block, pattern in CAPABILITY_RULES:
         if pattern.search(desc):
-            # Extract the specific sub-pattern that matched
             match = pattern.search(desc)
             return block, match.group(0)
 
@@ -317,7 +295,6 @@ def parse_delivery_years(year_str):
 
     years = set()
 
-    # Split on semicolons and commas
     parts = re.split(r"[;,]", cleaned)
 
     for part in parts:
@@ -325,7 +302,6 @@ def parse_delivery_years(year_str):
         if not part:
             continue
 
-        # Try range: "2019-2022"
         range_match = re.match(r"(\d{4})\s*[-–]\s*(\d{4})", part)
         if range_match:
             y1 = int(range_match.group(1))
@@ -334,7 +310,6 @@ def parse_delivery_years(year_str):
                 years.add(y)
             continue
 
-        # Try single year
         single_match = re.match(r"(\d{4})", part)
         if single_match:
             years.add(int(single_match.group(1)))
@@ -356,7 +331,7 @@ def parse_number(s):
 
 
 def resolve_column(header_lower, patterns):
-    """Find column index matching any of the given patterns."""
+    """Return the index of the first header containing any pattern, or None."""
     for i, h in enumerate(header_lower):
         for p in patterns:
             if p in h:
@@ -377,11 +352,10 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # ── Open input, resolve header ──
-    # SIPRI CSV encoding fix: file contains Latin-1 chars (e.g. Wärtsilä, Göteborg)
+    # The SIPRI export is Latin-1 encoded (e.g. Wärtsilä, Göteborg).
     fin = open(RAW_FILE, "r", encoding="latin-1", newline="")
     reader = csv.reader(fin)
-    # SIPRI CSV compatibility fix (2024 format): skip 11 metadata lines
+    # The 2024 export has 11 metadata lines before the header.
     for _ in range(11):
         next(reader)
     header = next(reader)
@@ -389,10 +363,11 @@ def main():
 
     idx_recipient = resolve_column(header_lower, ["recipient"])
     idx_supplier = resolve_column(header_lower, ["supplier"])
-    idx_desc = resolve_column(header_lower, ["weapon description", "description"])  # SIPRI CSV compatibility fix (2024 format)
+    idx_desc = resolve_column(header_lower, ["weapon description", "description"])
     idx_delivered = resolve_column(header_lower, ["no. delivered", "number delivered"])
     idx_tiv_unit = resolve_column(header_lower, ["tiv deal unit", "tiv per unit"])
-    idx_years = resolve_column(header_lower, ["year(s) of deliveries", "year of deliveries", "delivery year", "year(s) of deliver"])  # SIPRI CSV compatibility fix (2024 format)
+    # The 2024 export names this column "Year(s) of delivery".
+    idx_years = resolve_column(header_lower, ["year(s) of deliveries", "year of deliveries", "delivery year", "year(s) of deliver"])
     idx_ordered = resolve_column(header_lower, ["no. ordered", "number ordered"])
 
     for name, idx in [("recipient", idx_recipient), ("supplier", idx_supplier),
@@ -406,12 +381,10 @@ def main():
             sys.exit(1)
         print(f"  {name:30s} -> col {idx}")
 
-    # ── Prepare output ──
     fout = open(OUT_FILE, "w", newline="")
     writer = csv.writer(fout)
     writer.writerow(FLAT_FIELDNAMES)
 
-    # ── Waterfall counters ──
     total_deals_read = 0
     rows_written = 0
     recipient_not_eu27 = 0
@@ -423,15 +396,12 @@ def main():
     self_pair_excluded = 0
     zero_tiv_computed = 0
 
-    # ── Capability mapping log ──
     # {description: (block, rule)}
     mapping_log = {}
 
-    # ── Audit accumulators ──
     # {recipient_geo: {supplier_geo: {block: total_tiv}}}
     audit_data = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
 
-    # ── Process deals ──
     for row in reader:
         total_deals_read += 1
 
@@ -443,22 +413,18 @@ def main():
         supplier_name = row[idx_supplier].strip()
         weapon_desc = row[idx_desc].strip()
 
-        # Map recipient
         recipient_geo = SIPRI_TO_EUROSTAT.get(recipient_name)
         if recipient_geo is None:
             recipient_not_eu27 += 1
             continue
 
-        # Map supplier
         supplier_code = SUPPLIER_NAME_TO_CODE.get(supplier_name)
         if supplier_code is None:
             supplier_unknown_name += 1
-            # Log unmapped supplier but still try to process
-            # Use cleaned name as code
+            # Keep the deal, using a code derived from the supplier name.
             supplier_code = supplier_name.upper().replace(" ", "_")[:10]
             SUPPLIER_NAME_TO_CODE[supplier_name] = supplier_code
 
-        # Parse deliveries
         n_delivered = parse_number(row[idx_delivered].strip() if idx_delivered < len(row) else "")
         tiv_per_unit = parse_number(row[idx_tiv_unit].strip() if idx_tiv_unit < len(row) else "")
 
@@ -470,7 +436,6 @@ def main():
             no_tiv += 1
             continue
 
-        # Parse delivery years
         year_str = row[idx_years].strip() if idx_years < len(row) else ""
         delivery_years = parse_delivery_years(year_str)
 
@@ -478,27 +443,22 @@ def main():
             no_delivery_years += 1
             continue
 
-        # Filter to window
         years_in_window = [y for y in delivery_years if YEAR_MIN <= y <= YEAR_MAX]
         if not years_in_window:
             no_years_in_window += 1
             continue
 
-        # Self-pair check
         if recipient_geo == supplier_code:
             self_pair_excluded += 1
             continue
 
-        # Classify weapon
         block, rule = classify_weapon(weapon_desc)
         if weapon_desc not in mapping_log:
             mapping_log[weapon_desc] = (block, rule)
 
-        # Compute TIV per year
-        # Total deal TIV = n_delivered * tiv_per_unit
-        # Distribute evenly across delivery years in window
+        # Spread the deal TIV evenly over all its delivery years and keep the
+        # in-window share, i.e. total_deal_tiv / len(delivery_years) per year.
         total_deal_tiv = n_delivered * tiv_per_unit
-        # Proportion of delivery years falling in our window
         frac_in_window = len(years_in_window) / len(delivery_years)
         tiv_in_window = total_deal_tiv * frac_in_window
         tiv_per_year = tiv_in_window / len(years_in_window)
@@ -521,12 +481,10 @@ def main():
     fin.close()
     fout.close()
 
-    # ── Post-parse checks ──
     if rows_written == 0:
         print("FATAL: zero rows survived parsing.", file=sys.stderr)
         sys.exit(1)
 
-    # ── Write audit CSV ──
     with open(AUDIT_FILE, "w", newline="") as fa:
         aw = csv.writer(fa)
         aw.writerow(AUDIT_FIELDNAMES)
@@ -545,7 +503,6 @@ def main():
             missing_str = "; ".join(missing) if missing else ""
             aw.writerow([geo, n_suppliers, total_tiv, n_blocks, missing_str])
 
-    # ── Write capability mapping log ──
     with open(MAPPING_FILE, "w", newline="") as fm:
         mw = csv.writer(fm)
         mw.writerow(["weapon_description", "assigned_block", "match_rule"])
@@ -553,7 +510,6 @@ def main():
             block, rule = mapping_log[desc]
             mw.writerow([desc, block, rule])
 
-    # ── Write waterfall ──
     total_excluded = (
         recipient_not_eu27
         + no_deliveries
@@ -584,7 +540,6 @@ def main():
         for stage, count in waterfall_rows:
             ww.writerow([stage, count])
 
-    # ── Print report ──
     print()
     print("=" * 60)
     print("FILTER WATERFALL")

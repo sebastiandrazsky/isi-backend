@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Script 1: Ingest Gate
+"""ISI v0.1 axis 6 (logistics / freight dependency): ingest gate.
 
 Validates pre-downloaded Eurostat freight CSV files for structural
-integrity BEFORE any parsing, aggregation, or scoring occurs.
+integrity before any parsing, aggregation, or scoring.
 
 Expected raw files:
   data/raw/logistics/road_go_ia_lgtt.csv
@@ -20,14 +19,8 @@ Data sources:
   Eurostat transport statistics
   https://ec.europa.eu/eurostat/databrowser/
 
-This script does NOT download data.
-This script does NOT modify data.
-This script does NOT write output files.
-All reporting is to stdout/stderr.
-
-If ANY structural validation fails, exit with non-zero status.
-
-Task: ISI-LOGISTICS-INGEST
+Read-only: downloads nothing, writes no files, and reports to
+stdout/stderr. Exits non-zero if any structural check fails.
 """
 
 import csv
@@ -37,10 +30,6 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 RAW_DIR = PROJECT_ROOT / "data" / "raw" / "logistics"
-
-# ──────────────────────────────────────────────────────────────
-# EU-27 canonical set (ISI standard)
-# ──────────────────────────────────────────────────────────────
 
 EU27 = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
@@ -52,10 +41,6 @@ EU27 = frozenset([
 # GR is Eurostat's code for Greece; ISI uses EL.
 EU27_WITH_GR = EU27 | {"GR"}
 
-# ──────────────────────────────────────────────────────────────
-# Aggregate codes to reject (reporters and partners)
-# ──────────────────────────────────────────────────────────────
-
 REJECT_AGGREGATES = frozenset([
     "EU27_2020", "EU28", "EU27_2007", "EU25", "EU15",
     "EA19", "EA20", "EFTA", "TOTAL", "WORLD",
@@ -63,23 +48,13 @@ REJECT_AGGREGATES = frozenset([
     "NSP", "NSP_E", "UNK",
 ])
 
-# ──────────────────────────────────────────────────────────────
-# Valid years
-# ──────────────────────────────────────────────────────────────
-
 VALID_YEARS = frozenset(["2022", "2023", "2024"])
-
-# ──────────────────────────────────────────────────────────────
-# Maritime EU-27 reporters (non-landlocked)
-# ──────────────────────────────────────────────────────────────
 
 LANDLOCKED = frozenset(["AT", "CZ", "HU", "LU", "SK"])
 
 MARITIME_REPORTERS = EU27 - LANDLOCKED  # 22 countries
 
-# Eurostat maritime tables use lowercase iso2 in the table name.
-# File naming: mar_go_am_{iso2}.csv
-# For Greece, Eurostat uses GR (not EL) in table names.
+# Maritime files are named mar_go_am_{iso2}.csv with a lowercase iso2.
 MARITIME_ISO2_FILE = {
     "BE": "be", "BG": "bg", "CY": "cy", "DE": "de", "DK": "dk",
     "EE": "ee", "EL": "el", "ES": "es", "FI": "fi", "FR": "fr",
@@ -88,15 +63,11 @@ MARITIME_ISO2_FILE = {
     "SE": "se", "SI": "si",
 }
 
-# ──────────────────────────────────────────────────────────────
-# Coverage thresholds
-# ──────────────────────────────────────────────────────────────
-
-# Road: 26/27 minimum (MT allowed missing — island, no road freight)
+# Road: 26/27 minimum; MT may be missing (island, no road freight).
 ROAD_ALLOWED_MISSING = frozenset(["MT"])
 ROAD_MIN_REPORTERS = 26
 
-# Rail: 25/27 minimum (CY, MT allowed missing — no rail)
+# Rail: 25/27 minimum; CY and MT may be missing (no rail).
 RAIL_ALLOWED_MISSING = frozenset(["CY", "MT"])
 RAIL_MIN_REPORTERS = 25
 
@@ -106,21 +77,12 @@ MARITIME_MIN_REPORTERS = 22
 # IWW: partial coverage allowed, but logged
 IWW_MIN_REPORTERS = 0  # no hard threshold
 
-# ──────────────────────────────────────────────────────────────
-# Prohibited modes (hard fail if encountered)
-# ──────────────────────────────────────────────────────────────
-
 PROHIBITED_MODE_KEYWORDS = frozenset([
     "air", "avia", "aviation", "pipeline", "pipe",
 ])
 
-# ──────────────────────────────────────────────────────────────
-# Column detection
-# ──────────────────────────────────────────────────────────────
-
-# Each mode's CSV may use different column names depending on
-# the Eurostat download format. We detect columns by scanning
-# the header for known patterns (case-insensitive substring).
+# Column names vary with the Eurostat download format, so columns are
+# found by case-insensitive substring match on the header.
 
 REPORTER_PATTERNS = ["geo", "reporter", "rep_mar", "declarant"]
 PARTNER_PATTERNS = ["c_unload", "c_load", "partner", "par_mar"]
@@ -131,8 +93,8 @@ UNIT_PATTERNS = ["unit"]
 
 
 def detect_column(fieldnames, patterns, label):
-    """Return the first fieldname matching any pattern (case-insensitive).
-    Returns None if no match found."""
+    """Return the fieldname matched by the earliest pattern, or None.
+    Patterns are case-insensitive substrings."""
     lower_fields = {f: f.lower().strip() for f in fieldnames}
     for pattern in patterns:
         for original, lower in lower_fields.items():
@@ -142,7 +104,7 @@ def detect_column(fieldnames, patterns, label):
 
 
 def normalise_geo(code):
-    """Normalise Eurostat geo codes to ISI convention."""
+    """Strip and uppercase a geo code, mapping GR to EL (ISI convention)."""
     code = code.strip().upper()
     if code == "GR":
         return "EL"
@@ -150,11 +112,10 @@ def normalise_geo(code):
 
 
 def is_aggregate(code):
-    """Check if a geo code is an aggregate or non-country code."""
     code = code.strip().upper()
     if code in REJECT_AGGREGATES:
         return True
-    # Reject codes starting with EU, EA (but not country codes)
+    # Catch other EU*/EA* aggregates not listed above.
     if code.startswith("EU") and len(code) > 2:
         return True
     if code.startswith("EA") and len(code) > 2:
@@ -181,8 +142,7 @@ def is_annual(year_str):
 
 
 def parse_value(val_str):
-    """Parse a freight volume value. Returns (float, error_reason) tuple.
-    On success: (value, None). On failure: (None, reason)."""
+    """Parse a freight volume. Returns (value, None) or (None, reason)."""
     val_str = val_str.strip()
     if val_str == "" or val_str == ":" or val_str == "c" or val_str == "n":
         return (None, "missing_or_confidential")
@@ -199,12 +159,8 @@ def parse_value(val_str):
     return (value, None)
 
 
-# ──────────────────────────────────────────────────────────────
-# Per-mode validation
-# ──────────────────────────────────────────────────────────────
-
 def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
-    """Validate a single mode CSV file. Returns a result dict or None on fatal."""
+    """Validate one mode CSV. Hard failures set result["fatal"] and fatal_reason."""
 
     result = {
         "mode": mode_name,
@@ -226,7 +182,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         result["rows_dropped"] += 1
         result["drop_reasons"][reason] = result["drop_reasons"].get(reason, 0) + 1
 
-    # ── Prohibited mode check ────────────────────────────────
     if looks_like_prohibited_mode(filepath):
         result["fatal"] = True
         result["fatal_reason"] = (
@@ -235,7 +190,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         )
         return result
 
-    # ── Open and detect columns ──────────────────────────────
     try:
         f = open(filepath, "r", encoding="utf-8", newline="")
     except Exception as exc:
@@ -261,7 +215,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
     col_flow = detect_column(fieldnames, FLOW_PATTERNS, "flow")
     col_unit = detect_column(fieldnames, UNIT_PATTERNS, "unit")
 
-    # ── Partner dimension: HARD FAIL if missing ──────────────
     if col_partner is None:
         f.close()
         result["fatal"] = True
@@ -272,7 +225,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         )
         return result
 
-    # ── Reporter column: HARD FAIL if missing ────────────────
     if col_reporter is None:
         f.close()
         result["fatal"] = True
@@ -282,7 +234,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         )
         return result
 
-    # ── Value column: HARD FAIL if missing ───────────────────
     if col_value is None:
         f.close()
         result["fatal"] = True
@@ -292,7 +243,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         )
         return result
 
-    # ── Time column: HARD FAIL if missing ────────────────────
     if col_time is None:
         f.close()
         result["fatal"] = True
@@ -302,11 +252,9 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         )
         return result
 
-    # ── Row-level validation ─────────────────────────────────
     for row in reader:
         result["rows_scanned"] += 1
 
-        # --- Reporter ---
         raw_reporter = row.get(col_reporter, "").strip()
         if raw_reporter == "":
             drop("reporter_empty")
@@ -322,7 +270,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
             drop("reporter_not_eu27")
             continue
 
-        # --- Partner ---
         raw_partner = row.get(col_partner, "").strip()
         if raw_partner == "":
             drop("partner_empty")
@@ -332,10 +279,8 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
             drop("partner_aggregate")
             continue
 
-        # --- Time ---
         raw_time = row.get(col_time, "").strip()
         if not is_annual(raw_time):
-            # Check if this is monthly/quarterly → FAIL mode
             if raw_time and not raw_time.isdigit():
                 drop("time_not_annual")
                 continue
@@ -352,15 +297,11 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
             drop("year_outside_window")
             continue
 
-        # --- Flow (if present) ---
         if col_flow is not None:
             raw_flow = row.get(col_flow, "").strip().upper()
-            # Eurostat flow codes vary:
-            #   road/rail: no explicit flow (data is directional by table)
-            #   maritime: direct dimension (INWARD, OUTWARD, TOTAL)
-            #   Some tables use numeric codes: 1=import, 2=export
-            # We accept: empty, INWARD, IMP, 1, IN
-            # We reject: OUTWARD, EXP, 2, OUT, TOTAL (aggregate)
+            # Flow codes vary by table. Road and rail have none (direction is
+            # set by the table), maritime uses INWARD/OUTWARD/TOTAL, and some
+            # tables use 1=import, 2=export. Drop exports and the TOTAL aggregate.
             if raw_flow in ("OUTWARD", "OUT", "EXP", "2"):
                 drop("flow_export")
                 continue
@@ -368,17 +309,14 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
                 drop("flow_aggregate")
                 continue
 
-        # --- Unit (if present, verify tonnes) ---
         if col_unit is not None:
             raw_unit = row.get(col_unit, "").strip().upper()
-            # Accept: THS_T (thousand tonnes), T (tonnes), THS_T (Eurostat)
-            # Also accept MIO_TKM for rail if THS_T absent, but log
-            # Reject: PC (percentage), NR (number), EUR
+            # Drop percentage, count and money units. Anything else passes,
+            # including MIO_TKM (tonne-km) in rail tables.
             if raw_unit in ("PC", "PC_TOT", "NR", "EUR", "MIO_EUR"):
                 drop("unit_not_tonnes")
                 continue
 
-        # --- Value ---
         raw_value = row.get(col_value, "").strip()
         value, err = parse_value(raw_value)
         if err is not None:
@@ -388,7 +326,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
         if value == 0.0:
             result["zero_value_rows"] += 1
 
-        # ── Row passes all checks ───────────────────────────
         result["rows_kept"] += 1
         result["reporters"].add(reporter)
         result["partners"].add(normalise_geo(raw_partner))
@@ -399,10 +336,6 @@ def validate_mode_file(filepath, mode_name, partner_patterns_override=None):
     return result
 
 
-# ──────────────────────────────────────────────────────────────
-# Main
-# ──────────────────────────────────────────────────────────────
-
 def main():
     print("=" * 68)
     print("ISI v0.1 — Axis 6: Logistics / Freight Dependency — Ingest Gate")
@@ -411,9 +344,6 @@ def main():
 
     fatal_errors = []
 
-    # ──────────────────────────────────────────────────────────
-    # 0. Check raw directory exists
-    # ──────────────────────────────────────────────────────────
     print(f"Raw data directory: {RAW_DIR}")
     if not RAW_DIR.exists():
         print(f"FATAL: raw data directory does not exist: {RAW_DIR}", file=sys.stderr)
@@ -430,9 +360,6 @@ def main():
         sys.exit(1)
     print()
 
-    # ──────────────────────────────────────────────────────────
-    # 1. Check all expected files exist
-    # ──────────────────────────────────────────────────────────
     print("-" * 68)
     print("FILE EXISTENCE CHECK")
     print("-" * 68)
@@ -440,17 +367,13 @@ def main():
 
     expected_files = {}
 
-    # Road
     expected_files["road_loaded"] = RAW_DIR / "road_go_ia_lgtt.csv"
     expected_files["road_unloaded"] = RAW_DIR / "road_go_ia_ugtt.csv"
 
-    # Rail
     expected_files["rail"] = RAW_DIR / "rail_go_intgong.csv"
 
-    # IWW
     expected_files["iww"] = RAW_DIR / "iww_go_atygo.csv"
 
-    # Maritime (22 per-country files)
     for isi_code, iso2 in sorted(MARITIME_ISO2_FILE.items()):
         key = f"maritime_{isi_code}"
         expected_files[key] = RAW_DIR / f"mar_go_am_{iso2}.csv"
@@ -467,7 +390,6 @@ def main():
     print()
 
     if missing_files:
-        # Determine which missing files are fatal
         for key, fpath in missing_files:
             if key in ("road_loaded", "road_unloaded", "rail", "iww"):
                 fatal_errors.append(f"Missing required mode file: {fpath.name}")
@@ -475,13 +397,8 @@ def main():
                 # Maritime files are expected for non-landlocked countries
                 fatal_errors.append(f"Missing maritime file: {fpath.name}")
 
-    # ──────────────────────────────────────────────────────────
-    # 2. Validate each mode
-    # ──────────────────────────────────────────────────────────
-
     mode_results = {}
 
-    # -- ROAD (loaded) --
     if expected_files["road_loaded"].exists():
         print("-" * 68)
         print("ROAD — loaded goods (road_go_ia_lgtt)")
@@ -496,7 +413,6 @@ def main():
         if r["fatal"]:
             fatal_errors.append(f"ROAD loaded: {r['fatal_reason']}")
 
-    # -- ROAD (unloaded) --
     if expected_files["road_unloaded"].exists():
         print("-" * 68)
         print("ROAD — unloaded goods (road_go_ia_ugtt)")
@@ -511,7 +427,6 @@ def main():
         if r["fatal"]:
             fatal_errors.append(f"ROAD unloaded: {r['fatal_reason']}")
 
-    # -- RAIL --
     if expected_files["rail"].exists():
         print("-" * 68)
         print("RAIL — international goods (rail_go_intgong)")
@@ -526,7 +441,6 @@ def main():
         if r["fatal"]:
             fatal_errors.append(f"RAIL: {r['fatal_reason']}")
 
-    # -- IWW --
     if expected_files["iww"].exists():
         print("-" * 68)
         print("IWW — inland waterways (iww_go_atygo)")
@@ -541,7 +455,6 @@ def main():
         if r["fatal"]:
             fatal_errors.append(f"IWW: {r['fatal_reason']}")
 
-    # -- MARITIME (22 per-country files) --
     maritime_combined_reporters = set()
     maritime_combined_partners = set()
     maritime_combined_years = set()
@@ -610,15 +523,11 @@ def main():
         for msg in maritime_fatals:
             fatal_errors.append(msg)
 
-    # ──────────────────────────────────────────────────────────
-    # 3. Coverage checks
-    # ──────────────────────────────────────────────────────────
     print("-" * 68)
     print("EU-27 COVERAGE MATRIX")
     print("-" * 68)
     print()
 
-    # Collect reporters per mode
     reporters_road = set()
     if "road_loaded" in mode_results and not mode_results["road_loaded"]["fatal"]:
         reporters_road.update(mode_results["road_loaded"]["reporters"])
@@ -635,7 +544,6 @@ def main():
 
     reporters_maritime = maritime_combined_reporters
 
-    # Print matrix
     header_line = f"  {'Country':<10s} {'Road':>6s} {'Rail':>6s} {'Marit':>6s} {'IWW':>6s}"
     print(header_line)
     print("  " + "-" * len(header_line.strip()))
@@ -649,8 +557,6 @@ def main():
 
     print()
 
-    # Coverage enforcement
-    # Road
     missing_road = EU27 - reporters_road
     unexpected_missing_road = missing_road - ROAD_ALLOWED_MISSING
     print(f"  Road reporters:    {len(reporters_road & EU27)}/27")
@@ -665,7 +571,6 @@ def main():
             f"minimum required: {ROAD_MIN_REPORTERS}/27"
         )
 
-    # Rail
     missing_rail = EU27 - reporters_rail
     unexpected_missing_rail = missing_rail - RAIL_ALLOWED_MISSING
     print(f"  Rail reporters:    {len(reporters_rail & EU27)}/27")
@@ -680,7 +585,6 @@ def main():
             f"minimum required: {RAIL_MIN_REPORTERS}/27"
         )
 
-    # Maritime
     missing_maritime = MARITIME_REPORTERS - reporters_maritime
     print(f"  Maritime reporters: {len(reporters_maritime & EU27)}/27 "
           f"(22 expected, 5 landlocked excluded)")
@@ -692,7 +596,6 @@ def main():
             f"maritime reporters, minimum required: {MARITIME_MIN_REPORTERS}/22"
         )
 
-    # IWW
     print(f"  IWW reporters:     {len(reporters_iww & EU27)}/27 (partial expected)")
     if reporters_iww:
         print(f"    Present: {sorted(reporters_iww & EU27)}")
@@ -702,9 +605,6 @@ def main():
 
     print()
 
-    # ──────────────────────────────────────────────────────────
-    # 4. Global summary
-    # ──────────────────────────────────────────────────────────
     print("-" * 68)
     print("GLOBAL SUMMARY")
     print("-" * 68)
@@ -741,15 +641,11 @@ def main():
             print(f"    {reason:35s} {count:>10,}")
         print()
 
-    # Fatal count
     non_fatal_drops = total_dropped
     print(f"  Fatal errors:              {len(fatal_errors):>12}")
     print(f"  Non-fatal drops:           {non_fatal_drops:>12,}")
     print()
 
-    # ──────────────────────────────────────────────────────────
-    # 5. Verdict
-    # ──────────────────────────────────────────────────────────
     print("=" * 68)
 
     if fatal_errors:
@@ -783,7 +679,6 @@ def main():
 
 
 def print_mode_result(r):
-    """Print the audit summary for a single mode validation result."""
     print()
     if r["fatal"]:
         print(f"  FATAL: {r['fatal_reason']}")

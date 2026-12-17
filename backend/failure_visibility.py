@@ -1,47 +1,14 @@
-"""
-backend.failure_visibility — Failure Visibility Engine (Anti-Bullshit Layer)
+"""Collect a country's limitations into one block attached to its export.
 
-SECTION 6 of Final Hardening Pass.
-
-Problem addressed:
-    The system is internally rigorous but could still be misinterpreted
-    as "fully valid" by consumers who don't read governance fields.
-    Every limitation, construct flag, alignment issue, and invariant
-    violation MUST be surfaced in a way that cannot be ignored.
-
-This module produces:
-    - validity_warnings[]  — issues that limit how output should be used
-    - construct_flags[]    — construct substitution and validity issues
-    - alignment_flags[]    — external alignment issues
-    - invariant_violations[] — internal consistency violations
-
-Each entry includes:
-    - severity (WARNING, ERROR, CRITICAL)
-    - rule_id
-    - explanation
-
-Design contract:
-    - No consumer can import ISI output without seeing limitations.
-    - Warnings are ATTACHED to the data, not in a separate file.
-    - Severity classification is machine-readable.
-    - The system self-degrades rather than silently passing weak data.
-
-Honesty note:
-    This module exists because even rigorous systems can be misused.
-    A policy-maker who only reads the composite score and ignores
-    governance tiers, construct warnings, and alignment flags would
-    reach dangerously wrong conclusions. This module makes that
-    impossible by embedding warnings INTO the output.
+Validity warnings, construct flags, alignment flags and invariant violations
+travel with the data, so a reader of the composite score cannot miss them.
+Each flag has a severity, rule_id, category and explanation.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FLAG SEVERITY
-# ═══════════════════════════════════════════════════════════════════════════
 
 class FlagSeverity:
     """Severity levels for visibility flags."""
@@ -58,10 +25,6 @@ VALID_FLAG_SEVERITIES = frozenset({
     FlagSeverity.CRITICAL,
 })
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FLAG CONSTRUCTORS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _flag(
     severity: str,
@@ -81,23 +44,15 @@ def _flag(
     return entry
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# VALIDITY WARNINGS — GENERAL USAGE LIMITATIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def collect_validity_warnings(
     country: str,
     governance_result: dict[str, Any] | None = None,
     decision_usability: dict[str, Any] | None = None,
     construct_enforcement: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect validity warnings for a country's output.
-
-    These are conditions that limit how ISI output should be used.
-    """
+    """Collect conditions that limit how a country's ISI output should be used."""
     warnings: list[dict[str, Any]] = []
 
-    # Governance-based warnings
     if governance_result:
         tier = governance_result.get("governance_tier", "UNKNOWN")
         if tier == "NON_COMPARABLE":
@@ -134,7 +89,6 @@ def collect_validity_warnings(
                 governance_tier=tier,
             ))
 
-        # Producer inversions
         n_inverted = governance_result.get("n_producer_inverted_axes", 0)
         if n_inverted >= 2:
             warnings.append(_flag(
@@ -159,7 +113,6 @@ def collect_validity_warnings(
                 n_inverted_axes=n_inverted,
             ))
 
-    # Decision usability warnings
     if decision_usability:
         usab_class = decision_usability.get("decision_usability_class")
         if usab_class == "INVALID_FOR_COMPARISON":
@@ -185,7 +138,6 @@ def collect_validity_warnings(
                 usability_class=usab_class,
             ))
 
-    # Construct enforcement warnings
     if construct_enforcement:
         n_invalid = construct_enforcement.get("n_invalid", 0)
         n_degraded = construct_enforcement.get("n_degraded", 0)
@@ -216,19 +168,12 @@ def collect_validity_warnings(
     return warnings
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONSTRUCT FLAGS — MEASUREMENT VALIDITY ISSUES
-# ═══════════════════════════════════════════════════════════════════════════
-
 def collect_construct_flags(
     country: str,
     readiness_matrix: list[dict[str, Any]] | None = None,
     construct_enforcement: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect construct validity flags for a country.
-
-    These flag axes where the measurement does not match the axis label.
-    """
+    """Flag axes whose measurement does not match what the axis label claims."""
     flags: list[dict[str, Any]] = []
 
     if readiness_matrix:
@@ -279,20 +224,13 @@ def collect_construct_flags(
     return flags
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ALIGNMENT FLAGS — EXTERNAL VALIDATION ISSUES
-# ═══════════════════════════════════════════════════════════════════════════
-
 def collect_alignment_flags(
     country: str,
     external_validation: dict[str, Any] | None = None,
     sensitivity_result: dict[str, Any] | None = None,
     mapping_audit_results: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect alignment flags for a country.
-
-    These flag issues with external benchmark alignment.
-    """
+    """Flag problems with a country's alignment to external benchmarks."""
     flags: list[dict[str, Any]] = []
 
     if external_validation:
@@ -332,7 +270,6 @@ def collect_alignment_flags(
                 ),
             ))
 
-        # Per-axis divergence flags
         for aa in external_validation.get("per_axis_summary", []):
             if aa.get("alignment_status") == "NO_EXTERNAL_DATA":
                 flags.append(_flag(
@@ -346,7 +283,6 @@ def collect_alignment_flags(
                     axis_id=aa["axis_id"],
                 ))
 
-    # Sensitivity flags
     if sensitivity_result:
         stability = sensitivity_result.get("stability_class")
         if stability == "ALIGNMENT_UNSTABLE":
@@ -373,7 +309,6 @@ def collect_alignment_flags(
                 stability_class=stability,
             ))
 
-    # Mapping audit flags
     if mapping_audit_results:
         for bm_id, audit in mapping_audit_results.items():
             validity = audit.get("mapping_validity")
@@ -406,18 +341,10 @@ def collect_alignment_flags(
     return flags
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INVARIANT VIOLATION FLAGS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def collect_invariant_flags(
     invariant_result: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Convert invariant violations to visibility flags.
-
-    Translates internal invariant violation records into the unified
-    flag format.
-    """
+    """Convert invariant violation records to visibility flags."""
     flags: list[dict[str, Any]] = []
 
     if invariant_result is None:
@@ -447,10 +374,6 @@ def collect_invariant_flags(
     return flags
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# UNIFIED VISIBILITY BLOCK
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_visibility_block(
     country: str,
     governance_result: dict[str, Any] | None = None,
@@ -462,14 +385,10 @@ def build_visibility_block(
     mapping_audit_results: dict[str, dict[str, Any]] | None = None,
     invariant_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the unified failure visibility block for export.
+    """Build the visibility block attached to every country export.
 
-    This is the anti-bullshit layer — it aggregates ALL flags,
-    warnings, and issues into a single machine-readable block
-    that MUST be attached to every country output.
-
-    Returns:
-        Visibility block with all flag categories and severity summary.
+    Returns all flag categories, a severity summary and a trust_level
+    set by the worst severity present.
     """
     validity_warnings = collect_validity_warnings(
         country, governance_result, decision_usability, construct_enforcement,
@@ -484,13 +403,11 @@ def build_visibility_block(
 
     all_flags = validity_warnings + construct_flags + alignment_flags + invariant_violations
 
-    # Severity summary
     n_critical = sum(1 for f in all_flags if f["severity"] == FlagSeverity.CRITICAL)
     n_error = sum(1 for f in all_flags if f["severity"] == FlagSeverity.ERROR)
     n_warning = sum(1 for f in all_flags if f["severity"] == FlagSeverity.WARNING)
     n_info = sum(1 for f in all_flags if f["severity"] == FlagSeverity.INFO)
 
-    # Overall trust level
     if n_critical > 0:
         trust_level = "DO_NOT_USE"
         trust_explanation = (
@@ -541,32 +458,22 @@ def build_visibility_block(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# DECISION USABILITY HARDENING (SECTION 5)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def should_downgrade_usability(
     visibility_block: dict[str, Any],
     current_usability_class: str,
 ) -> dict[str, Any]:
-    """Determine if visibility flags require usability downgrade.
+    """Decide whether visibility flags force a lower usability class.
 
-    SECTION 5: Strict enforcement of hard constraints.
-
-    IF:
-    - empirical_alignment == CONTRADICTED
-    - OR construct_validity == INVALID (any axis)
-    - OR invariants CRITICAL violated
-
-    THEN:
-    → DecisionUsability = INVALID_FOR_COMPARISON
+    A CRITICAL construct flag or CRITICAL invariant violation forces
+    INVALID_FOR_COMPARISON. Overall divergence (AF-001) or unstable
+    alignment (AF-005) caps the class at STRUCTURALLY_LIMITED.
 
     Args:
         visibility_block: Output of build_visibility_block().
         current_usability_class: Current DecisionUsabilityClass.
 
     Returns:
-        Downgrade decision with new class and justification.
+        Downgrade decision with the final class and justification.
     """
     reasons: list[str] = []
     downgrade_to = current_usability_class
@@ -574,7 +481,6 @@ def should_downgrade_usability(
     n_critical = visibility_block["severity_summary"]["n_critical"]
     n_error = visibility_block["severity_summary"]["n_error"]
 
-    # Check for CRITICAL construct flags → INVALID
     critical_construct = [
         f for f in visibility_block["construct_flags"]
         if f["severity"] == FlagSeverity.CRITICAL
@@ -585,7 +491,6 @@ def should_downgrade_usability(
             f"{len(critical_construct)} CRITICAL construct validity issue(s)"
         )
 
-    # Check for CRITICAL invariant violations → INVALID
     critical_invariants = [
         f for f in visibility_block["invariant_violations"]
         if f["severity"] == FlagSeverity.CRITICAL
@@ -596,7 +501,6 @@ def should_downgrade_usability(
             f"{len(critical_invariants)} CRITICAL invariant violation(s)"
         )
 
-    # Check for alignment DIVERGENCE → at minimum STRUCTURALLY_LIMITED
     divergent_flags = [
         f for f in visibility_block["alignment_flags"]
         if f.get("rule_id") == "AF-001"  # Overall divergence
@@ -606,7 +510,6 @@ def should_downgrade_usability(
             downgrade_to = "STRUCTURALLY_LIMITED"
             reasons.append("Alignment DIVERGENT from external benchmarks")
 
-    # Check alignment UNSTABLE → downgrade
     unstable_flags = [
         f for f in visibility_block["alignment_flags"]
         if f.get("rule_id") == "AF-005"
@@ -633,17 +536,13 @@ def should_downgrade_usability(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# RANKING EXCLUSION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def should_exclude_from_ranking(
     visibility_block: dict[str, Any],
 ) -> dict[str, Any]:
-    """Determine if a country should be excluded from rankings.
+    """Decide whether a country is excluded from rankings.
 
-    Countries with INVALID usability MUST NOT appear in rankings.
-    This is the final enforcement gate.
+    Any CRITICAL flag (trust_level DO_NOT_USE) excludes it. This is the
+    last enforcement gate before ranking.
     """
     trust = visibility_block.get("trust_level", "UNKNOWN")
     n_critical = visibility_block["severity_summary"]["n_critical"]

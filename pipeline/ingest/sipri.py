@@ -1,62 +1,24 @@
-"""
-pipeline.ingest.sipri — SIPRI Arms Transfers ingestion (production).
+"""SIPRI Arms Transfers ingestion for the defense axis.
 
-Canonical source:
-    data/raw/sipri/trade-register.csv
-    SIPRI Trade Register CSV export — GLOBAL (all suppliers, all recipients).
-    Generated: 22 Mar 2026. Covers deliveries 2020–2025.
+Source: data/raw/sipri/trade-register.csv, the global SIPRI Trade Register
+export (all suppliers and recipients, generated 22 Mar 2026, deliveries
+2020-2025). The older sipri_trade_register_2019_2024.csv (EU-27 recipients
+only, 16-column schema) is deprecated.
 
-    DEPRECATED (do not use):
-    data/raw/sipri/sipri_trade_register_2019_2024.csv
-    (EU-27 recipients only, old 16-column schema, 2019–2024 year range)
+The export has 11 preamble lines before the CSV header. Columns used:
+    Supplier             partner (arms exporter)
+    Recipient            reporter (arms importer)
+    Delivery year        one year per row
+    TIV delivery values  realized TIV for the delivery, used as the value
+    Designation          kept as product_desc
+    Armament category    kept as sub_category
 
-Raw file schema (17 columns, comma-delimited, UTF-8):
-    0:  SIPRI AT Database ID
-    1:  Supplier                  → partner (arms exporter)
-    2:  Recipient                 → reporter (arms importer)
-    3:  Designation               → weapon designation (retained)
-    4:  Description               → weapon description (retained)
-    5:  Armament category         → sub_category (retained)
-    6:  Order date
-    7:  Order date is estimate
-    8:  Numbers delivered
-    9:  Numbers delivered is estimate
-    10: Delivery year             → year (single integer per row)
-    11: Delivery year is estimate
-    12: Status                    → New / Second hand / Second hand but modernized
-    13: SIPRI estimate
-    14: TIV deal unit
-    15: TIV delivery values       → value (realized TIV for this delivery row)
-    16: Local production
+Rows are dropped when either party does not resolve to a state through
+SIPRI_TO_ISO2, on self-trade, when TIV is zero or unparseable, or when the
+delivery year is outside SIPRI_YEAR_RANGE (2020-2025). The last year may be
+partial because SIPRI updates the register continuously.
 
-Encoding: UTF-8 (ASCII text).
-Preamble: 11 lines of metadata text (lines 0–10), CSV header on line 11.
-
-Transformation contract:
-    1. Skip 11 preamble lines, parse CSV header from line 11.
-    2. For each data row: extract Recipient, Supplier, Delivery year, TIV delivery values.
-    3. Resolve Recipient/Supplier names to ISO-2 via SIPRI_TO_ISO2.
-    4. Drop rows where:
-       - Recipient or Supplier resolves to None (unmapped / aggregate / non-state)
-       - Recipient != requested reporter
-       - TIV delivery values <= 0 or unparseable
-       - Delivery year outside [2020, 2025]
-       - Self-trade (reporter == partner)
-    5. Each row = one bilateral record (one delivery year, one TIV value).
-       No year splitting needed — the global register has one year per row.
-    6. Normalize via standard normalize_records() pipeline.
-    7. Output: BilateralDataset per reporter, axis="defense", source="sipri".
-
-ISI perspective:
-    reporter = Recipient (country whose defense dependency we measure)
-    partner  = Supplier  (who supplies arms)
-
-Year window: 2020–2025 inclusive (from SIPRI_YEAR_RANGE in config.py).
-    2025 is flagged as partial-risk (SIPRI data updated continuously).
-
-Manifest:
-    data/meta/sipri_manifest.json — tracks file hash, row count, schema version.
-    Verified on every ingestion for reproducibility.
+data/meta/sipri_manifest.json holds the file hash, checked on every run.
 """
 
 from __future__ import annotations
@@ -79,26 +41,20 @@ from pipeline.status import IngestionStatus
 
 logger = logging.getLogger("pipeline.ingest.sipri")
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-# Number of preamble lines before the CSV column header
 SIPRI_PREAMBLE_LINES = 11
 
 # Backward-compat alias used by some tests
 SIPRI_METADATA_LINES = SIPRI_PREAMBLE_LINES
 
-# Canonical raw file — SINGLE source of truth (global register, all countries)
+# Global register covering all countries.
 SIPRI_CANONICAL_FILE = "trade-register.csv"
 
-# DEPRECATED old file — kept as constant so code can detect and warn
+# Old EU-only file, kept so ingest_sipri can warn if it is passed in.
 _SIPRI_DEPRECATED_FILE = "sipri_trade_register_2019_2024.csv"
 
-# Manifest path — verified on every ingestion for reproducibility
 SIPRI_MANIFEST_PATH = META_DIR / "sipri_manifest.json"
 
-# Required columns — exact header names from the global register
+# Header names in the global register; older names are matched as aliases.
 SIPRI_REQUIRED_COLUMNS: tuple[str, ...] = (
     "Supplier",
     "Recipient",
@@ -106,20 +62,16 @@ SIPRI_REQUIRED_COLUMNS: tuple[str, ...] = (
     "TIV delivery values",
 )
 
-# Partial year flag: the last year in the range may have incomplete deliveries.
-# SIPRI data is updated continuously; 2025 rows may not reflect full-year totals.
+# The last year in the range may be incomplete. SIPRI updates the register
+# continuously, so 2025 rows may not be full-year totals.
 SIPRI_LATEST_YEAR_PARTIAL: bool = True
 
 
-# ---------------------------------------------------------------------------
-# Manifest verification
-# ---------------------------------------------------------------------------
-
 def _verify_manifest(raw_path: Path) -> dict | None:
-    """Verify raw file against manifest for reproducibility.
+    """Check raw_path's SHA-256 against the manifest.
 
-    Returns manifest file entry if verified, None if no manifest or mismatch.
-    Logs warning on hash mismatch (does NOT block ingestion).
+    Returns the manifest entry for the file, or None if there is no manifest
+    or no entry. A hash mismatch logs a warning but does not block ingestion.
     """
     if not SIPRI_MANIFEST_PATH.is_file():
         logger.debug("No SIPRI manifest at %s — skipping verification", SIPRI_MANIFEST_PATH)
@@ -152,14 +104,10 @@ def _verify_manifest(raw_path: Path) -> dict | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Parsing helpers
-# ---------------------------------------------------------------------------
-
 def _parse_tiv(val: str) -> float:
     """Parse a SIPRI TIV value.
 
-    Handles: normal floats, zero, empty → 0, question marks stripped.
+    Strips "?" markers. Empty or unparseable values give 0.0.
     """
     val = val.strip().replace("?", "").strip()
     if not val:
@@ -171,10 +119,9 @@ def _parse_tiv(val: str) -> float:
 
 
 def _parse_delivery_year(val: str) -> int | None:
-    """Parse a single delivery year integer.
+    """Parse one delivery year.
 
-    In the global register each row has exactly one delivery year.
-    Returns None if unparseable.
+    Returns None if unparseable or outside 1990-2030.
     """
     val = val.strip().replace("?", "").strip()
     try:
@@ -187,10 +134,10 @@ def _parse_delivery_year(val: str) -> int | None:
 
 
 def _parse_delivery_years(year_str: str) -> list[int]:
-    """Parse delivery years — handles both single-year and semicolon-separated.
+    """Parse one delivery year or a semicolon- or comma-separated list.
 
-    The global register uses single years per row, but this function
-    also supports the old semicolon format for synthetic test CSVs.
+    The global register has one year per row. The list form is for the old
+    format and synthetic test CSVs.
     """
     years = []
     for part in year_str.replace(",", ";").split(";"):
@@ -201,29 +148,26 @@ def _parse_delivery_years(year_str: str) -> list[int]:
 
 
 def _resolve_sipri_country(name: str) -> str | None:
-    """Resolve SIPRI country name to ISO-2 code.
+    """Resolve a SIPRI country name to an ISO-2 code.
 
-    Returns None for unknown, aggregate, multinational, or non-state entries.
-    Codes starting with '__' are sentinel values:
-        __UNKNOWN__       — unresolvable entity
-        __NONSTATE__      — armed non-state actor / sub-national faction
-        __MULTINATIONAL__ — intergovernmental organization (NATO, AU, UN)
+    Returns None for unknown, aggregate, multinational or non-state entries.
+    Codes starting with "__" are sentinels:
+        __UNKNOWN__        unresolvable entity
+        __NONSTATE__       armed non-state actor or sub-national faction
+        __MULTINATIONAL__  intergovernmental organization (NATO, AU, UN)
 
-    All are dropped from ISI computation; the calling function tracks
-    each category separately for audit transparency.
+    All are dropped from the ISI; the caller counts each category for the audit.
     """
     name = name.strip()
     if not name:
         return None
 
-    # Direct lookup
     if name in SIPRI_TO_ISO2:
         code = SIPRI_TO_ISO2[name]
         if code.startswith("__"):
             return None  # aggregate / unknown / non-state / multinational
         return code
 
-    # Case-insensitive fallback
     name_lower = name.lower()
     for sipri_name, code in SIPRI_TO_ISO2.items():
         if sipri_name.lower() == name_lower:
@@ -238,17 +182,16 @@ def _classify_sipri_entity(name: str) -> str:
     """Classify a SIPRI entity name into a category for audit tracking.
 
     Returns one of:
-        "STATE"          — resolved to a sovereign ISO-2 code
-        "MULTINATIONAL"  — intergovernmental organization (NATO, AU, UN)
-        "NONSTATE"       — armed non-state actor / sub-national faction
-        "UNKNOWN"        — explicit __UNKNOWN__ sentinel or unresolvable
-        "UNMAPPED"       — not present in SIPRI_TO_ISO2 at all
+        "STATE"          resolved to a sovereign ISO-2 code
+        "MULTINATIONAL"  intergovernmental organization (NATO, AU, UN)
+        "NONSTATE"       armed non-state actor or sub-national faction
+        "UNKNOWN"        explicit __UNKNOWN__ sentinel
+        "UNMAPPED"       not in SIPRI_TO_ISO2
     """
     name = name.strip()
     if not name:
         return "UNMAPPED"
 
-    # Direct lookup
     if name in SIPRI_TO_ISO2:
         code = SIPRI_TO_ISO2[name]
         if code == "__MULTINATIONAL__":
@@ -259,7 +202,6 @@ def _classify_sipri_entity(name: str) -> str:
             return "UNKNOWN"
         return "STATE"
 
-    # Case-insensitive fallback
     name_lower = name.lower()
     for sipri_name, code in SIPRI_TO_ISO2.items():
         if sipri_name.lower() == name_lower:
@@ -274,10 +216,6 @@ def _classify_sipri_entity(name: str) -> str:
     return "UNMAPPED"
 
 
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
-
 def ingest_sipri(
     reporter_iso2: str,
     raw_path: Path | None = None,
@@ -285,9 +223,8 @@ def ingest_sipri(
 ) -> tuple[BilateralDataset | None, dict]:
     """Ingest SIPRI Trade Register data for a single ISI reporter.
 
-    Uses the global register (trade-register.csv) which covers ALL countries.
-    No EU-only coverage guard — every country that appears as a Recipient
-    in the SIPRI database will produce results.
+    The global register covers all countries, so any reporter that appears
+    as a Recipient produces results.
 
     Args:
         reporter_iso2: ISO-2 code of the ISI reporter (Recipient / arms importer).
@@ -341,7 +278,6 @@ def ingest_sipri(
         "status": IngestionStatus.PENDING,
     }
 
-    # ── Deprecation guard: warn if old file is being referenced ──────────
     if user_supplied_path and raw_path.name == _SIPRI_DEPRECATED_FILE:
         logger.warning(
             "SIPRI: using DEPRECATED file '%s' — switch to '%s'",
@@ -353,7 +289,6 @@ def ingest_sipri(
         logger.error("SIPRI raw file not found: %s", raw_path)
         return None, stats
 
-    # ── Manifest verification ────────────────────────────────────────────
     manifest_entry = _verify_manifest(raw_path)
     if manifest_entry:
         stats["manifest_verified"] = True
@@ -366,7 +301,7 @@ def ingest_sipri(
 
     raw_records: list[BilateralRecord] = []
 
-    # ── File encoding: try UTF-8 first (new file), fall back to Latin-1 ──
+    # The global register is UTF-8; older exports may need Latin-1.
     encoding = "utf-8"
     try:
         raw_path.read_text(encoding="utf-8")
@@ -376,7 +311,6 @@ def ingest_sipri(
     with open(raw_path, "r", encoding=encoding, newline="") as f:
         reader = csv.reader(f)
 
-        # Skip preamble lines
         for _ in range(SIPRI_PREAMBLE_LINES):
             try:
                 next(reader)
@@ -386,7 +320,6 @@ def ingest_sipri(
                              SIPRI_PREAMBLE_LINES)
                 return None, stats
 
-        # Read column header
         try:
             header = next(reader)
         except StopIteration:
@@ -397,11 +330,8 @@ def ingest_sipri(
         header_stripped = [h.strip() for h in header]
         header_map: dict[str, int] = {h: i for i, h in enumerate(header_stripped)}
 
-        # ── Schema enforcement ───────────────────────────────────────────
-        # Column name resolution: supports both the new global register
-        # (exact column names) and the old EU-only file / synthetic test CSVs.
-        #
-        # Alias map: new canonical name → list of acceptable alternatives
+        # Accept the global register's exact headers and the older names
+        # used by the EU-only file and synthetic test CSVs.
         _COL_ALIASES: dict[str, list[str]] = {
             "Supplier": ["supplier"],
             "Recipient": ["recipient"],
@@ -425,7 +355,6 @@ def ingest_sipri(
                         return i
             return None
 
-        # Resolve all required columns
         resolved: dict[str, int | None] = {
             col: _find_col(col) for col in SIPRI_REQUIRED_COLUMNS
         }
@@ -444,7 +373,6 @@ def ingest_sipri(
         idx_tiv = resolved["TIV delivery values"]
         idx_delivery_year = resolved["Delivery year"]
 
-        # Optional retained context fields
         idx_designation = header_map.get("Designation")
         if idx_designation is None:
             # Old schema: "Weapon designation"
@@ -466,7 +394,6 @@ def ingest_sipri(
                         idx_category = i
                         break
 
-        # Parse data rows
         for row in reader:
             stats["rows_read"] += 1
 
@@ -476,7 +403,7 @@ def ingest_sipri(
             if len(row) <= min_len:
                 continue
 
-            # ── Recipient (ISI reporter / arms importer) ─────────────────
+            # Recipient is the ISI reporter (arms importer).
             recipient_name = row[idx_recipient].strip()
             recipient_class = _classify_sipri_entity(recipient_name)
             stats["entity_classification"][f"recipients_{recipient_class.lower()}"] += 1
@@ -497,7 +424,7 @@ def ingest_sipri(
                 stats["rows_reporter_mismatch"] += 1
                 continue
 
-            # ── Supplier (ISI partner / arms exporter) ───────────────────
+            # Supplier is the ISI partner (arms exporter).
             supplier_name = row[idx_supplier].strip()
             supplier_class = _classify_sipri_entity(supplier_name)
             stats["entity_classification"][f"suppliers_{supplier_class.lower()}"] += 1
@@ -514,12 +441,10 @@ def ingest_sipri(
                     stats["rows_unmapped_supplier"] += 1
                 continue
 
-            # ── Self-trade guard ─────────────────────────────────────────
             if recipient_iso2 == supplier_iso2:
                 stats["rows_self_trade"] += 1
                 continue
 
-            # ── Delivery year ────────────────────────────────────────────
             if idx_delivery_year is not None:
                 year_str = row[idx_delivery_year].strip()
             else:
@@ -534,7 +459,6 @@ def ingest_sipri(
                 stats["rows_no_delivery_year"] += 1
                 continue
 
-            # Filter to year range
             relevant_years = [
                 y for y in delivery_years
                 if year_range[0] <= y <= year_range[1]
@@ -544,13 +468,11 @@ def ingest_sipri(
                 stats["rows_year_out_of_range"] += 1
                 continue
 
-            # ── TIV delivery value ───────────────────────────────────────
             tiv = _parse_tiv(row[idx_tiv])
             if tiv <= 0:
                 stats["rows_zero_tiv"] += 1
                 continue
 
-            # ── Optional context fields ──────────────────────────────────
             designation = ""
             if idx_designation is not None and len(row) > idx_designation:
                 designation = row[idx_designation].strip()
@@ -558,7 +480,7 @@ def ingest_sipri(
             if idx_category is not None and len(row) > idx_category:
                 category = row[idx_category].strip()
 
-            # Distribute TIV across delivery years (for multi-year rows)
+            # Old-format rows can span several years; split TIV evenly across them.
             tiv_per_year = tiv / len(relevant_years)
 
             for year in relevant_years:
@@ -581,7 +503,6 @@ def ingest_sipri(
         logger.warning("SIPRI: no records for %s in years %s", reporter_iso2, year_range)
         return None, stats
 
-    # ── Partial year metadata ────────────────────────────────────────────
     if SIPRI_LATEST_YEAR_PARTIAL:
         years_in_data = set(r.year for r in raw_records)
         max_year = max(years_in_data) if years_in_data else year_range[1]
@@ -594,7 +515,6 @@ def ingest_sipri(
             )
             stats["partial_year_risk"] = True
 
-    # ── Normalize ────────────────────────────────────────────────────────
     normalized, norm_audit = normalize_records(
         raw_records,
         source="sipri",
@@ -602,7 +522,6 @@ def ingest_sipri(
         reporter_filter=reporter_iso2,
     )
 
-    # ── Build BilateralDataset ───────────────────────────────────────────
     dataset = BilateralDataset(
         reporter=reporter_iso2,
         axis="defense",

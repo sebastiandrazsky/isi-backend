@@ -1,37 +1,11 @@
-"""
-backend.calibration_config — Empirical Calibration Configuration
+"""Versioned weights for dominant-constraint scoring in epistemic_arbiter.
 
-EXTENSION PASS A: Empirical Calibration Layer.
-
-Problem addressed:
-    The dominant constraint scoring in epistemic_arbiter uses fixed
-    heuristic weights (severity=3, claims_forbidden=2, primary_path=1).
-    These are reasonable but unvalidated. Without a calibration
-    mechanism, the weights cannot improve from empirical evidence.
-
-Solution:
-    A versioned, immutable-at-runtime calibration artifact that stores:
-    - The dominance weight vector
-    - Feature definitions
-    - Calibration metadata (dataset, timestamp, method)
-
-    The arbiter reads this artifact at scoring time. If missing or
-    corrupted, the arbiter deterministically reverts to the original
-    heuristic weights.
-
-Design contract:
-    - Calibration config is DATA, not LOGIC.
-    - Weights are FROZEN at runtime — no online learning, no feedback
-      loops, no self-modifying behavior.
-    - Every arbiter verdict exposes which calibration version and
-      weight vector it used.
-    - CALIBRATION_LOCK invariant: runtime weights must match the
-      versioned config exactly.
-
-Honesty note:
-    "Heuristic weights are honest defaults. Calibrated weights are
-    empirically grounded replacements. Both are explicit, versioned,
-    and auditable. Neither is hidden or self-modifying."
+The hand-tuned heuristic weights below have never been validated, so this
+module lets an offline-fitted config replace them. Weights are fixed at
+runtime, with no online learning. Until a fitted config is loaded, the
+arbiter uses the heuristic weights. The CALIBRATION_LOCK invariant
+(ARB-005) checks that every arbiter verdict used the active config's
+version and weights.
 """
 
 from __future__ import annotations
@@ -39,29 +13,18 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CALIBRATION MODE — honest labeling
-# ═══════════════════════════════════════════════════════════════════════════
-
 class CalibrationMode:
-    """Runtime calibration mode — honest about provenance.
+    """Where the active weights came from.
 
-    HEURISTIC_DEFAULT: Weights are hand-tuned defaults. No fitting
-        was performed. This is the honest label for the current state.
-    FITTED: Weights were produced by an offline fitting procedure
-        against labeled data. method != 'manual_heuristic' and
-        dataset != 'none' are required preconditions.
+    HEURISTIC_DEFAULT: hand-tuned defaults; no fitting was done.
+    FITTED: produced by offline fitting against labeled data. Requires
+        method != 'manual_heuristic' and dataset != 'none'.
     """
     HEURISTIC_DEFAULT = "HEURISTIC_DEFAULT"
     FITTED = "FITTED"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# WEIGHT FEATURE DEFINITIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
-# These are the features used in dominance scoring.
-# The feature set is FIXED — calibration changes weights, not features.
+# Calibration changes the weights, never the feature set.
 DOMINANCE_FEATURES: tuple[str, ...] = (
     "severity",          # ARBITER_STATUS_ORDER level of the reason
     "claims_forbidden",  # Number of claim categories this source forbids
@@ -89,10 +52,6 @@ FEATURE_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HEURISTIC DEFAULTS (original hand-tuned weights)
-# ═══════════════════════════════════════════════════════════════════════════
-
 HEURISTIC_WEIGHTS: dict[str, float] = {
     "severity": 3.0,
     "claims_forbidden": 2.0,
@@ -103,16 +62,10 @@ HEURISTIC_WEIGHTS: dict[str, float] = {
 HEURISTIC_VERSION = "heuristic-v1"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CALIBRATION CONFIG (the artifact)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class CalibrationConfig:
-    """Immutable calibration configuration artifact.
+    """Calibration weights plus provenance metadata, read-only once built.
 
-    Once constructed, the weights and metadata cannot change.
-    This is by design — the arbiter must not modify calibration
-    at runtime.
+    The arbiter must not change calibration at runtime.
     """
 
     __slots__ = (
@@ -130,7 +83,6 @@ class CalibrationConfig:
         timestamp: str = "unknown",
         notes: str = "",
     ) -> None:
-        # Validate features
         required = set(DOMINANCE_FEATURES)
         provided = set(weights.keys())
         if provided != required:
@@ -141,7 +93,6 @@ class CalibrationConfig:
                 f"Missing: {missing}, Extra: {extra}"
             )
 
-        # Validate weights are finite non-negative
         for feature, w in weights.items():
             if not isinstance(w, (int, float)) or w < 0:
                 raise ValueError(
@@ -196,13 +147,10 @@ class CalibrationConfig:
         """True only if weights were produced by offline fitting.
 
         Requires: method != 'manual_heuristic' AND dataset != 'none'.
-        This is the honesty check — no weight is called fitted
-        unless it actually was.
         """
         return self._mode == CalibrationMode.FITTED
 
     def weight(self, feature: str) -> float:
-        """Get weight for a single feature."""
         if feature not in self._weights:
             raise KeyError(
                 f"Unknown feature '{feature}'. "
@@ -211,7 +159,6 @@ class CalibrationConfig:
         return self._weights[feature]
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to dict for audit/export."""
         return {
             "version": self._version,
             "weights": dict(self._weights),
@@ -231,10 +178,6 @@ class CalibrationConfig:
         )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# DEFAULT INSTANCE (heuristic fallback)
-# ═══════════════════════════════════════════════════════════════════════════
-
 DEFAULT_CALIBRATION = CalibrationConfig(
     version=HEURISTIC_VERSION,
     weights=HEURISTIC_WEIGHTS,
@@ -249,28 +192,23 @@ DEFAULT_CALIBRATION = CalibrationConfig(
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ACTIVE CONFIG (module-level, set once at import)
-# ═══════════════════════════════════════════════════════════════════════════
-
 _active_config: CalibrationConfig = DEFAULT_CALIBRATION
 
 
 def get_active_calibration() -> CalibrationConfig:
-    """Return the currently active calibration config.
+    """Return the active calibration config.
 
-    If no fitted calibration has been loaded, returns the
-    heuristic default. Check config.mode for honest labeling.
+    This is the heuristic default unless load_calibration() was called.
+    config.mode says whether the weights were fitted.
     """
     return _active_config
 
 
 def load_calibration(config: CalibrationConfig) -> None:
-    """Load a calibration config as the active configuration.
+    """Set the active calibration config.
 
-    This is called ONCE during system initialization, not at
-    runtime within the pipeline. The arbiter reads from
-    get_active_calibration() which returns whatever was loaded.
+    Call once at startup, never from inside the pipeline. The arbiter
+    reads whatever was loaded through get_active_calibration().
 
     Args:
         config: A validated CalibrationConfig instance.
@@ -292,12 +230,7 @@ def reset_to_heuristic() -> None:
     _active_config = DEFAULT_CALIBRATION
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CALIBRATION PIPELINE INTERFACE (OFFLINE ONLY)
-# ═══════════════════════════════════════════════════════════════════════════
-
-# This section defines the SCHEMA for offline calibration.
-# The actual optimization is done OUTSIDE the pipeline.
+# Schemas for offline calibration. The fitting itself runs outside the pipeline.
 
 CALIBRATION_DATA_SCHEMA: dict[str, str] = {
     "country": "ISO-2 country code",

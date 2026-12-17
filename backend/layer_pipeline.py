@@ -1,34 +1,9 @@
-"""
-backend.layer_pipeline — Explicit, Deterministic Execution Pipeline
+"""Dependency-ordered pipeline for the per-country computation layers.
 
-SECTION 1 of Final Closure Pass: Execution Pipeline Hardening.
-
-Problem addressed:
-    build_country_json() previously relied on IMPLICIT ordering of
-    function calls. This is fragile: reorder two lines and the system
-    silently produces wrong output. No layer declared its dependencies.
-
-Solution:
-    Each computation step is a registered Layer with:
-    - name: unique identifier
-    - compute: function that takes (state, context) → partial result
-    - requires: set of layer names that must have completed first
-    - produces: set of state keys this layer writes
-
-    The pipeline runner:
-    1. Validates the DAG (no cycles, no missing deps)
-    2. Executes in topological order
-    3. Asserts required inputs exist before each step
-    4. Asserts outputs were produced after each step
-    5. Rejects duplicate layers
-    6. Rejects undeclared input access
-
-Design contract:
-    - Execution order is DETERMINISTIC (topological sort with stable tie-break)
-    - No layer may access state keys not listed in its requires
-    - No layer may write state keys not listed in its produces
-    - Pipeline failure is LOUD — never silent
-    - The pipeline is the ONLY sanctioned execution path
+Each Layer declares the layers it requires and the state keys it produces.
+Layers run in topological order with an alphabetical tie-break, so the
+order is deterministic. A layer may read only initial state and the
+outputs of layers it requires; any other read raises UndeclaredInputError.
 """
 
 from __future__ import annotations
@@ -45,10 +20,6 @@ from backend.failure_severity import (
     severity_at_least,
 )
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER DEFINITION
-# ═══════════════════════════════════════════════════════════════════════════
 
 @dataclass(frozen=True)
 class Layer:
@@ -67,22 +38,18 @@ class Layer:
 
 
 class PipelineError(Exception):
-    """Raised when pipeline structure or execution fails."""
     pass
 
 
 class MissingDependencyError(PipelineError):
-    """Raised when a layer's required dependency hasn't been computed."""
     pass
 
 
 class DuplicateLayerError(PipelineError):
-    """Raised when two layers share the same name."""
     pass
 
 
 class CyclicDependencyError(PipelineError):
-    """Raised when the layer DAG contains a cycle."""
     pass
 
 
@@ -96,28 +63,17 @@ class UndeclaredInputError(PipelineError):
     pass
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PIPELINE VALIDATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def validate_pipeline(layers: list[Layer]) -> list[str]:
-    """Validate pipeline structure. Returns execution order.
-
-    Checks:
-        1. No duplicate layer names
-        2. All dependencies reference existing layers
-        3. No cycles in the dependency graph
-        4. No output key conflicts between layers
+    """Validate the layer graph and return the execution order.
 
     Returns:
-        List of layer names in valid execution order.
+        Layer names in topological order, ties broken alphabetically.
 
     Raises:
         DuplicateLayerError: If two layers share the same name.
         MissingDependencyError: If a layer requires a non-existent layer.
         CyclicDependencyError: If the DAG has a cycle.
     """
-    # Check duplicates
     names = [l.name for l in layers]
     seen = set()
     for n in names:
@@ -125,7 +81,6 @@ def validate_pipeline(layers: list[Layer]) -> list[str]:
             raise DuplicateLayerError(f"Duplicate layer name: '{n}'")
         seen.add(n)
 
-    # Check all dependencies exist
     name_set = set(names)
     for layer in layers:
         for dep in layer.requires:
@@ -140,23 +95,19 @@ def validate_pipeline(layers: list[Layer]) -> list[str]:
     for layer in layers:
         for dep in layer.requires:
             in_degree[layer.name] = in_degree.get(layer.name, 0)
-    # Compute actual in-degrees
     for layer in layers:
         in_degree[layer.name] = len(layer.requires)
 
     order: list[str] = []
-    # Use sorted for deterministic tie-break
     available = sorted([n for n in names if in_degree[n] == 0])
 
     while available:
         current = available.pop(0)
         order.append(current)
-        # Reduce in-degree for dependents
         for layer in layers:
             if current in layer.requires:
                 in_degree[layer.name] -= 1
                 if in_degree[layer.name] == 0:
-                    # Insert in sorted position for stable ordering
                     available.append(layer.name)
                     available.sort()
 
@@ -168,10 +119,6 @@ def validate_pipeline(layers: list[Layer]) -> list[str]:
 
     return order
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# PIPELINE EXECUTION
-# ═══════════════════════════════════════════════════════════════════════════
 
 def run_pipeline(
     layers: list[Layer],
@@ -198,7 +145,9 @@ def run_pipeline(
         - _pipeline_worst_severity: worst failure severity across layers
 
     Raises:
-        PipelineError: On any structural or execution failure.
+        PipelineError: On a structural error, or when a non-critical layer
+            raises. A critical layer failure does not raise: it is recorded
+            as FAILED and the remaining layers are skipped.
     """
     execution_order = validate_pipeline(layers)
     layer_map = {l.name: l for l in layers}
@@ -206,7 +155,6 @@ def run_pipeline(
     state: dict[str, Any] = dict(initial_state) if initial_state else {}
     completed: set[str] = set()
 
-    # Track which state keys were produced by which layer
     key_provenance: dict[str, str] = {}
     for k in state:
         key_provenance[k] = "__initial__"
@@ -219,13 +167,11 @@ def run_pipeline(
     layer_severities: list[FailureSeverity] = []
     pipeline_start = time.monotonic()
 
-    # Track whether a critical failure has occurred (short-circuit)
     critical_failure = False
 
     for layer_name in execution_order:
         layer = layer_map[layer_name]
 
-        # Short-circuit: skip remaining layers on critical failure
         if critical_failure:
             result = LayerResult(
                 layer_name=layer_name,
@@ -243,7 +189,6 @@ def run_pipeline(
             })
             continue
 
-        # Assert all required layers have completed
         for dep in layer.requires:
             if dep not in completed:
                 raise MissingDependencyError(
@@ -251,7 +196,6 @@ def run_pipeline(
                     f"Completed: {sorted(completed)}"
                 )
 
-        # Execute with guarded state access and timing
         guarded_state = _GuardedState(state, layer, completed, key_provenance)
         layer_start = time.monotonic()
         layer_warnings: list[str] = []
@@ -260,16 +204,14 @@ def run_pipeline(
         try:
             outputs = layer.compute(guarded_state, context)
         except UndeclaredInputError:
-            raise  # Re-raise access violations — structural bug
+            raise  # Undeclared reads are wiring bugs, not layer failures.
         except Exception as e:
-            # Layer failed — classify severity
             elapsed_ms = (time.monotonic() - layer_start) * 1000
             severity = classify_layer_failure(layer_name, error=e, has_fallback_data=False)
             layer_severities.append(severity)
             layer_errors.append(f"{type(e).__name__}: {e}")
 
             if severity_at_least(severity, FailureSeverity.CRITICAL):
-                # Critical layer failure — short-circuit remaining pipeline
                 result = LayerResult(
                     layer_name=layer_name,
                     status=LayerExecutionStatus.FAILED,
@@ -289,14 +231,14 @@ def run_pipeline(
                 })
                 continue
 
-            # Non-critical failure — wrap in PipelineError as before
+            # Non-critical layers catch their own errors, so an exception
+            # that escapes one is a bug and should stop the run.
             raise PipelineError(
                 f"Layer '{layer_name}' failed during execution: {e}"
             ) from e
 
         elapsed_ms = (time.monotonic() - layer_start) * 1000
 
-        # Validate outputs
         if not isinstance(outputs, dict):
             raise MissingOutputError(
                 f"Layer '{layer_name}' must return a dict, got {type(outputs).__name__}"
@@ -309,7 +251,8 @@ def run_pipeline(
                     f"Produced: {sorted(outputs.keys())}"
                 )
 
-        # Check for degraded outputs (layer caught its own error)
+        # An "error" field means the layer caught its own failure and
+        # returned fallback data.
         is_degraded = False
         for key, value in outputs.items():
             if isinstance(value, dict) and value.get("error"):
@@ -336,7 +279,6 @@ def run_pipeline(
         )
         layer_results.append(result)
 
-        # Merge outputs into state
         for key, value in outputs.items():
             state[key] = value
             key_provenance[key] = layer_name
@@ -351,7 +293,6 @@ def run_pipeline(
 
     pipeline_total_ms = (time.monotonic() - pipeline_start) * 1000
 
-    # Determine pipeline status
     if failed_layers:
         pipeline_status = "FAILED"
     elif degraded_layers:
@@ -359,7 +300,6 @@ def run_pipeline(
     else:
         pipeline_status = "HEALTHY"
 
-    # Compute worst severity
     pipeline_worst = (
         worst_severity(*layer_severities) if layer_severities
         else FailureSeverity.INFO
@@ -378,13 +318,11 @@ def run_pipeline(
 
 
 class _GuardedState(dict):
-    """State wrapper that enforces declared input access.
+    """State view that enforces each layer's declared inputs.
 
-    A layer may only read keys that are:
-    1. In initial_state (pre-populated)
-    2. Produced by a layer listed in its requires
-
-    This prevents hidden cross-layer dependencies.
+    A layer may read only keys from initial_state or keys produced by a
+    layer listed directly in its requires. Keys starting with "_" are
+    exempt. This keeps cross-layer dependencies explicit.
     """
 
     def __init__(
@@ -398,17 +336,12 @@ class _GuardedState(dict):
         self._current_layer = current_layer
         self._completed = completed
         self._key_provenance = key_provenance
-        # Compute allowed keys: initial + keys from required layers' outputs
         self._allowed_keys: set[str] = set()
         for k, producer in key_provenance.items():
             if producer == "__initial__":
                 self._allowed_keys.add(k)
             elif producer in current_layer.requires:
                 self._allowed_keys.add(k)
-        # Also allow keys produced by dependencies' dependencies (transitive)
-        # — actually, we only need direct requires since the state is flat
-        # and each layer's outputs are in state after completion.
-        # A layer's requires already implies it can see those outputs.
         for dep in current_layer.requires:
             for k, producer in key_provenance.items():
                 if producer == dep:
@@ -439,12 +372,7 @@ class _GuardedState(dict):
         return super().get(key, default)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ISI COUNTRY PIPELINE DEFINITION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _compute_severity_layer(state: dict, ctx: dict) -> dict:
-    """Compute severity analysis from axis detail."""
     from backend.severity import (
         compute_axis_severity,
         compute_country_severity,
@@ -465,7 +393,6 @@ def _compute_severity_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_governance_layer(state: dict, ctx: dict) -> dict:
-    """Compute governance tier from axis detail and severity."""
     from backend.governance import assess_country_governance
     return {
         "governance": assess_country_governance(
@@ -478,7 +405,6 @@ def _compute_governance_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_falsification_layer(state: dict, ctx: dict) -> dict:
-    """Compute falsification assessment."""
     from backend.falsification import assess_country_falsification
     try:
         return {"falsification": assess_country_falsification(
@@ -493,7 +419,6 @@ def _compute_falsification_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_decision_usability_layer(state: dict, ctx: dict) -> dict:
-    """Compute decision usability classification."""
     from backend.eligibility import classify_decision_usability
     try:
         return {"decision_usability": classify_decision_usability(
@@ -509,7 +434,6 @@ def _compute_decision_usability_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_external_validation_layer(state: dict, ctx: dict) -> dict:
-    """Compute external validation block."""
     from backend.external_validation import build_external_validation_block
     from backend.constants import NUM_AXES
     try:
@@ -531,7 +455,6 @@ def _compute_external_validation_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_construct_enforcement_layer(state: dict, ctx: dict) -> dict:
-    """Compute construct enforcement."""
     from backend.construct_enforcement import enforce_all_axes
     from backend.eligibility import build_axis_readiness_matrix
     try:
@@ -557,7 +480,6 @@ def _compute_construct_enforcement_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_mapping_audit_layer(state: dict, ctx: dict) -> dict:
-    """Compute benchmark mapping audit."""
     from backend.benchmark_mapping_audit import get_mapping_audit_registry
     try:
         return {"mapping_audit_results": get_mapping_audit_registry()}
@@ -566,7 +488,6 @@ def _compute_mapping_audit_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_alignment_sensitivity_layer(state: dict, ctx: dict) -> dict:
-    """Compute alignment sensitivity."""
     from backend.alignment_sensitivity import run_alignment_sensitivity
     from backend.constants import NUM_AXES
     try:
@@ -595,7 +516,6 @@ def _compute_alignment_sensitivity_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_empirical_alignment_layer(state: dict, ctx: dict) -> dict:
-    """Compute empirical alignment classification."""
     from backend.eligibility import classify_empirical_alignment
     try:
         return {"empirical_alignment": classify_empirical_alignment(
@@ -606,7 +526,6 @@ def _compute_empirical_alignment_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_invariants_layer(state: dict, ctx: dict) -> dict:
-    """Compute invariant assessment."""
     from backend.invariants import assess_country_invariants
     from backend.constants import NUM_AXES
     try:
@@ -637,7 +556,6 @@ def _compute_invariants_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_failure_visibility_layer(state: dict, ctx: dict) -> dict:
-    """Compute failure visibility block."""
     from backend.failure_visibility import build_visibility_block
     try:
         return {"failure_visibility": build_visibility_block(
@@ -664,7 +582,6 @@ def _compute_failure_visibility_layer(state: dict, ctx: dict) -> dict:
 
 
 def _compute_reality_conflicts_layer(state: dict, ctx: dict) -> dict:
-    """Compute reality conflicts."""
     from backend.reality_conflicts import detect_reality_conflicts
     try:
         return {"reality_conflicts": detect_reality_conflicts(
@@ -682,8 +599,6 @@ def _compute_reality_conflicts_layer(state: dict, ctx: dict) -> dict:
             "error": "Reality conflict detection failed",
         }}
 
-
-# ── Layer Registry ──
 
 COUNTRY_PIPELINE: list[Layer] = [
     Layer(
@@ -776,10 +691,9 @@ def run_country_pipeline(
     all_scores: dict[int, dict[str, float]],
     axes_detail: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run the full country computation pipeline.
+    """Run COUNTRY_PIPELINE for one country.
 
-    This is the ONLY sanctioned entry point for computing
-    all layers for a single country.
+    Use this rather than calling the layer functions directly.
 
     Args:
         country: ISO-2 code.

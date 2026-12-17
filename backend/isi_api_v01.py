@@ -1,37 +1,19 @@
 #!/usr/bin/env python3
 """
-isi_api_v01.py — ISI API Server (hardened, v0.5)
+Read-only ISI API.
 
-Serves pre-materialized JSON artifacts produced by
-export_snapshot.py and a deterministic scenario simulation
-endpoint. Read endpoints are direct file reads from backend/v01/.
-The POST /scenario endpoint performs bounded, validated computation
-using the SAME data source as baseline endpoints.
-
-Endpoints:
-    GET /                       → API metadata
-    GET /countries              → All countries with summary scores
-    GET /country/{code}         → Full country detail
-    GET /country/{code}/axes    → All axis scores for one country
-    GET /country/{code}/axis/{n} → Single axis detail for one country
-    GET /axes                   → Axis registry
-    GET /axis/{n}               → Full axis detail across all countries
-    GET /isi                    → Composite ISI scores
-    POST /scenario              → What-if scenario simulation
-    GET /health                 → Health check
-    GET /ready                  → Readiness probe (Kubernetes / Railway)
-
-No computation. No database. No state.
-If a JSON file does not exist, the exporter has not been run.
+Serves the JSON files written by export_snapshot.py, with no database and
+no recomputation. A missing file means the exporter has not been run.
+POST /scenario runs a bounded what-if simulation, by default on the same
+isi.json that GET /isi serves.
 
 Environment variables:
-    ENV               — "dev" or "prod" (default: "prod")
-    ALLOWED_ORIGINS   — Comma-separated CORS origins (default: none)
-    ENABLE_DOCS       — "1" to force-enable /docs in prod
-    REQUIRE_DATA      — "1" to hard-fail startup if backend/v01 missing
-    REDIS_URL         — Optional Redis URL for distributed rate limiting
-
-Requires: fastapi, uvicorn, gunicorn, slowapi
+    ENV                     "dev" or "prod" (default "prod")
+    ALLOWED_ORIGINS         extra comma-separated CORS origins
+    ENABLE_DOCS             "1" to serve /docs in prod
+    REQUIRE_DATA            "1" to exit at startup if backend/v01 is missing or corrupt
+    REDIS_URL               optional Redis URL for shared rate-limit counters
+    ENABLE_INTERNAL_VERIFY  "1" to register /_internal/snapshot/verify
 """
 
 from __future__ import annotations
@@ -125,10 +107,7 @@ from backend.constants import (  # noqa: I001, E402
 )
 
 
-# ---------------------------------------------------------------------------
-# Logging configuration — structured JSON to stdout
-# ---------------------------------------------------------------------------
-
+# Most call sites log a json.dumps(...) payload, so the format is the bare message.
 _log_level = logging.DEBUG if os.getenv("ENV", "prod") == "dev" else logging.INFO
 logging.basicConfig(
     level=_log_level,
@@ -138,20 +117,12 @@ logging.basicConfig(
 logger = logging.getLogger("isi.api")
 
 
-# ---------------------------------------------------------------------------
-# Environment
-# ---------------------------------------------------------------------------
-
 ENV = os.getenv("ENV", "prod").lower().strip()
 ALLOWED_ORIGINS_RAW = os.getenv("ALLOWED_ORIGINS", "").strip()
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "").strip() == "1"
 REQUIRE_DATA = os.getenv("REQUIRE_DATA", "").strip() == "1"
 REDIS_URL = os.getenv("REDIS_URL", "").strip() or None
 
-
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
 
 BACKEND_ROOT = Path(__file__).resolve().parent / "v01"
 
@@ -160,10 +131,6 @@ EU27_SET = EU27_CODES
 
 VALID_AXES = set(range(1, NUM_AXES + 1))
 
-
-# ---------------------------------------------------------------------------
-# Rate limiter
-# ---------------------------------------------------------------------------
 
 _rate_storage: str | None = REDIS_URL if REDIS_URL else "memory://"
 
@@ -175,27 +142,19 @@ limiter = Limiter(
 )
 
 
-# ---------------------------------------------------------------------------
-# App construction
-# ---------------------------------------------------------------------------
-
 def _build_docs_kwargs() -> dict[str, Any]:
-    """Determine docs/redoc/openapi URL availability."""
     if ENV == "prod" and not ENABLE_DOCS:
         return {"docs_url": None, "redoc_url": None, "openapi_url": None}
     return {"docs_url": "/docs", "redoc_url": "/redoc"}
 
 
-# ---------------------------------------------------------------------------
-# Lifespan — replaces deprecated @app.on_event("startup")
-# ---------------------------------------------------------------------------
-
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Startup/shutdown lifecycle for the ISI API.
+    """Check backend data and the manifest at startup.
 
-    Startup: validate backend data, verify manifest integrity.
-    If REQUIRE_DATA=1 and data is missing or corrupt, exit immediately.
+    Exits the process if REQUIRE_DATA=1 and data is missing or fails the
+    manifest check, or if SNAPSHOT_STRICT_VALIDATION=1 and the latest
+    snapshot is invalid.
     """
     logger.info(json.dumps({
         "event": "startup",
@@ -208,7 +167,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     data_present = _data_available()
 
-    # Integrity verification
     if BACKEND_ROOT.is_dir():
         result = verify_manifest(BACKEND_ROOT)
         _integrity.update(result)
@@ -244,8 +202,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "reason": "Backend data directory not found or incomplete",
             }))
 
-    # Snapshot-layer strict validation at startup
-    # When STRICT=1, validate the latest snapshot and fail-fast if invalid.
     from backend.snapshot_resolver import STRICT_VALIDATION
     if STRICT_VALIDATION:
         try:
@@ -258,7 +214,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "year": latest_yr,
             }))
 
-            # Immutability check: verify snapshot files are read-only
+            # Immutable means the snapshot files are read-only on disk.
             from backend.immutability import check_snapshot_immutability
             immutability = check_snapshot_immutability(ctx.path)
             if not immutability["immutable"]:
@@ -278,9 +234,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             }))
             sys.exit(1)
 
-    yield  # App is running — serve requests
+    yield
 
-    # Shutdown (nothing to clean up for a read-only API)
+    # Read-only API: nothing to clean up on shutdown.
     logger.info(json.dumps({"event": "shutdown"}))
 
 
@@ -292,24 +248,13 @@ app = FastAPI(
     **_build_docs_kwargs(),
 )
 
-# Attach rate limiter
+# slowapi looks up the limiter on app.state.
 app.state.limiter = limiter
 
 
-# ---------------------------------------------------------------------------
-# CORS — Production origin policy
-#
-# Strict allow-list. No wildcard origins.
-#   - Production:  https://isi.internationalsovereignty.org
-#   - Legacy/preview: https://isi-frontend.vercel.app
-#   - Dev:         http://localhost:3000
-#   - Regex catch-all for future *.internationalsovereignty.org subdomains
-#
-# Credentials disabled (no cookies/auth headers cross-origin).
-# Only GET + OPTIONS (preflight) permitted.
-# ALLOWED_ORIGINS env var can extend the list at deploy time.
-# ---------------------------------------------------------------------------
-
+# CORS uses an explicit allow-list, never a wildcard origin. Credentials are
+# off, so no cookies or auth headers cross origins. ALLOWED_ORIGINS adds
+# origins at deploy time. isi-frontend.vercel.app is the legacy/preview host.
 PRODUCTION_ORIGINS: list[str] = [
     "https://isi.internationalsovereignty.org",
     "https://isi-frontend.vercel.app",
@@ -321,14 +266,13 @@ DEV_ORIGINS: list[str] = [
 
 _CORS_ORIGINS: list[str] = PRODUCTION_ORIGINS + DEV_ORIGINS
 
-# Extend with any deploy-time overrides (Railway env var)
 if ALLOWED_ORIGINS_RAW:
     for _o in ALLOWED_ORIGINS_RAW.split(","):
         _o = _o.strip()
         if _o and _o not in _CORS_ORIGINS:
             _CORS_ORIGINS.append(_o)
 
-# Regex: match any current or future subdomain of internationalsovereignty.org
+# Any subdomain of internationalsovereignty.org, including future ones.
 _CORS_ORIGIN_REGEX = r"https:\/\/.*\.internationalsovereignty\.org"
 
 app.add_middleware(
@@ -345,23 +289,15 @@ app.add_middleware(
 logger.info("CORS configured for: %s (regex: %s)", _CORS_ORIGINS, _CORS_ORIGIN_REGEX)
 
 
-# ---------------------------------------------------------------------------
-# Security & performance middleware (order matters: last registered = outermost)
-# Starlette runs middleware in reverse registration order.
-# Registration order here:  CORS → SecurityHeaders → ETag → RequestSizeLimit → RequestId → GZip
-# Execution order (outermost first): GZip → RequestId → RequestSizeLimit → ETag → SecurityHeaders → CORS
-# ---------------------------------------------------------------------------
-
+# Order matters. Starlette makes the last registered middleware the outermost,
+# so requests pass through GZip, RequestId, RequestSizeLimit, ETag,
+# SecurityHeaders and then CORS.
 app.add_middleware(SecurityHeadersMiddleware, enable_hsts=(ENV == "prod"))
 app.add_middleware(ETagMiddleware)
 app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
-
-# ---------------------------------------------------------------------------
-# Rate-limit error handler
-# ---------------------------------------------------------------------------
 
 @app.exception_handler(RateLimitExceeded)
 async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
@@ -372,21 +308,13 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONR
     )
 
 
-# ---------------------------------------------------------------------------
-# Validation error handler — 422 with received_payload
-#
-# When using `body: dict` as a parameter, FastAPI validates that the request
-# body is valid JSON. If parsing fails, FastAPI raises RequestValidationError
-# which defaults to 422. We intercept it here and return a structured
-# VALIDATION_ERROR with the raw payload echoed back. This catches malformed
-# JSON (missing Content-Type, non-JSON body, truncated body, etc.)
-# ---------------------------------------------------------------------------
-
+# FastAPI raises RequestValidationError when a `body: dict` route gets a body
+# that is not valid JSON (missing Content-Type, truncated, not JSON at all).
+# Return a structured 422 VALIDATION_ERROR that echoes the received payload.
 @app.exception_handler(RequestValidationError)
 async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     request_id: str = getattr(request.state, "request_id", "unknown")
 
-    # Attempt to echo back what the client sent (best-effort)
     received_payload: Any = None
     try:
         received_payload = exc.body  # FastAPI attaches raw body to the exception
@@ -421,10 +349,7 @@ async def _validation_error_handler(request: Request, exc: RequestValidationErro
     )
 
 
-# ---------------------------------------------------------------------------
-# Global exception handler — never leak internals
-# ---------------------------------------------------------------------------
-
+# Generic 500 so exception details never reach the client.
 @app.exception_handler(Exception)
 async def _global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
@@ -440,22 +365,16 @@ async def _global_exception_handler(request: Request, exc: Exception) -> JSONRes
     )
 
 
-# ---------------------------------------------------------------------------
-# JSON file cache — loaded once at startup, never recomputed
-# ---------------------------------------------------------------------------
-
+# Parsed backend/v01 files, loaded on first request and kept for the process lifetime.
 _cache: dict[str, Any] = {}
-_integrity: dict[str, Any] = {}
+_integrity: dict[str, Any] = {}  # verify_manifest result, filled at startup
 
-# ---------------------------------------------------------------------------
-# Snapshot cache — keyed by (methodology, year, artifact)
-# ---------------------------------------------------------------------------
-
+# Keyed by (methodology, year, artifact).
 _snapshot_cache = SnapshotCache()
 
 
 def _load_json(filepath: Path) -> Any:
-    """Load a JSON file. Returns parsed object or None if missing."""
+    """Return the parsed file, or None if it does not exist."""
     if not filepath.is_file():
         return None
     with open(filepath, encoding="utf-8") as fh:
@@ -463,11 +382,9 @@ def _load_json(filepath: Path) -> Any:
 
 
 def _get_or_load(key: str, filepath: Path) -> Any:
-    """Cache-through loader for legacy backend/v01/ files.
+    """Load a legacy backend/v01/ file once and cache it. None if missing.
 
-    Retained for backward compatibility with existing endpoints that
-    serve from backend/v01/. New snapshot-aware endpoints use
-    _snapshot_artifact() instead.
+    Snapshot-aware endpoints use _snapshot_artifact() instead.
     """
     if key not in _cache:
         data = _load_json(filepath)
@@ -486,8 +403,8 @@ def _snapshot_artifact(
 
     Args:
         artifact: Cache artifact key ("isi", "country:SE", "axis:1", etc.)
-        methodology: Methodology version. None → latest.
-        year: Reference year. None → latest.
+        methodology: Methodology version. None means latest.
+        year: Reference year. None means latest.
 
     Returns:
         Parsed JSON data.
@@ -505,7 +422,6 @@ def _snapshot_artifact(
 
 
 def _data_available() -> bool:
-    """Check if core data files exist."""
     return (
         BACKEND_ROOT.is_dir()
         and (BACKEND_ROOT / "meta.json").is_file()
@@ -515,7 +431,7 @@ def _data_available() -> bool:
 
 
 def _count_data_files() -> dict[str, int]:
-    """Count data files without leaking paths."""
+    """Count country and axis files. Returns counts only, never paths."""
     country_dir = BACKEND_ROOT / "country"
     axis_dir = BACKEND_ROOT / "axis"
     return {
@@ -524,12 +440,8 @@ def _count_data_files() -> dict[str, int]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Input validation helpers
-# ---------------------------------------------------------------------------
-
 def _validate_country_code(code: str) -> str:
-    """Validate and normalise a country code. Raises 404 if invalid."""
+    """Return the upper-cased code. Raises 404 if it is not an EU-27 code."""
     code = code.strip().upper()
     if not _COUNTRY_RE.match(code):
         raise HTTPException(
@@ -545,7 +457,7 @@ def _validate_country_code(code: str) -> str:
 
 
 def _validate_axis_id(axis_id: int) -> int:
-    """Validate axis ID. Raises 404 if invalid."""
+    """Raises 404 if axis_id is not a valid axis number."""
     if axis_id not in VALID_AXES:
         raise HTTPException(
             status_code=404,
@@ -554,9 +466,7 @@ def _validate_axis_id(axis_id: int) -> int:
     return axis_id
 
 
-# ---------------------------------------------------------------------------
-# Endpoints — contract-frozen, response schemas unchanged
-# ---------------------------------------------------------------------------
+# Response schemas of the endpoints below are a frozen contract.
 
 @app.get("/")
 @limiter.limit("60/minute")
@@ -573,13 +483,10 @@ async def root(request: Request) -> dict:
 
 @app.get("/health", include_in_schema=False)
 async def health(request: Request) -> JSONResponse:
-    """Liveness probe — primitive, isolated, zero dependencies.
+    """Liveness probe. Always returns 200 with a fixed body.
 
-    ALWAYS returns HTTP 200 with {"status": "ok", "version": "v0.4"}.
-    No file I/O, no state reads, no cache access, no computation.
-    Survives any internal failure. Safe for Railway healthcheck probing.
-
-    Rich diagnostics (data_present, file counts) live in /ready.
+    Does no I/O and reads no state, so it keeps answering when data is
+    missing or broken. Diagnostics are in /ready.
     """
     return JSONResponse(
         status_code=200,
@@ -590,14 +497,12 @@ async def health(request: Request) -> JSONResponse:
 @app.get("/ready")
 @limiter.limit("60/minute")
 async def ready(request: Request) -> JSONResponse:
-    """Readiness probe — rich diagnostics, always 200.
+    """Readiness probe with data, file-count and integrity diagnostics.
 
-    Reports data availability, file counts, integrity status, and version.
-    HTTP status is always 200 so orchestrator probes never choke.
-    Business-level readiness is indicated by the 'ready' field in the body.
-
-    When SNAPSHOT_STRICT_VALIDATION=1, readiness requires the latest
-    snapshot to be structurally valid (validation cached after first pass).
+    The HTTP status is always 200 so orchestrator probes do not fail on it;
+    the `ready` field in the body carries the result. When
+    SNAPSHOT_STRICT_VALIDATION=1, `ready` also requires the latest snapshot
+    to have passed validation.
     """
     try:
         data_present = _data_available()
@@ -609,7 +514,7 @@ async def ready(request: Request) -> JSONResponse:
 
     integrity_ok = _integrity.get("verified", True)  # True if no manifest
 
-    # Snapshot-layer readiness: in STRICT mode, confirm latest snapshot valid
+    # resolve_snapshot records each snapshot that passes strict validation.
     snapshot_valid: bool | None = None
     from backend.snapshot_resolver import STRICT_VALIDATION, _validated_snapshots
     if STRICT_VALIDATION:
@@ -675,12 +580,10 @@ async def get_country_axes(code: str, request: Request) -> Any:
     if detail is None:
         raise HTTPException(status_code=503, detail=f"Country file for '{code}' not materialized.")
 
-    # TRUTHFULNESS: never strip data quality metadata from axis summaries.
-    # Consumers who see only score + classification without degradation
-    # context may draw incorrect comparative conclusions.
-    # ANTI-LAUNDERING (ARB): arbiter verdict must envelope all reshaped
-    # views. A consumer cannot bypass the arbiter by requesting /axes
-    # instead of /country/{code}.
+    # Keep data-quality fields and the arbiter verdict in this reshaped view.
+    # Score and classification without degradation context invite wrong
+    # comparisons, and /axes must not be a way around the arbiter verdict
+    # that /country/{code} carries.
     arbiter = detail.get("arbiter_verdict", {})
     return {
         "country": detail["country"],
@@ -756,18 +659,14 @@ async def get_axis(axis_id: int, request: Request) -> Any:
 async def get_isi(request: Request) -> Any:
     """Composite ISI scores for all countries.
 
-    Primary comparative-page endpoint. Rate-limited at 120/min (generous).
-    Data is served from memory cache; zero blocking I/O after first load.
-
-    TRUTHFULNESS NOTE: The ranking in this response does not yet carry
-    per-country comparability tiers. Countries with severe data quality
-    degradation may appear alongside clean countries with no indicator.
-    Use /country/{code} for full severity/comparability metadata.
+    Backs the comparison page and is served from memory after the first load.
+    The ranking does not yet carry per-country comparability tiers, so
+    countries with severely degraded data appear next to clean ones with no
+    marker. Use /country/{code} for severity and comparability metadata.
     """
     data = _get_or_load("isi", BACKEND_ROOT / "isi.json")
     if data is None:
         raise HTTPException(status_code=503, detail="isi.json not found.")
-    # Inject truthfulness caveat so consumers know limitations
     if isinstance(data, dict) and "_truthfulness_caveat" not in data:
         data["_truthfulness_caveat"] = (
             "INSTITUTIONAL WARNING: This ranking does NOT include per-country "
@@ -782,26 +681,22 @@ async def get_isi(request: Request) -> Any:
     return data
 
 
-# ---------------------------------------------------------------------------
-# POST /scenario — Contract-first scenario simulation (scenario-v1)
+# Scenario simulation (scenario-v1): simulated = clamp(baseline * (1 + adj), 0, 1).
+# Without year or methodology in the body it uses the same isi.json as GET /isi.
+# Request and response are Pydantic models and the endpoint never returns a
+# partial response.
 #
-# Pydantic-validated request AND response. No partial responses.
-# Input:  ScenarioRequest  {"country": "SE", "adjustments": {...}}
-# Output: ScenarioResponse {country, baseline, simulated, delta, meta}
-# Computation: simulated = clamp(baseline * (1 + adj), 0, 1)
-# Uses the SAME _get_or_load("isi", ...) data source as GET /isi.
-#
-# Error contract:
-#   400 → BAD_INPUT: invalid country, unknown axis key, out-of-range value
-#   404 → COUNTRY_NOT_FOUND: country_code not in baseline dataset
-#   422 → VALIDATION_ERROR: malformed JSON (FastAPI catches this)
-#   500 → INTERNAL_ERROR: computation or serialization failure
-#   405 → GET on /scenario (method not allowed)
-# ---------------------------------------------------------------------------
+# Errors:
+#   400 BAD_INPUT           invalid country, unknown axis key, value out of range
+#   404 COUNTRY_NOT_FOUND   country not in the baseline data
+#   404 SNAPSHOT_NOT_FOUND  no snapshot for the requested year/methodology
+#   405 METHOD_NOT_ALLOWED  GET /scenario
+#   422 VALIDATION_ERROR    body is not valid JSON
+#   500 INTERNAL_ERROR      computation or serialization failed
 
 @app.get("/scenario", include_in_schema=False)
 async def scenario_get(request: Request) -> JSONResponse:
-    """GET /scenario → 405 Method Not Allowed."""
+    """405 in the same error shape as the other scenario errors."""
     return JSONResponse(
         status_code=405,
         content={"error": "METHOD_NOT_ALLOWED", "message": "Use POST."},
@@ -812,10 +707,7 @@ async def scenario_get(request: Request) -> JSONResponse:
 @app.get("/scenario/schema")
 @limiter.limit("60/minute")
 async def scenario_schema(request: Request) -> JSONResponse:
-    """Debug/alignment route: returns the scenario contract.
-
-    Shows AXIS_KEYS, example request, example success response, bounds.
-    """
+    """Scenario contract: axis keys, bounds, and an example request and response."""
     return JSONResponse(
         status_code=200,
         content={
@@ -861,26 +753,25 @@ async def scenario_schema(request: Request) -> JSONResponse:
 @app.post("/scenario", response_model=ScenarioResponse)
 @limiter.limit("60/minute")
 async def scenario(request: Request, body: dict) -> JSONResponse:
-    """Contract-first scenario simulation (scenario-v1).
-
-    Pydantic-validated request and response. Never returns partial data.
+    """Scenario simulation (scenario-v1). Never returns partial data.
 
     Input:  {"country": "SE", "adjustments": {"defense_external_supplier_concentration": 0.10}}
-    Output: Full ScenarioResponse with baseline, simulated, delta, meta blocks.
+    Output: ScenarioResponse with baseline, simulated, delta and meta blocks.
 
-    NOTE: `body: dict` uses FastAPI native body injection to avoid
-    BaseHTTPMiddleware body-stream deadlocks with Gunicorn/Uvicorn workers.
-    We then validate via ScenarioRequest ourselves for strict 400 errors.
+    Optional "year" and "methodology" keys select a snapshot; without them
+    the legacy backend/v01 isi.json is used.
+
+    The body arrives as a plain dict, which avoids BaseHTTPMiddleware
+    body-stream deadlocks under Gunicorn/Uvicorn workers, and is validated
+    with ScenarioRequest here so bad input gets a 400.
     """
     request_id: str = getattr(request.state, "request_id", "unknown")
 
-    # --- Step 1: Validate input through Pydantic ---
     try:
         req = ScenarioRequest(**body)
     except Exception as exc:
-        # Extract meaningful message from Pydantic ValidationError
         message = str(exc)
-        # Pydantic v2 ValidationError has .errors()
+        # Only a Pydantic ValidationError has .errors().
         details: dict[str, Any] | list[Any] | None = None
         if hasattr(exc, "errors"):
             errors = exc.errors()  # type: ignore[union-attr]
@@ -913,13 +804,11 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
     country_code = req.country
     adjustments = req.adjustments
 
-    # --- Step 2: Resolve snapshot (year/methodology aware) ---
     req_year = body.get("year")  # Optional[int]
     req_methodology = body.get("methodology")  # Optional[str]
 
     try:
         if req_year is not None or req_methodology is not None:
-            # Explicit year/methodology — load from snapshot
             ctx = resolve_snapshot(
                 methodology=req_methodology,
                 year=int(req_year) if req_year is not None else None,
@@ -933,7 +822,7 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
             scenario_year = ctx.year
             scenario_methodology = ctx.methodology_version
         else:
-            # Default: legacy path — latest snapshot via v01 for full backward compat
+            # Legacy backend/v01 path, kept for backward compatibility.
             isi_data = _get_or_load("isi", BACKEND_ROOT / "isi.json")
             scenario_year = None
             scenario_methodology = None
@@ -980,7 +869,6 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
             },
         )
 
-    # --- Step 3: Run simulation (returns Pydantic ScenarioResponse) ---
     try:
         result: ScenarioResponse = simulate(
             country_code=country_code,
@@ -1018,7 +906,6 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
             },
         )
 
-    # --- Step 4: Serialize through Pydantic (guarantees contract) ---
     try:
         response_body = result.model_dump(mode="json")
     except Exception as exc:
@@ -1045,7 +932,6 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
         "simulated_rank": response_body["simulated"]["rank"],
     }))
 
-    # Enrich meta with year/methodology when explicitly requested
     if scenario_year is not None or scenario_methodology is not None:
         if scenario_year is not None:
             response_body["meta"]["year"] = scenario_year
@@ -1055,25 +941,18 @@ async def scenario(request: Request, body: dict) -> JSONResponse:
     return JSONResponse(status_code=200, content=response_body)
 
 
-# ---------------------------------------------------------------------------
-# Methodology & time-series endpoints
-# ---------------------------------------------------------------------------
-
 @app.get("/methodology/versions")
 @limiter.limit("60/minute")
 async def methodology_versions(request: Request) -> JSONResponse:
-    """List all registered methodology versions with metadata.
+    """Registered methodology versions, their years, and the current latest.
 
-    Returns methodology versions, their available years, and the
-    current "latest" pointer. Source of truth: registry.json.
+    Source of truth: registry.json.
     """
     try:
         latest = get_latest_methodology_version()
         latest_year = get_latest_year()
 
-        # Build version list from registry
         versions = []
-        # We only expose what's in the registry
         from backend.methodology import _load_registry
         reg = _load_registry()
 
@@ -1090,7 +969,7 @@ async def methodology_versions(request: Request) -> JSONResponse:
                 "axis_count": entry["axis_count"],
             })
 
-        # Sort by version string for determinism
+        # Sorted so the response is deterministic.
         versions.sort(key=lambda v: v["methodology_version"])
 
         return JSONResponse(
@@ -1134,10 +1013,9 @@ async def country_history(
     code = _validate_country_code(code)
     request_id: str = getattr(request.state, "request_id", "unknown")
 
-    # Resolve methodology
     try:
         methodology_version = methodology or get_latest_methodology_version()
-        # Validate methodology exists (will raise KeyError if not)
+        # Raises KeyError for an unknown version.
         get_methodology(methodology_version)
     except KeyError:
         raise HTTPException(
@@ -1145,7 +1023,6 @@ async def country_history(
             detail=f"Unknown methodology version: '{methodology}'",
         )
 
-    # Get available years for this methodology
     try:
         all_years = get_years_available(methodology_version)
     except Exception:
@@ -1154,7 +1031,6 @@ async def country_history(
             detail="Failed to load methodology registry.",
         )
 
-    # Apply year range filter
     if from_year is not None:
         all_years = [y for y in all_years if y >= from_year]
     if to_year is not None:
@@ -1171,7 +1047,6 @@ async def country_history(
             ),
         )
 
-    # Collect data points from each year's snapshot
     data_points: list[dict[str, Any]] = []
     prev_composite: float | None = None
     prev_classification: str | None = None
@@ -1180,7 +1055,7 @@ async def country_history(
         try:
             ctx = resolve_snapshot(methodology=methodology_version, year=yr)
         except SnapshotNotFoundError:
-            # Year listed in registry but snapshot not materialized — skip
+            # Listed in the registry but not materialized on disk.
             logger.warning(json.dumps({
                 "event": "history_snapshot_missing",
                 "request_id": request_id,
@@ -1190,7 +1065,6 @@ async def country_history(
             }))
             continue
 
-        # Load isi.json for this snapshot (contains all countries with composites/ranks)
         isi_data = _snapshot_cache.get_artifact(
             methodology_version=ctx.methodology_version,
             year=ctx.year,
@@ -1200,7 +1074,7 @@ async def country_history(
         if isi_data is None:
             continue
 
-        # Find this country in the ranked list
+        # isi.json lists countries in rank order, so rank is the 1-based position.
         countries = isi_data.get("countries", [])
         entry: dict[str, Any] | None = None
         rank: int = 0
@@ -1216,17 +1090,15 @@ async def country_history(
         composite = entry.get("isi_composite")
         classification = entry.get("classification")
 
-        # Build axes dict
         axes: dict[str, float | None] = {}
         for ax_key in ISI_AXIS_KEYS:
             axes[ax_key] = entry.get(ax_key)
 
-        # Compute delta vs previous year
+        # "Previous" is the previous year with data; skipped years do not count.
         delta_vs_previous: float | None = None
         if prev_composite is not None and composite is not None:
             delta_vs_previous = round(composite - prev_composite, ROUND_PRECISION)
 
-        # Classification change
         classification_change: str | None = None
         if prev_classification is not None and classification is not None:
             if classification != prev_classification:
@@ -1265,10 +1137,6 @@ async def country_history(
     )
 
 
-# ---------------------------------------------------------------------------
-# Snapshot Differential Analysis endpoint (SYSTEM 3)
-# ---------------------------------------------------------------------------
-
 @app.get("/diff/{version_a}/{version_b}")
 @limiter.limit("20/minute")
 async def snapshot_diff(
@@ -1289,14 +1157,12 @@ async def snapshot_diff(
     Returns a full diff with per-country composite/rank/governance/usability
     deltas, root cause analysis, and global summary.
 
-    Note: version_a and version_b are YEARS within the same methodology.
-    Cross-methodology diffs use the methodology query parameter for
-    version_a, and detect methodology changes when the ISI JSON
-    contains different methodology_version fields.
+    version_a and version_b are years under one methodology. The diff still
+    reports a methodology change if the two isi.json files carry different
+    methodology_version values.
     """
     request_id: str = getattr(request.state, "request_id", "unknown")
 
-    # Parse years
     try:
         year_a = int(version_a)
         year_b = int(version_b)
@@ -1316,17 +1182,15 @@ async def snapshot_diff(
             detail="version_a and version_b must be different years.",
         )
 
-    # Resolve methodology
     try:
         methodology_version = methodology or get_latest_methodology_version()
-        get_methodology(methodology_version)  # validate exists
+        get_methodology(methodology_version)  # raises KeyError if unknown
     except KeyError:
         raise HTTPException(
             status_code=404,
             detail=f"Unknown methodology version: '{methodology}'",
         )
 
-    # Resolve both snapshots
     try:
         ctx_a = resolve_snapshot(methodology=methodology_version, year=year_a)
     except SnapshotNotFoundError:
@@ -1342,7 +1206,6 @@ async def snapshot_diff(
             detail=f"Snapshot not found: {methodology_version}/{year_b}",
         )
 
-    # Load ISI JSONs
     isi_a = _snapshot_cache.get_artifact(
         methodology_version=ctx_a.methodology_version,
         year=ctx_a.year,
@@ -1362,7 +1225,7 @@ async def snapshot_diff(
             detail="Failed to load snapshot ISI data.",
         )
 
-    # Load per-country details for axis-level diffs
+    # Per-country files are optional; they only add axis-level detail.
     countries_a_map = _isi_country_map(isi_a)
     countries_b_map = _isi_country_map(isi_b)
     all_countries = set(countries_a_map.keys()) | set(countries_b_map.keys())
@@ -1383,7 +1246,6 @@ async def snapshot_diff(
         except Exception:
             pass
 
-    # Compute diff
     try:
         diff_result = compare_snapshots(
             snapshot_a=isi_a,
@@ -1412,10 +1274,7 @@ async def snapshot_diff(
     )
 
 
-# ---------------------------------------------------------------------------
-# Internal verification endpoint (dev/audit only)
-# ---------------------------------------------------------------------------
-
+# Dev/audit only.
 _ENABLE_INTERNAL_VERIFY = os.getenv("ENABLE_INTERNAL_VERIFY", "").strip() == "1"
 
 if _ENABLE_INTERNAL_VERIFY:
@@ -1429,20 +1288,13 @@ if _ENABLE_INTERNAL_VERIFY:
         methodology: str = "v1.0",
         year: int = 2024,
     ) -> JSONResponse:
-        """Internal snapshot integrity verification endpoint.
+        """Full integrity report for one snapshot.
 
-        Enabled only when ENABLE_INTERNAL_VERIFY=1.
-        Returns full structured integrity report.
-        Never exposed in production unless flag is explicitly set.
-
-        Security guarantees:
-            - Excluded from OpenAPI schema (include_in_schema=False)
-            - Rate limited at 10/minute
-            - Never returns filesystem paths or stack traces
-            - Input validated against strict allowlists
-            - Output is bounded JSON (no unbounded fields)
+        Hidden from the OpenAPI schema and rate limited. Inputs are checked
+        against strict patterns, and the response is bounded JSON with no
+        filesystem paths or stack traces.
         """
-        # Strict input validation — no traversal via query params
+        # Both values become path segments, so validate them to block traversal.
         if not _INTERNAL_METHODOLOGY_RE.match(methodology):
             return JSONResponse(
                 status_code=400,
@@ -1464,16 +1316,13 @@ if _ENABLE_INTERNAL_VERIFY:
                 year=year,
             )
 
-            # Sanitize output — strip any filesystem paths from check details
+            # Strip absolute paths from check details before returning them.
             safe_report = report.to_dict()
-            # Remove any absolute paths that may appear in check details
             for check in safe_report.get("checks", []):
                 detail = check.get("detail", "")
                 if isinstance(detail, str):
-                    # Strip common path prefixes
                     from backend.log_sanitizer import sanitize_path
                     if "/" in detail and ("backend/" in detail or "/Users/" in detail or "/app/" in detail):
-                        # Replace absolute paths with relative ones
                         import re as _re
                         check["detail"] = _re.sub(
                             r"/[^\s,\]]+/backend/",
@@ -1494,10 +1343,7 @@ if _ENABLE_INTERNAL_VERIFY:
             )
 
 
-# ---------------------------------------------------------------------------
-# Entry point (development only)
-# ---------------------------------------------------------------------------
-
+# Local development only; the Dockerfile runs the app under gunicorn.
 if __name__ == "__main__":
     try:
         import uvicorn

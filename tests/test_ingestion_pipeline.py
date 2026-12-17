@@ -1,18 +1,5 @@
-"""
-tests.test_ingestion_pipeline — Test suite for the ISI data ingestion pipeline.
-
-Covers:
-    - Schema construction and validation (BilateralRecord, BilateralDataset)
-    - Normalization engine (ISO mapping, aggregate filtering, dedup)
-    - Validation engine (all 9 checks)
-    - Ingestion modules (structural tests with synthetic data)
-    - Pipeline orchestrator (integration smoke tests)
-
-Test philosophy:
-    - Every test is DETERMINISTIC (no randomness, no network calls)
-    - Every test uses synthetic data (no dependency on raw files)
-    - Failure messages are diagnostic (tell you WHAT failed and WHY)
-"""
+"""Tests for the ISI ingestion pipeline: schema, normalization, validation,
+ingestion modules and the orchestrator."""
 
 from __future__ import annotations
 
@@ -23,10 +10,6 @@ import os
 from pathlib import Path
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# Ensure project root is on sys.path
-# ---------------------------------------------------------------------------
 
 import sys
 
@@ -65,10 +48,6 @@ from pipeline.config import (
 )
 
 
-# ===========================================================================
-# HELPERS — synthetic data factories
-# ===========================================================================
-
 def make_record(
     reporter: str = "JP",
     partner: str = "US",
@@ -78,7 +57,6 @@ def make_record(
     axis: str = "financial",
     **kwargs,
 ) -> BilateralRecord:
-    """Create a BilateralRecord with sensible defaults."""
     return BilateralRecord(
         reporter=reporter,
         partner=partner,
@@ -98,7 +76,6 @@ def make_dataset(
     year: int = 2024,
     include_majors: bool = True,
 ) -> BilateralDataset:
-    """Create a BilateralDataset with N synthetic partners."""
     ds = BilateralDataset(
         reporter=reporter,
         axis=axis,
@@ -106,7 +83,7 @@ def make_dataset(
         year_range=(year, year),
     )
 
-    # Major partners first (for missing_key_partners check)
+    # Majors first so check_missing_key_partners finds them.
     major_partners = ["US", "CN", "DE", "GB", "FR", "IN"]
     if include_majors:
         for p in major_partners[:min(n_partners, len(major_partners))]:
@@ -117,14 +94,12 @@ def make_dataset(
                 year=year, source=source, axis=axis,
             ))
 
-    # Fill remaining with synthetic partners
     alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     used = {reporter} | set(major_partners)
     count = len(ds.records)
     for i in range(26):
         if count >= n_partners:
             break
-        # Generate 2-letter codes that aren't already used
         code = f"{alpha[i % 26]}{alpha[(i + 7) % 26]}"
         if code in used or len(code) != 2:
             continue
@@ -139,13 +114,7 @@ def make_dataset(
     return ds
 
 
-# ===========================================================================
-# SCHEMA TESTS
-# ===========================================================================
-
 class TestBilateralRecord:
-    """Tests for BilateralRecord dataclass."""
-
     def test_valid_construction(self):
         r = make_record()
         assert r.reporter == "JP"
@@ -207,8 +176,6 @@ class TestBilateralRecord:
 
 
 class TestBilateralDataset:
-    """Tests for BilateralDataset."""
-
     def test_empty_dataset(self):
         ds = BilateralDataset(
             reporter="JP", axis="financial", source="test",
@@ -282,8 +249,6 @@ class TestBilateralDataset:
 
 
 class TestIngestionManifest:
-    """Tests for IngestionManifest."""
-
     def test_record_ingestion(self):
         m = IngestionManifest(
             run_id="test_001",
@@ -303,13 +268,7 @@ class TestIngestionManifest:
         assert m.end_time != ""
 
 
-# ===========================================================================
-# NORMALIZATION TESTS
-# ===========================================================================
-
 class TestCountryCodeNormalization:
-    """Tests for normalize_country_code."""
-
     def test_iso3_to_iso2(self):
         assert normalize_country_code("JPN") == "JP"
         assert normalize_country_code("USA") == "US"
@@ -348,8 +307,6 @@ class TestCountryCodeNormalization:
 
 
 class TestAggregatePartnerDetection:
-    """Tests for is_aggregate_partner."""
-
     def test_world_rejected(self):
         assert is_aggregate_partner("World") is True
         assert is_aggregate_partner("WORLD") is True
@@ -372,8 +329,6 @@ class TestAggregatePartnerDetection:
 
 
 class TestNormalizeRecords:
-    """Tests for normalize_records pipeline."""
-
     def test_basic_normalization(self):
         records = [
             make_record(reporter="JP", partner="US", value=100.0),
@@ -425,8 +380,6 @@ class TestNormalizeRecords:
 
 
 class TestHSCategoryMapping:
-    """Tests for map_hs_to_category."""
-
     def test_energy_coal(self):
         assert map_hs_to_category("2701", "energy") == "coal"
 
@@ -452,13 +405,7 @@ class TestHSCategoryMapping:
         assert map_hs_to_category("9999", "energy") is None
 
 
-# ===========================================================================
-# VALIDATION TESTS
-# ===========================================================================
-
 class TestPartnerCount:
-    """Tests for check_partner_count."""
-
     def test_sufficient_partners(self):
         ds = make_dataset(n_partners=25)
         result = check_partner_count(ds)
@@ -477,8 +424,6 @@ class TestPartnerCount:
 
 
 class TestAggregateDetection:
-    """Tests for check_aggregate_detection."""
-
     def test_no_aggregates(self):
         ds = make_dataset(n_partners=10)
         result = check_aggregate_detection(ds)
@@ -498,8 +443,6 @@ class TestAggregateDetection:
 
 
 class TestSumIntegrity:
-    """Tests for check_sum_integrity."""
-
     def test_positive_sum(self):
         ds = make_dataset(n_partners=5)
         result = check_sum_integrity(ds)
@@ -517,8 +460,6 @@ class TestSumIntegrity:
 
 
 class TestDominance:
-    """Tests for check_dominance."""
-
     def test_no_dominance(self):
         ds = make_dataset(n_partners=10)
         result = check_dominance(ds)
@@ -540,8 +481,6 @@ class TestDominance:
 
 
 class TestMissingKeyPartners:
-    """Tests for check_missing_key_partners."""
-
     def test_majors_present(self):
         ds = make_dataset(n_partners=25, include_majors=True)
         result = check_missing_key_partners(ds)
@@ -554,8 +493,6 @@ class TestMissingKeyPartners:
 
 
 class TestSchemaCompliance:
-    """Tests for check_schema_compliance."""
-
     def test_valid_schema(self):
         ds = make_dataset(n_partners=5)
         result = check_schema_compliance(ds)
@@ -563,8 +500,6 @@ class TestSchemaCompliance:
 
 
 class TestSelfTrade:
-    """Tests for check_self_trade."""
-
     def test_no_self_trade(self):
         ds = make_dataset(n_partners=5)
         result = check_self_trade(ds)
@@ -582,8 +517,6 @@ class TestSelfTrade:
 
 
 class TestDuplicateRecords:
-    """Tests for check_duplicate_records."""
-
     def test_no_duplicates(self):
         ds = make_dataset(n_partners=5)
         result = check_duplicate_records(ds)
@@ -591,8 +524,6 @@ class TestDuplicateRecords:
 
 
 class TestYearCoverage:
-    """Tests for check_year_coverage."""
-
     def test_valid_years(self):
         ds = make_dataset(n_partners=5, year=2024)
         result = check_year_coverage(ds)
@@ -600,8 +531,6 @@ class TestYearCoverage:
 
 
 class TestValidateDataset:
-    """Tests for validate_dataset orchestrator."""
-
     def test_valid_dataset_passes(self):
         ds = make_dataset(n_partners=25, include_majors=True)
         results = validate_dataset(ds)
@@ -616,13 +545,7 @@ class TestValidateDataset:
         assert len(report["checks"]) > 0
 
 
-# ===========================================================================
-# CONFIG TESTS
-# ===========================================================================
-
 class TestConfig:
-    """Tests for pipeline configuration."""
-
     def test_iso3_to_iso2_complete(self):
         """All EU-27 ISO-3 codes must map to valid ISO-2."""
         eu27_iso3 = [
@@ -661,13 +584,7 @@ class TestConfig:
         assert len(ALL_ISI_COUNTRIES) >= 34  # EU-27 + 7 Phase 1
 
 
-# ===========================================================================
-# INGESTION MODULE STRUCTURAL TESTS
-# ===========================================================================
-
 class TestBISLBSIngestion:
-    """Structural tests for BIS LBS ingestion module."""
-
     def test_import(self):
         from pipeline.ingest.bis_lbs import ingest_bis_lbs
         assert callable(ingest_bis_lbs)
@@ -679,7 +596,6 @@ class TestBISLBSIngestion:
         assert stats["status"] == "FILE_NOT_FOUND"
 
     def test_synthetic_bis_csv(self):
-        """Test BIS ingestion with a synthetic CSV file."""
         from pipeline.ingest.bis_lbs import ingest_bis_lbs
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -706,16 +622,14 @@ class TestBISLBSIngestion:
             assert result.reporter == "JP"
             assert len(result.records) == 3
             assert result.n_partners == 3
-            # Check partners are creditor countries
+            # Partners are the creditor countries.
             partner_set = {r.partner for r in result.records}
             assert "US" in partner_set
             assert "GB" in partner_set
             assert "DE" in partner_set
-            # JP should NOT be a partner (self-pair excluded)
             assert "JP" not in partner_set
 
     def test_malformed_csv_missing_columns(self):
-        """CSV with wrong columns should return MALFORMED_FILE."""
         from pipeline.ingest.bis_lbs import ingest_bis_lbs
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -729,7 +643,6 @@ class TestBISLBSIngestion:
             assert stats["status"] == "MALFORMED_FILE"
 
     def test_empty_csv_header_only(self):
-        """CSV with only headers but no data should return NO_DATA."""
         from pipeline.ingest.bis_lbs import ingest_bis_lbs
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -747,8 +660,6 @@ class TestBISLBSIngestion:
 
 
 class TestIMFCPISIngestion:
-    """Structural tests for IMF CPIS ingestion module."""
-
     def test_import(self):
         from pipeline.ingest.imf_cpis import ingest_imf_cpis
         assert callable(ingest_imf_cpis)
@@ -773,7 +684,6 @@ class TestIMFCPISIngestion:
                     "COUNTERPART_SECTOR", "COUNTERPART_COUNTRY",
                     "FREQUENCY", "SCALE", "SERIES_NAME", "2024",
                 ])
-                # JP → US
                 writer.writerow([
                     "IMF.STA:PIP(4.0.0)", "JPN.A.P_F_P_USD.S1.S1.USA.S",
                     "OBS_VALUE", "Japan", "Assets",
@@ -781,7 +691,6 @@ class TestIMFCPISIngestion:
                     "Total economy", "United States",
                     "Annual", "Millions", "test", "5000.0",
                 ])
-                # JP → GB
                 writer.writerow([
                     "IMF.STA:PIP(4.0.0)", "JPN.A.P_F_P_USD.S1.S1.GBR.S",
                     "OBS_VALUE", "Japan", "Assets",
@@ -789,7 +698,6 @@ class TestIMFCPISIngestion:
                     "Total economy", "United Kingdom",
                     "Annual", "Millions", "test", "3000.0",
                 ])
-                # JP → DE
                 writer.writerow([
                     "IMF.STA:PIP(4.0.0)", "JPN.A.P_F_P_USD.S1.S1.DEU.S",
                     "OBS_VALUE", "Japan", "Assets",
@@ -818,8 +726,6 @@ class TestIMFCPISIngestion:
 
 
 class TestComtradeIngestion:
-    """Structural tests for Comtrade ingestion module."""
-
     def test_import(self):
         from pipeline.ingest.comtrade import ingest_comtrade
         assert callable(ingest_comtrade)
@@ -834,7 +740,6 @@ class TestComtradeIngestion:
         assert stats["status"] == "FILE_NOT_FOUND"
 
     def test_synthetic_comtrade_csv(self):
-        """Test Comtrade ingestion with synthetic CSV."""
         from pipeline.ingest.comtrade import ingest_comtrade
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -851,7 +756,6 @@ class TestComtradeIngestion:
                     "NetWgt", "GrossWgt", "Cifvalue", "Fobvalue",
                     "PrimaryValue", "LegacyEstimation", "IsReported",
                 ])
-                # JP imports energy from Saudi Arabia
                 writer.writerow([
                     "H6", "2023", "2023", "2023", "6", "1",
                     "392", "JPN", "Japan",
@@ -860,7 +764,6 @@ class TestComtradeIngestion:
                     "", "", "", "", "", "", "", "",
                     "50000000", "48000000", "50000000", "", "",
                 ])
-                # JP imports energy from Australia
                 writer.writerow([
                     "H6", "2023", "2023", "2023", "6", "1",
                     "392", "JPN", "Japan",
@@ -893,8 +796,6 @@ class TestComtradeIngestion:
 
 
 class TestSIPRIIngestion:
-    """Structural tests for SIPRI ingestion module."""
-
     def test_import(self):
         from pipeline.ingest.sipri import ingest_sipri
         assert callable(ingest_sipri)
@@ -907,23 +808,21 @@ class TestSIPRIIngestion:
         assert stats["status"] == "FILE_NOT_FOUND"
 
     def test_non_eu_countries_produce_data(self):
-        """Non-EU countries now produce real data with global SIPRI register."""
+        """Non-EU reporters get real data from the global SIPRI register."""
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("JP")
         assert result is not None, "JP should have real SIPRI data from global register"
         assert stats["status"] == "OK"
 
     def test_synthetic_sipri_csv(self):
-        """Test SIPRI ingestion with synthetic CSV."""
         from pipeline.ingest.sipri import ingest_sipri
 
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = Path(tmpdir) / "sipri_test.csv"
             with open(csv_path, "w", encoding="latin-1", newline="") as f:
-                # Write 11 metadata lines
+                # SIPRI exports have 11 metadata lines before the header.
                 for i in range(11):
                     f.write(f"Metadata line {i+1}\n")
-                # Write header
                 writer = csv.writer(f)
                 writer.writerow([
                     "Recipient", "Supplier", "Year of order", "",
@@ -933,14 +832,12 @@ class TestSIPRIIngestion:
                     "SIPRI TIV per unit", "SIPRI TIV for total order",
                     "SIPRI TIV of delivered weapons",
                 ])
-                # Japan receives from US
                 writer.writerow([
                     "Japan", "United States", "2020", "",
                     "10", "", "F-35A", "combat aircraft", "4", "",
                     "2022; 2023", "New", "test",
                     "80", "800", "320",
                 ])
-                # Japan receives from UK
                 writer.writerow([
                     "Japan", "United Kingdom", "2021", "",
                     "5", "", "Rolls Royce", "aero-engine", "3", "",
@@ -961,8 +858,6 @@ class TestSIPRIIngestion:
 
 
 class TestLogisticsIngestion:
-    """Structural tests for logistics ingestion module."""
-
     def test_import(self):
         from pipeline.ingest.logistics import ingest_logistics
         assert callable(ingest_logistics)
@@ -976,13 +871,7 @@ class TestLogisticsIngestion:
         assert "limitation_reason" in stats
 
 
-# ===========================================================================
-# ORCHESTRATOR TESTS
-# ===========================================================================
-
 class TestOrchestrator:
-    """Tests for the pipeline orchestrator."""
-
     def test_import(self):
         from pipeline.orchestrator import run_pipeline
         assert callable(run_pipeline)
@@ -990,7 +879,6 @@ class TestOrchestrator:
     def test_ensure_directories(self):
         from pipeline.orchestrator import ensure_directories
         with tempfile.TemporaryDirectory() as tmpdir:
-            # Temporarily override paths
             import pipeline.config as cfg
             orig_staging = cfg.STAGING_DIR
             orig_validated = cfg.VALIDATED_DIR
@@ -1003,7 +891,7 @@ class TestOrchestrator:
                 cfg.META_DIR = Path(tmpdir) / "meta"
                 cfg.AUDIT_DIR = Path(tmpdir) / "audit"
 
-                # Re-import to pick up changes
+                # orchestrator bound these names at import, so patch its copies too.
                 import pipeline.orchestrator as orch
                 orch.STAGING_DIR = cfg.STAGING_DIR
                 orch.VALIDATED_DIR = cfg.VALIDATED_DIR
@@ -1021,13 +909,7 @@ class TestOrchestrator:
                 cfg.AUDIT_DIR = orig_audit
 
 
-# ===========================================================================
-# NEW VALIDATION CHECKS — ECONOMIC SANITY + COVERAGE + AGGREGATE MASS
-# ===========================================================================
-
 class TestEconomicSanityValidation:
-    """Tests for CHECK 10: Economic sanity validation."""
-
     def _make_dataset(self, source, axis="financial", n_partners=20, total_per=1000.0,
                       partners=None):
         from pipeline.schema import BilateralRecord, BilateralDataset
@@ -1036,7 +918,7 @@ class TestEconomicSanityValidation:
         if partners is None:
             partners = [f"{chr(65+i)}{chr(65+j)}" for i in range(n_partners)
                         for j in range(1) if i < n_partners]
-            # Ensure US, CN, DE, GB, FR are in the partner list for major economy tests
+            # Majors first; the expected-partner check looks for them.
             partners = ["US", "CN", "DE", "GB", "FR"] + [
                 p for p in partners if p not in {"US", "CN", "DE", "GB", "FR"}
             ]
@@ -1096,14 +978,11 @@ class TestEconomicSanityValidation:
 
 
 class TestCoverageRatioValidation:
-    """Tests for CHECK 11: Coverage ratio validation."""
-
     def test_pass_normal_distribution(self):
         from pipeline.schema import BilateralRecord, BilateralDataset
         from pipeline.validate import check_coverage_ratio
         ds = BilateralDataset(reporter="JP", axis="energy", source="un_comtrade",
                               year_range=(2023, 2023))
-        # 20 partners with declining values
         for i in range(20):
             ds.add_record(BilateralRecord(
                 reporter="JP", partner=f"{chr(65+i//26)}{chr(65+i%26)}",
@@ -1119,7 +998,7 @@ class TestCoverageRatioValidation:
         from pipeline.validate import check_coverage_ratio
         ds = BilateralDataset(reporter="JP", axis="energy", source="un_comtrade",
                               year_range=(2023, 2023))
-        # 100 partners all with equal tiny values → top-10 = 10%
+        # 100 equal partners, so the top 10 hold 10% of the total.
         for i in range(100):
             ds.add_record(BilateralRecord(
                 reporter="JP", partner=f"{chr(65+i//26)}{chr(65+i%26)}",
@@ -1135,7 +1014,7 @@ class TestCoverageRatioValidation:
         from pipeline.validate import check_coverage_ratio
         ds = BilateralDataset(reporter="JP", axis="energy", source="un_comtrade",
                               year_range=(2023, 2023))
-        # Only 5 partners → top-10 = 100%
+        # Only 5 partners, so the top 10 hold 100%.
         for i in range(5):
             code = f"{chr(65+i)}A"
             ds.add_record(BilateralRecord(
@@ -1149,8 +1028,6 @@ class TestCoverageRatioValidation:
 
 
 class TestAggregateDetectionMassTracking:
-    """Tests for CHECK 3 with mass tracking (TASK 6)."""
-
     def test_no_aggregates_pass(self):
         from pipeline.schema import BilateralRecord, BilateralDataset
         from pipeline.validate import check_aggregate_detection
@@ -1169,12 +1046,10 @@ class TestAggregateDetectionMassTracking:
         from pipeline.validate import check_aggregate_detection
         ds = BilateralDataset(reporter="JP", axis="financial", source="bis_lbs",
                               year_range=(2024, 2024))
-        # Good partner
         ds.add_record(BilateralRecord(
             reporter="JP", partner="US", value=1000.0, year=2024,
             source="bis_lbs", axis="financial",
         ))
-        # Aggregate partner (World)
         ds.add_record(BilateralRecord(
             reporter="JP", partner="World", value=500.0, year=2024,
             source="bis_lbs", axis="financial",
@@ -1186,14 +1061,12 @@ class TestAggregateDetectionMassTracking:
 
 
 class TestSourceAwarePartnerCount:
-    """Tests for CHECK 5 with source-aware thresholds (TASK 2)."""
-
     def test_bis_override_threshold(self):
         from pipeline.schema import BilateralRecord, BilateralDataset
         from pipeline.validate import check_partner_count
         ds = BilateralDataset(reporter="JP", axis="financial", source="bis_lbs",
                               year_range=(2024, 2024))
-        # 20 partners — below generic threshold (20) but above BIS override (15)
+        # bis_lbs uses its source override (15), not the generic threshold.
         for i in range(20):
             ds.add_record(BilateralRecord(
                 reporter="JP", partner=f"{chr(65+i)}X",
@@ -1209,7 +1082,7 @@ class TestSourceAwarePartnerCount:
         from pipeline.validate import check_partner_count
         ds = BilateralDataset(reporter="JP", axis="financial", source="bis_lbs",
                               year_range=(2024, 2024))
-        # Only 10 partners — below BIS override (15)
+        # 10 partners is below the bis_lbs override of 15.
         for i in range(10):
             ds.add_record(BilateralRecord(
                 reporter="JP", partner=f"{chr(65+i)}X",
@@ -1224,7 +1097,7 @@ class TestSourceAwarePartnerCount:
         from pipeline.validate import check_partner_count
         ds = BilateralDataset(reporter="JP", axis="energy", source="un_comtrade",
                               year_range=(2023, 2023))
-        # 25 partners — above major threshold (20)
+        # 25 partners is above the major-economy threshold of 20.
         for i in range(25):
             ds.add_record(BilateralRecord(
                 reporter="JP", partner=f"{chr(65+i//26)}{chr(65+i%26)}",
@@ -1237,10 +1110,7 @@ class TestSourceAwarePartnerCount:
 
 
 class TestComtradeApiStrategy:
-    """Tests for Comtrade API fallback strategy."""
-
     def test_local_csv_preferred(self):
-        """When a local CSV exists, it should be used."""
         from pipeline.ingest.comtrade import ingest_comtrade
         import tempfile, csv
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1269,7 +1139,6 @@ class TestComtradeApiStrategy:
             assert stats["data_method"] == "local_csv"
 
     def test_api_disabled_returns_file_not_found(self):
-        """When API is disabled and no local file, return FILE_NOT_FOUND."""
         from pipeline.ingest.comtrade import ingest_comtrade
         result, stats = ingest_comtrade(
             "JP", axis="energy",
@@ -1280,7 +1149,6 @@ class TestComtradeApiStrategy:
         assert stats["status"] == "FILE_NOT_FOUND"
 
     def test_axis_validation(self):
-        """Invalid axis should raise ValueError."""
         from pipeline.ingest.comtrade import ingest_comtrade
         import pytest
         with pytest.raises(ValueError, match="Unsupported axis"):
@@ -1288,13 +1156,11 @@ class TestComtradeApiStrategy:
 
 
 class TestLogisticsEUGuard:
-    """Tests for logistics EU-only coverage guard."""
-
     def test_eu_country_proceeds(self):
         """EU countries should proceed to Eurostat ingestion."""
         from pipeline.ingest.logistics import ingest_logistics
         result, stats = ingest_logistics("DE")
-        # DE should either have data or NO_DATA, but NOT STRUCTURAL_LIMITATION
+        # DE may or may not have local data, but it must not hit the EU guard.
         assert stats["status"] != "STRUCTURAL_LIMITATION"
 
     def test_non_eu_gets_structural_limitation(self):
@@ -1312,14 +1178,11 @@ class TestLogisticsEUGuard:
 
 
 class TestSIPRICoverageGuard:
-    """Tests for SIPRI recipient coverage guard."""
-
     def test_eu_country_proceeds(self):
         """EU countries should proceed to SIPRI file parsing."""
         from pipeline.ingest.sipri import ingest_sipri
         # DE is in EU and in the SIPRI file
         result, stats = ingest_sipri("DE")
-        # Should either get data or NO_DATA, not a limitation status
         assert stats["status"] not in ("STRUCTURAL_LIMITATION", "IMPLEMENTATION_LIMITATION")
 
     def test_non_eu_no_implementation_limitation(self):
@@ -1335,18 +1198,14 @@ class TestSIPRICoverageGuard:
     def test_custom_path_bypasses_guard(self):
         """Explicit raw_path should bypass the coverage guard."""
         from pipeline.ingest.sipri import ingest_sipri
-        # JP with custom path should NOT get STRUCTURAL_LIMITATION
-        # (it should get FILE_NOT_FOUND instead)
         result, stats = ingest_sipri("JP", raw_path=Path("/nonexistent/file.csv"))
         assert stats["status"] == "FILE_NOT_FOUND"
 
 
 class TestValidateAllChecksCount:
-    """Verify the validation engine has exactly the expected number of checks."""
-
     def test_all_checks_count(self):
         from pipeline.validate import ALL_CHECKS
-        assert len(ALL_CHECKS) == 13  # 9 original + 3 new + output_plausibility
+        assert len(ALL_CHECKS) == 13  # 9 core checks + 4 plausibility/coverage checks
 
     def test_all_checks_callable(self):
         from pipeline.validate import ALL_CHECKS
@@ -1354,19 +1213,8 @@ class TestValidateAllChecksCount:
             assert callable(check)
 
 
-# ===========================================================================
-# TASK 12 — PIPELINE CONSISTENCY GUARANTEE
-# ===========================================================================
-
 class TestPipelineConsistencyGuarantee:
-    """Architectural invariant tests that prevent regression.
-
-    These tests enforce that:
-    1. All pipeline modules use canonical status enums
-    2. All axes are registered and have ingestion functions
-    3. Country code mappings are self-consistent
-    4. No stale string literals leak into status fields
-    """
+    """Cross-module invariants: status enums, axis registration and country codes."""
 
     def test_all_axes_have_ingestion_functions(self):
         """Every axis in AXIS_REGISTRY must have a mapping in the orchestrator."""
@@ -1382,7 +1230,6 @@ class TestPipelineConsistencyGuarantee:
             )
 
     def test_all_ingestion_functions_callable(self):
-        """Every function in AXIS_INGEST_MAP must be callable."""
         from pipeline.orchestrator import AXIS_INGEST_MAP
         for axis_id, sources in AXIS_INGEST_MAP.items():
             for source_name, fn in sources:
@@ -1410,25 +1257,18 @@ class TestPipelineConsistencyGuarantee:
     def test_acceptable_statuses_complete(self):
         """ACCEPTABLE_STATUSES must contain all non-failure axis statuses."""
         from pipeline.status import AxisStatus, ACCEPTABLE_STATUSES
-        # Must include
         assert AxisStatus.PASS in ACCEPTABLE_STATUSES
         assert AxisStatus.WARNING in ACCEPTABLE_STATUSES
         assert AxisStatus.STRUCTURAL_LIMITATION in ACCEPTABLE_STATUSES
         assert AxisStatus.IMPLEMENTATION_LIMITATION in ACCEPTABLE_STATUSES
-        # Must NOT include
         assert AxisStatus.FAILED not in ACCEPTABLE_STATUSES
 
     def test_no_string_status_literals_in_pipeline_modules(self):
-        """Scan pipeline/*.py for raw status string assignments.
-
-        This catches regressions where someone writes status = "OK"
-        instead of status = IngestionStatus.OK.
+        """Scan pipeline/*.py for raw status strings such as ["status"] = "OK",
+        which should use IngestionStatus.OK.
         """
         import re
         pipeline_dir = Path(__file__).resolve().parent.parent / "pipeline"
-        # Patterns that indicate raw string status assignment
-        # We look for: ["status"] = "SOME_STATUS" or status = "SOME_STATUS"
-        # but NOT inside docstrings, comments, or test assertions
         forbidden_statuses = {
             "OK", "NO_DATA", "FILE_NOT_FOUND", "API_FAILED",
             "STRUCTURAL_LIMITATION", "IMPLEMENTATION_LIMITATION",
@@ -1491,7 +1331,7 @@ class TestPipelineConsistencyGuarantee:
             )
 
     def test_axis_registry_has_required_fields(self):
-        """Every axis in AXIS_REGISTRY must have slug, name, and sources."""
+        """Every axis in AXIS_REGISTRY must have a str slug and a list of sources."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             assert "slug" in info, f"Axis {axis_id} missing 'slug'"

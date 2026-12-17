@@ -1,38 +1,11 @@
-"""
-backend.epistemic_override — Epistemic Override Engine
+"""Resolve conflicts between ISI's internal values and external authorities.
 
-SECTION 3 of Ultimate Pass: Epistemic Override Logic.
-
-Problem addressed:
-    When an external authority's data contradicts ISI's internal
-    computation, the system must RESOLVE the conflict — not merely
-    flag it. Without an override engine, flags are decorative.
-
-Solution:
-    The epistemic override engine takes:
-    - Internal computation result
-    - External authority claim
-    - Epistemic hierarchy
-    And produces an OverrideResult that either:
-    - ACCEPTS the external authority (overrides internal)
-    - RESTRICTS the output (downgrades to more conservative)
-    - FLAGS the conflict (documents but does not override)
-    - BLOCKS the output (irreconcilable contradiction)
-
-Design contract:
-    - External authority ALWAYS wins for Tier 1 conflicts.
-    - Tier 2 conflicts trigger restriction (conservative output).
-    - Tier 3 conflicts are flagged but not overridden.
-    - Every override is logged with full provenance.
-    - The system NEVER produces output stronger than external
-      authority allows.
-
-Honesty note:
-    "External authority outranks internal elegance." If BIS says
-    the financial concentration for Country X is different from what
-    ISI calculates, the BIS figure wins — not because BIS is always
-    right, but because BIS has PRIMARY data access and ISI's calculation
-    is derivative.
+A Tier 1 authority (primary data custodian) replaces the internal value,
+Tier 2 restricts output to the more conservative value, and Tier 3 is
+flagged without override. Output is never stronger than the external
+authority allows. If BIS reports a different financial concentration
+than ISI computes, the BIS figure wins: BIS has primary data access and
+ISI's figure is derivative.
 """
 
 from __future__ import annotations
@@ -54,10 +27,6 @@ from backend.external_authority_registry import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# OVERRIDE OUTCOME CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class OverrideOutcome:
     """Classification of override resolution.
 
@@ -67,7 +36,7 @@ class OverrideOutcome:
                 Output is downgraded to the more conservative value.
     FLAGGED:    External authority flags a discrepancy but does not
                 override. Output carries a warning annotation.
-    BLOCKED:    Irreconcilable contradiction — no defensible output
+    BLOCKED:    Irreconcilable contradiction; no defensible output
                 can be produced.
     NO_CONFLICT: External authority and internal computation agree.
     """
@@ -87,14 +56,10 @@ VALID_OVERRIDE_OUTCOMES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# OVERRIDE STRENGTH — how strongly does this override constrain output?
-# ═══════════════════════════════════════════════════════════════════════════
-
 class OverrideStrength:
     """Strength classification of an override's epistemic pressure.
 
-    NONE:     No override pressure — authorities agree.
+    NONE:     No override pressure; authorities agree.
     WEAK:     Minor discrepancy, low-tier authority, advisory only.
     MODERATE: Meaningful discrepancy, requires caveat/context.
     STRONG:   Significant contradiction, high-tier authority,
@@ -102,8 +67,7 @@ class OverrideStrength:
     DECISIVE: Irreconcilable contradiction from primary authority,
               output must be blocked or fundamentally altered.
 
-    Design rule: CONTEXTUAL override (Tier 3 flag) ≠ DECISIVE.
-    Only Tier 1 contradictions with large magnitude can be DECISIVE.
+    A Tier 3 flag is never DECISIVE; only a BLOCKED outcome is.
     """
     NONE = "NONE"
     WEAK = "WEAK"
@@ -120,7 +84,7 @@ VALID_OVERRIDE_STRENGTHS = frozenset({
     OverrideStrength.DECISIVE,
 })
 
-# Strength ordering — higher = more pressure
+# Higher value = more pressure.
 OVERRIDE_STRENGTH_ORDER: dict[str, int] = {
     OverrideStrength.NONE: 0,
     OverrideStrength.WEAK: 1,
@@ -132,10 +96,7 @@ OVERRIDE_STRENGTH_ORDER: dict[str, int] = {
 
 @dataclass(frozen=True)
 class OverridePressure:
-    """Aggregate override pressure from all evaluated overrides.
-
-    This captures the TOTAL epistemic pressure exerted by all
-    external authority overrides on a country's output.
+    """Combined pressure of all external overrides on a country's output.
 
     Attributes:
         max_strength: The strongest individual override strength.
@@ -165,7 +126,6 @@ class OverridePressure:
 
 
 def override_pressure_to_dict(pressure: OverridePressure) -> dict[str, Any]:
-    """Serialize an OverridePressure to a JSON-safe dict."""
     return {
         "max_strength": pressure.max_strength,
         "n_overrides": pressure.n_overrides,
@@ -181,16 +141,14 @@ def override_pressure_to_dict(pressure: OverridePressure) -> dict[str, Any]:
 def classify_override_strength(
     result: OverrideResult,
 ) -> str:
-    """Classify the strength of an individual override result.
+    """Classify the strength of a single override result.
 
     Rules:
         - NO_CONFLICT → NONE
-        - FLAGGED + Tier 3 → WEAK
-        - FLAGGED + Tier 2 → MODERATE
-        - RESTRICTED + any tier → MODERATE to STRONG
-        - ACCEPTED + Tier 1 → STRONG
-        - BLOCKED + any tier → DECISIVE
-        - CONTEXTUAL override (Tier 3 flag) ≠ DECISIVE
+        - BLOCKED → DECISIVE
+        - ACCEPTED: Tier 1 → STRONG, otherwise MODERATE
+        - RESTRICTED: Tier 1 or 2 → STRONG, otherwise MODERATE
+        - FLAGGED: Tier 3 → WEAK, otherwise MODERATE
     """
     if result.outcome == OverrideOutcome.NO_CONFLICT:
         return OverrideStrength.NONE
@@ -224,13 +182,10 @@ def compute_override_pressure(
 ) -> OverridePressure:
     """Compute aggregate override pressure from all override results.
 
-    This produces a single OverridePressure that summarizes the
-    total epistemic constraint imposed by external authorities.
-
     Rules:
         - Max strength = highest individual strength.
         - Confidence cap: DECISIVE→0.0, STRONG→0.6, MODERATE→0.8, WEAK→0.9
-        - Mixed strong authorities from different sources → cannot upgrade.
+        - More than one STRONG or DECISIVE override caps confidence at 0.5.
         - Any DECISIVE → ranking and comparison disabled.
     """
     if not results:
@@ -249,7 +204,6 @@ def compute_override_pressure(
     strength_indices = [OVERRIDE_STRENGTH_ORDER[s] for s in strengths]
     max_idx = max(strength_indices)
 
-    # Find max strength name
     max_strength = OverrideStrength.NONE
     for s, idx in zip(strengths, strength_indices):
         if idx == max_idx:
@@ -261,7 +215,6 @@ def compute_override_pressure(
         if s in (OverrideStrength.STRONG, OverrideStrength.DECISIVE)
     )
 
-    # Confidence cap based on max strength
     cap_map = {
         OverrideStrength.NONE: 1.0,
         OverrideStrength.WEAK: 0.9,
@@ -271,11 +224,9 @@ def compute_override_pressure(
     }
     confidence_cap = cap_map.get(max_strength, 1.0)
 
-    # Ranking and comparison
     can_rank = max_strength != OverrideStrength.DECISIVE
     can_compare = max_strength != OverrideStrength.DECISIVE
 
-    # Mixed strong authorities → extra restriction
     reasons: list[str] = []
     if n_strong_or_decisive > 1:
         strong_authorities = [
@@ -311,10 +262,6 @@ def compute_override_pressure(
     )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# OVERRIDE RESULT
-# ═══════════════════════════════════════════════════════════════════════════
-
 @dataclass(frozen=True)
 class OverrideResult:
     """Result of an epistemic override evaluation.
@@ -349,7 +296,6 @@ class OverrideResult:
 
 
 def override_result_to_dict(result: OverrideResult) -> dict[str, Any]:
-    """Serialize an OverrideResult to a JSON-safe dict."""
     return {
         "outcome": result.outcome,
         "field": result.field,
@@ -363,10 +309,6 @@ def override_result_to_dict(result: OverrideResult) -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CORE OVERRIDE ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
 def evaluate_epistemic_override(
     field: str,
     internal_value: Any,
@@ -376,15 +318,12 @@ def evaluate_epistemic_override(
 ) -> OverrideResult:
     """Evaluate whether an external authority should override an internal value.
 
-    This is the core override function. It determines what happens when
-    an external authority's data contradicts ISI's internal computation.
-
     Args:
         field: The field being evaluated (e.g., "axis_1_score").
         internal_value: What ISI computed.
         external_value: What the external authority reports.
         authority_id: ID of the external authority.
-        internal_level: Epistemic level of the internal computation.
+        internal_level: Epistemic level of the internal value (currently unused).
 
     Returns:
         OverrideResult with the resolution.
@@ -412,7 +351,6 @@ def evaluate_epistemic_override(
 
     authority_tier = authority["tier"]
 
-    # ── Check for agreement (no conflict) ──
     if _values_agree(internal_value, external_value):
         return OverrideResult(
             outcome=OverrideOutcome.NO_CONFLICT,
@@ -428,7 +366,7 @@ def evaluate_epistemic_override(
             ),
         )
 
-    # ── Tier 1: Primary data custodian — MANDATORY override ──
+    # Tier 1 is the primary data custodian, so its value replaces the internal one.
     if authority_tier == AuthorityTier.TIER_1_PRIMARY:
         return OverrideResult(
             outcome=OverrideOutcome.ACCEPTED,
@@ -452,9 +390,9 @@ def evaluate_epistemic_override(
             ),
         )
 
-    # ── Tier 2: Authoritative secondary — RESTRICTIVE override ──
+    # Tier 2 (authoritative secondary) restricts output to the more
+    # conservative of the two values.
     if authority_tier == AuthorityTier.TIER_2_AUTHORITATIVE:
-        # Resolve to the MORE CONSERVATIVE value
         conservative_value = _more_conservative(
             field, internal_value, external_value,
         )
@@ -479,7 +417,7 @@ def evaluate_epistemic_override(
             ),
         )
 
-    # ── Tier 3: Supporting — FLAG only ──
+    # Tier 3 (supporting reference) is flagged but never overrides.
     return OverrideResult(
         outcome=OverrideOutcome.FLAGGED,
         field=field,
@@ -504,13 +442,10 @@ def evaluate_epistemic_override(
 def evaluate_batch_overrides(
     overrides: list[dict[str, Any]],
 ) -> list[OverrideResult]:
-    """Evaluate multiple override claims at once.
+    """Evaluate a list of override claims.
 
-    Each entry in overrides should have:
-        field, internal_value, external_value, authority_id
-
-    Returns:
-        List of OverrideResults.
+    Each entry needs field, internal_value, external_value and
+    authority_id; internal_level is optional.
     """
     results = []
     for entry in overrides:
@@ -530,11 +465,7 @@ def evaluate_batch_overrides(
 def compute_override_summary(
     results: list[OverrideResult],
 ) -> dict[str, Any]:
-    """Compute a summary of override evaluation results.
-
-    Returns:
-        Summary dict with counts and categorized results.
-    """
+    """Count override outcomes and collect warnings and serialized results."""
     outcome_counts: dict[str, int] = {}
     warnings: list[str] = []
     has_blocking = False
@@ -568,10 +499,6 @@ def compute_override_summary(
         ),
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# INTERNAL HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _values_agree(
     internal: Any,
@@ -628,11 +555,9 @@ def _more_conservative(
         "INVALID_FOR_COMPARISON": 3,
     }
 
-    # Boolean fields — False is more conservative
     if isinstance(value_a, bool) and isinstance(value_b, bool):
         return False if (not value_a or not value_b) else True
 
-    # Tier fields
     if isinstance(value_a, str) and isinstance(value_b, str):
         if value_a in tier_order and value_b in tier_order:
             return value_a if tier_order[value_a] >= tier_order[value_b] else value_b
@@ -643,9 +568,7 @@ def _more_conservative(
                 else value_b
             )
 
-    # Numeric — higher concentration (larger number) is worse/more conservative
     if isinstance(value_a, (int, float)) and isinstance(value_b, (int, float)):
         return max(value_a, value_b)
 
-    # Fallback: return first value
     return value_a

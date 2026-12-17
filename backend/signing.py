@@ -1,20 +1,9 @@
-"""
-backend.signing — Ed25519 cryptographic signing and verification for ISI snapshots.
+"""Ed25519 signing and verification for ISI snapshots.
 
-Signing model:
-    - The signed payload is the SHA-256 snapshot hash from HASH_SUMMARY.json.
-    - Ed25519 signs the raw hash bytes (32 bytes from hex decode).
-    - SIGNATURE.json stores: algorithm, public_key_id, signature (base64), signed_hash.
-    - Private key is loaded from ISI_SIGNING_PRIVATE_KEY env var (base64-encoded raw seed).
-    - Public keys are stored in backend/config/public_keys.json, versioned.
-
-Security properties:
-    - Deterministic: Ed25519 signatures are deterministic (no nonce).
-    - Compact: 64-byte signature, 32-byte public key.
-    - Timing-safe: verification uses hmac.compare_digest for hash comparison.
-    - No fallback: missing or invalid signature is a hard error in STRICT mode.
-
-No custom crypto. Uses the ``cryptography`` library exclusively.
+The signed payload is the snapshot_hash from HASH_SUMMARY.json, hex-decoded
+to its 32 raw bytes. The private key is a base64 raw seed read from
+ISI_SIGNING_PRIVATE_KEY; public keys are versioned in
+backend/config/public_keys.json. All crypto comes from ``cryptography``.
 """
 
 from __future__ import annotations
@@ -40,30 +29,18 @@ from cryptography.hazmat.primitives.serialization import (
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-
 CONFIG_DIR = Path(__file__).resolve().parent / "config"
 PUBLIC_KEYS_PATH = CONFIG_DIR / "public_keys.json"
 
-# ---------------------------------------------------------------------------
-# Signature file schema
-# ---------------------------------------------------------------------------
-
 SIGNATURE_FILENAME = "SIGNATURE.json"
 SIGNATURE_ALGORITHM = "ed25519"
-
-# ---------------------------------------------------------------------------
-# Key management
-# ---------------------------------------------------------------------------
 
 
 def generate_keypair() -> tuple[bytes, bytes]:
     """Generate a new Ed25519 keypair.
 
     Returns:
-        (private_key_seed, public_key_bytes) — both raw 32-byte values.
+        (private_key_seed, public_key_bytes), both raw 32-byte values.
 
     The private_key_seed should be base64-encoded and stored as
     ISI_SIGNING_PRIVATE_KEY environment variable.
@@ -89,11 +66,8 @@ def load_private_key(env_value: str) -> Ed25519PrivateKey:
     Args:
         env_value: Base64-encoded 32-byte seed (from ISI_SIGNING_PRIVATE_KEY).
 
-    Returns:
-        Ed25519PrivateKey object.
-
     Raises:
-        ValueError: if the seed is not exactly 32 bytes after decoding.
+        ValueError: if the value is not valid base64 or not 32 bytes after decoding.
     """
     try:
         seed = base64.b64decode(env_value, validate=True)
@@ -157,11 +131,6 @@ def load_public_keys() -> dict[str, Ed25519PublicKey]:
     return keys
 
 
-# ---------------------------------------------------------------------------
-# Signing
-# ---------------------------------------------------------------------------
-
-
 def sign_snapshot_hash(
     snapshot_hash: str,
     private_key: Ed25519PrivateKey,
@@ -177,7 +146,6 @@ def sign_snapshot_hash(
     Returns:
         Dict with: algorithm, public_key_id, signature (base64), signed_hash.
     """
-    # Validate hash format: must be exactly 64 hex characters
     if len(snapshot_hash) != 64:
         raise ValueError(f"snapshot_hash must be 64 hex characters, got {len(snapshot_hash)}")
     try:
@@ -195,11 +163,6 @@ def sign_snapshot_hash(
     }
 
 
-# ---------------------------------------------------------------------------
-# Verification
-# ---------------------------------------------------------------------------
-
-
 def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
     """Verify the Ed25519 signature of a snapshot.
 
@@ -208,9 +171,6 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
         2. signed_hash matches the snapshot_hash in HASH_SUMMARY.json (timing-safe).
         3. The public key referenced by public_key_id is in the key registry.
         4. The Ed25519 signature is valid.
-
-    Args:
-        snapshot_dir: Path to the snapshot directory.
 
     Returns:
         Dict with:
@@ -226,7 +186,6 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
         "signed_hash": None,
     }
 
-    # 1. Load SIGNATURE.json
     sig_path = snapshot_dir / SIGNATURE_FILENAME
     if not sig_path.is_file():
         result["error"] = "SIGNATURE.json not found"
@@ -239,7 +198,6 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
         result["error"] = f"SIGNATURE.json unreadable: {type(exc).__name__}"
         return result
 
-    # Validate schema
     for field in ("algorithm", "public_key_id", "signature", "signed_hash"):
         if field not in sig_data:
             result["error"] = f"SIGNATURE.json missing field: {field}"
@@ -252,7 +210,6 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
     result["public_key_id"] = sig_data["public_key_id"]
     result["signed_hash"] = sig_data["signed_hash"]
 
-    # 2. Load HASH_SUMMARY.json and compare hashes (timing-safe)
     hash_summary_path = snapshot_dir / "HASH_SUMMARY.json"
     if not hash_summary_path.is_file():
         result["error"] = "HASH_SUMMARY.json not found"
@@ -268,14 +225,13 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
     stored_hash = hash_summary.get("snapshot_hash", "")
     signed_hash = sig_data["signed_hash"]
 
-    # Timing-safe comparison — no early return on partial match
+    # Constant-time compare: no early exit on a partial match.
     if not hmac.compare_digest(stored_hash, signed_hash):
         result["error"] = (
             "signed_hash does not match HASH_SUMMARY.json snapshot_hash"
         )
         return result
 
-    # 3. Load public key
     try:
         public_keys = load_public_keys()
     except (FileNotFoundError, ValueError) as exc:
@@ -289,7 +245,6 @@ def verify_signature(snapshot_dir: Path) -> dict[str, Any]:
 
     public_key = public_keys[key_id]
 
-    # 4. Verify Ed25519 signature
     try:
         sig_bytes = base64.b64decode(sig_data["signature"], validate=True)
     except Exception:

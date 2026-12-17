@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Eurostat Comext Semiconductor Imports Manual Ingestion Gate
+"""ISI v0.1 ingest gate for the Eurostat Comext semiconductor import CSV.
 
 Validates presence and basic structure of the manually downloaded
 Eurostat Comext bilateral semiconductor import CSV (CN8 level).
@@ -20,15 +20,11 @@ The file must be downloaded from:
   → Format: CSV (flat, annual)
   → Granularity: CN8 for HS 8541, HS4 for HS 8542
 
-This script does NOT download data.
-This script does NOT modify data.
+Read-only: this script does not download or modify data.
 
-Known quirk: the raw CSV has a DUPLICATE TIME_PERIOD column
-(index 15 = year data, index 16 = always empty). Validation
-checks for this and reports it. Parser must use index-based
-access for TIME_PERIOD.
-
-Task: ISI-TECH-INGEST
+The raw CSV has a duplicate TIME_PERIOD column (index 15 holds the
+year, index 16 is always empty), so the parser must read TIME_PERIOD
+by index.
 """
 
 import csv
@@ -38,8 +34,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RAW_FILE = PROJECT_ROOT / "data" / "raw" / "tech" / "eu_comext_semiconductors_cn8_2022_2024.csv"
 
-# Required field patterns (substring match, case-insensitive).
-# These correspond to the Eurostat Comext ds-045409 CSV schema.
+# Case-insensitive substrings expected in the Comext ds-045409 CSV header.
 REQUIRED_FIELD_PATTERNS = [
     "reporter",       # REPORTER column (geo code)
     "partner",        # PARTNER column (geo code)
@@ -50,10 +45,7 @@ REQUIRED_FIELD_PATTERNS = [
     "time_period",    # TIME_PERIOD column (year)
 ]
 
-# Key column indices (verified during inspection)
-# Index 5 = REPORTER, 7 = PARTNER, 9 = PRODUCT, 11 = FLOW
-# Index 15 = TIME_PERIOD (data), 16 = TIME_PERIOD (empty duplicate)
-# Index 17 = OBS_VALUE
+# Column positions confirmed by inspecting the raw file.
 COL_REPORTER = 5
 COL_PARTNER = 7
 COL_PRODUCT = 9
@@ -82,7 +74,6 @@ def main():
         print(f" 10. Save as: {RAW_FILE}", file=sys.stderr)
         sys.exit(1)
 
-    # Read header and count rows
     with open(RAW_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.reader(f)
         header = next(reader)
@@ -97,7 +88,6 @@ def main():
     print(f"  Header columns ({len(header)}): {header}")
     print(f"  Data rows: {row_count}")
 
-    # Check required field patterns
     missing = []
     for pattern in REQUIRED_FIELD_PATTERNS:
         found = any(pattern in h for h in header_lower)
@@ -115,7 +105,6 @@ def main():
         print("FATAL: file contains zero data rows.", file=sys.stderr)
         sys.exit(1)
 
-    # Check for duplicate TIME_PERIOD column
     time_period_indices = [i for i, h in enumerate(header_lower) if "time_period" in h]
     if len(time_period_indices) > 1:
         print(f"  WARNING: duplicate TIME_PERIOD columns at indices {time_period_indices}")
@@ -123,12 +112,10 @@ def main():
     elif len(time_period_indices) == 1:
         print(f"  TIME_PERIOD column at index {time_period_indices[0]}")
 
-    # Verify expected column count
     if len(header) < COL_OBS_VALUE + 1:
         print(f"FATAL: expected at least {COL_OBS_VALUE + 1} columns, found {len(header)}", file=sys.stderr)
         sys.exit(1)
 
-    # Report product codes found
     print(f"  Product codes found: {sorted(products_seen)}")
     valid_cn8 = {"85411000", "85412100", "85412900", "85413000",
                  "85416000", "85419000", "8542"}
@@ -136,7 +123,8 @@ def main():
     if unexpected:
         print(f"  WARNING: unexpected product codes: {sorted(unexpected)}")
 
-    # DEFENSIVE: check for solar PV contamination
+    # Solar PV cells (CN 854140xx) sit under HS 8541 but are not chips, and
+    # their trade volume would swamp the semiconductor figures.
     solar_pv = [p for p in products_seen if p.startswith("854140")]
     if solar_pv:
         print(f"FATAL: solar PV product codes detected: {solar_pv}", file=sys.stderr)
@@ -145,10 +133,10 @@ def main():
     else:
         print(f"  Solar PV guard (854140xx): CLEAR — not present")
 
-    # Spot-check: read first data row and verify key columns are plausible
+    # Spot-check the first row to catch shifted column indices.
     with open(RAW_FILE, "r", encoding="utf-8", newline="") as f:
         reader = csv.reader(f)
-        next(reader)  # skip header
+        next(reader)
         first_row = next(reader)
 
     reporter = first_row[COL_REPORTER]
@@ -161,7 +149,6 @@ def main():
     print(f"  Spot check (row 1):")
     print(f"    reporter={reporter} partner={partner} product={product} flow={flow} year={year} value={value}")
 
-    # Validate spot check
     if not reporter.isalpha():
         print(f"  WARNING: reporter '{reporter}' at index {COL_REPORTER} is not alphabetic — check column alignment")
     if not partner.isalpha():

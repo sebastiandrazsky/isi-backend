@@ -1,32 +1,9 @@
-"""
-backend.epistemic_bounds — Epistemic Bounds Propagation Engine
+"""Epistemic bounds: the ceiling upstream constraints put on downstream claims.
 
-ENDGAME PASS v2, SECTION 2: Epistemic Bound Propagation.
-
-Problem addressed:
-    Every upstream constraint imposes a ceiling on what downstream
-    layers can claim. If confidence is capped at 0.6 because of
-    data quality, NO downstream layer should produce output that
-    implies confidence > 0.6 — not in scores, rankings, comparisons,
-    or publishability.
-
-Solution:
-    EpistemicBounds is a frozen dataclass that captures the epistemic
-    ceiling imposed by upstream layers. Bounds can only TIGHTEN — never
-    loosen — as they propagate downstream. The merge rule is: take
-    the MORE RESTRICTIVE of any two bounds on every dimension.
-
-Design contract:
-    - Bounds are immutable (frozen dataclass).
-    - merge_bounds() always returns bounds ≤ both inputs on every dimension.
-    - No layer may call expand — only tighten or pass through.
-    - Every function that produces output should accept and respect bounds.
-
-Honesty note:
-    If upstream says "confidence ≤ 0.6", then downstream output that
-    implies confidence 0.8 is epistemically dishonest — even if the
-    downstream computation is technically correct. Bounds enforce
-    epistemic humility.
+If data quality caps confidence at 0.6, no downstream score, ranking,
+comparison or publishability status may imply more than 0.6. Bounds are
+immutable and only tighten as they propagate: merging two bounds takes the
+more restrictive value on every dimension.
 """
 
 from __future__ import annotations
@@ -35,16 +12,12 @@ from dataclasses import dataclass
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EPISTEMIC BOUNDS — immutable ceiling on downstream claims
-# ═══════════════════════════════════════════════════════════════════════════
-
 @dataclass(frozen=True)
 class EpistemicBounds:
     """Immutable epistemic ceiling.
 
-    Every field represents the MAXIMUM that downstream layers are
-    permitted to claim. Bounds only tighten — never expand.
+    Each field is the most that downstream layers may claim. Bounds only
+    tighten, never expand.
     """
     max_confidence: float = 1.0
     max_publishability: str = "PUBLISHABLE"
@@ -57,7 +30,7 @@ class EpistemicBounds:
     binding_constraints: tuple[str, ...] = ()
 
 
-# Publishability ordering — lower index = more permissive
+# Lower value is more permissive.
 _PUBLISHABILITY_ORDER: dict[str, int] = {
     "PUBLISHABLE": 0,
     "PUBLISHABLE_WITH_CAVEATS": 1,
@@ -65,35 +38,23 @@ _PUBLISHABILITY_ORDER: dict[str, int] = {
     "NOT_PUBLISHABLE": 3,
 }
 
-# Reverse lookup
 _PUBLISHABILITY_BY_INDEX: dict[int, str] = {
     v: k for k, v in _PUBLISHABILITY_ORDER.items()
 }
 
 
 def _more_restrictive_publishability(a: str, b: str) -> str:
-    """Return the more restrictive publishability status."""
+    """Return the more restrictive status. Unknown values count as NOT_PUBLISHABLE."""
     idx_a = _PUBLISHABILITY_ORDER.get(a, 3)
     idx_b = _PUBLISHABILITY_ORDER.get(b, 3)
     return _PUBLISHABILITY_BY_INDEX.get(max(idx_a, idx_b), "NOT_PUBLISHABLE")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# BOUNDS OPERATIONS — merge (tighten), never expand
-# ═══════════════════════════════════════════════════════════════════════════
-
 def merge_bounds(a: EpistemicBounds, b: EpistemicBounds) -> EpistemicBounds:
-    """Merge two bounds, taking the MORE RESTRICTIVE on every dimension.
+    """Merge two bounds, taking the more restrictive value on every dimension.
 
-    This is the fundamental operation of bounds propagation. The result
-    is always ≤ both inputs on every dimension.
-
-    Args:
-        a: First bounds.
-        b: Second bounds.
-
-    Returns:
-        Merged bounds — the tightest constraint from either input.
+    Required warnings and binding constraints are unioned, so the result
+    is never looser than either input.
     """
     merged_warnings = tuple(sorted(set(a.required_warnings) | set(b.required_warnings)))
     merged_constraints = tuple(sorted(set(a.binding_constraints) | set(b.binding_constraints)))
@@ -134,8 +95,8 @@ def tighten_bounds(
 ) -> EpistemicBounds:
     """Tighten specific dimensions of existing bounds.
 
-    Each provided value is merged with the existing value using the
-    MORE RESTRICTIVE rule. Unprovided dimensions are unchanged.
+    Each provided value is merged with the existing one using the
+    more-restrictive rule. Omitted dimensions are unchanged.
 
     Args:
         base: Starting bounds.
@@ -150,7 +111,7 @@ def tighten_bounds(
         add_constraints: Additional binding constraints.
 
     Returns:
-        Tightened bounds — never looser than base.
+        Tightened bounds, never looser than base.
     """
     new_confidence = base.max_confidence
     if max_confidence is not None:
@@ -206,10 +167,9 @@ def bounds_are_tighter_or_equal(
     child: EpistemicBounds,
     parent: EpistemicBounds,
 ) -> bool:
-    """Check that child bounds are ≤ parent bounds on every dimension.
+    """Return True if child is no looser than parent on every dimension.
 
-    Returns True if the child respects the parent's ceiling on ALL
-    dimensions. This is the monotonicity check.
+    This is the monotonicity check.
     """
     if child.max_confidence > parent.max_confidence:
         return False
@@ -219,7 +179,7 @@ def bounds_are_tighter_or_equal(
     if child_pub_idx < parent_pub_idx:
         return False
 
-    # Boolean dimensions: child True when parent False = expansion
+    # A flag the parent disables must stay disabled in the child.
     if child.can_rank and not parent.can_rank:
         return False
     if child.can_compare and not parent.can_compare:
@@ -231,7 +191,7 @@ def bounds_are_tighter_or_equal(
     if child.can_publish_country_ordering and not parent.can_publish_country_ordering:
         return False
 
-    # Warnings: child must include ALL parent warnings
+    # The child must keep every parent warning.
     if not set(parent.required_warnings).issubset(set(child.required_warnings)):
         return False
 
@@ -245,7 +205,7 @@ def detect_bounds_violations(
     """Detect specific dimensions where child expands beyond parent.
 
     Returns a list of violation records, one per violated dimension.
-    Empty list = child respects parent bounds.
+    An empty list means the child respects the parent bounds.
     """
     violations: list[dict[str, Any]] = []
 
@@ -299,10 +259,7 @@ def detect_bounds_violations(
 def bounds_from_truth_result(
     truth_result: dict[str, Any],
 ) -> EpistemicBounds:
-    """Derive epistemic bounds from a truth resolution result.
-
-    Maps truth resolver outputs to the bounds they imply.
-    """
+    """Derive epistemic bounds from a resolve_truth() result."""
     truth_status = truth_result.get("truth_status", "VALID")
     final_tier = truth_result.get("final_governance_tier", "FULLY_COMPARABLE")
     ranking_eligible = truth_result.get("final_ranking_eligible", True)
@@ -378,7 +335,7 @@ def bounds_from_truth_result(
 def bounds_from_scope_result(
     scope_result: dict[str, Any],
 ) -> EpistemicBounds:
-    """Derive epistemic bounds from a scope determination result."""
+    """Derive epistemic bounds from a determine_permitted_scope() result."""
     scope_level = scope_result.get("scope_level", "FULL")
     permissions = scope_result.get("permissions", {})
 
@@ -425,7 +382,6 @@ def bounds_from_scope_result(
 
 
 def bounds_to_dict(bounds: EpistemicBounds) -> dict[str, Any]:
-    """Serialize EpistemicBounds to a dictionary."""
     return {
         "max_confidence": bounds.max_confidence,
         "max_publishability": bounds.max_publishability,

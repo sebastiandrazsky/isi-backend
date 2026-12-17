@@ -1,37 +1,21 @@
 """
-backend.eligibility — Theoretical country eligibility model for ISI.
+Theoretical country eligibility model for ISI.
 
-This module answers four distinct questions for every country:
+Answers four separate questions for every country:
 
     1. COMPILE_READY:  Can the pipeline ingest and compute scores?
     2. RATEABLE:       Can the governance model produce a defensible rating?
     3. RANKABLE:       Can the country appear in ordinal rankings?
     4. COMPARABLE:     Can cross-country pairwise comparison be made?
 
-These are NOT the same question. Conflating them is a methodological error.
+"Theoretical" means the system's own rules would permit a classification
+if the required data were available and processed. Nothing here is
+externally validated, and the thresholds are heuristic or
+structural-normative (see backend/calibration.py). Outputs repeat the
+word so that no reader takes a classification as validated. Every rule
+carries a rule ID and a plain-text rationale.
 
-Design contract:
-    - Every classification is RULE-BASED and MACHINE-READABLE.
-    - Every classification is THEORETICAL — derived from the current
-      code, governance rules, and data architecture, NOT from external
-      empirical validation.
-    - "Theoretical" means: "the system's rules would permit this
-      classification IF the required data were available and processed."
-    - "Theoretical" does NOT mean "empirically validated" or "proven."
-    - No classification may be upgraded beyond what the system's own
-      rules support.
-    - Every axis-country readiness assessment distinguishes:
-        SOURCE_CONFIDENT / SOURCE_USABLE / PROXY_USED /
-        CONSTRUCT_SUBSTITUTION / NOT_AVAILABLE
-    - Every rule has explicit provenance (rule ID + plain-text rationale).
-
-Epistemic status:
-    - All thresholds governing eligibility are HEURISTIC or
-      STRUCTURAL_NORMATIVE (see backend/calibration.py).
-    - No eligibility classification has been externally validated.
-    - The word "theoretical" appears throughout. This is intentional.
-
-This module does NOT modify scores. It classifies countries.
+This module classifies countries; it does not modify scores.
 """
 
 from __future__ import annotations
@@ -57,10 +41,7 @@ from backend.governance import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ELIGIBILITY CLASSES
-# ═══════════════════════════════════════════════════════════════════════════
-# These form a strict hierarchy. Each class implies all classes above it.
+# Eligibility classes, ordered by _ELIGIBILITY_RANK below.
 #
 #   COMPILE_READY:         Pipeline can ingest data and produce axis scores.
 #   RATEABLE_WITHIN_MODEL: Governance model can produce a meaningful tier.
@@ -69,11 +50,10 @@ from backend.governance import (
 #   COMPUTABLE_BUT_NOT_DEFENSIBLE: Scores exist but governance refuses ranking.
 #   NOT_READY:             Pipeline cannot produce scores for this country.
 #
-# "WITHIN_MODEL" suffix: These classifications are THEORETICAL. They reflect
-# the system's internal rules, not external validation.
+# The WITHIN_MODEL suffix marks classes that follow from the system's own
+# rules, not from external validation.
 
 class TheoreticalEligibility:
-    """Theoretical eligibility classification constants."""
     COMPILE_READY = "COMPILE_READY"
     RATEABLE_WITHIN_MODEL = "RATEABLE_WITHIN_MODEL"
     RANKABLE_WITHIN_MODEL = "RANKABLE_WITHIN_MODEL"
@@ -102,13 +82,9 @@ _ELIGIBILITY_RANK = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER 3: DECISION-GRADE COUNTRY USABILITY CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-# This answers: "Can a policy-maker actually USE this country's ISI output
-# for a comparative decision?"
-#
-# Unlike TheoreticalEligibility (which is model-internal), this integrates:
+# Can a policy-maker use this country's ISI output for a comparative
+# decision? Unlike TheoreticalEligibility, which is model-internal, this
+# combines:
 #   - Eligibility class (from the 4-question hierarchy)
 #   - Producer inversion severity
 #   - Construct substitution extent
@@ -149,7 +125,6 @@ VALID_USABILITY_CLASSES = frozenset({
     DecisionUsabilityClass.INVALID_FOR_COMPARISON,
 })
 
-# Mapping from usability class to numeric rank for comparison
 _USABILITY_RANK = {
     DecisionUsabilityClass.INVALID_FOR_COMPARISON: 0,
     DecisionUsabilityClass.STRUCTURALLY_LIMITED: 1,
@@ -158,26 +133,14 @@ _USABILITY_RANK = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EMPIRICAL ALIGNMENT DIMENSION
-# ═══════════════════════════════════════════════════════════════════════════
-# This extends the STRUCTURAL usability classification (DecisionUsabilityClass)
-# with an EMPIRICAL dimension: does the ISI output align with external
-# benchmarks?
+# The structural class (DecisionUsabilityClass) asks whether output is
+# defensible under the system's own rules. The empirical class asks whether
+# it agrees with external benchmarks. The two are independent, e.g.:
+#   TRUSTED_COMPARABLE + EMPIRICALLY_GROUNDED   -> best case
+#   TRUSTED_COMPARABLE + EMPIRICALLY_WEAK       -> sound, but external data disagrees
+#   STRUCTURALLY_LIMITED + EMPIRICALLY_GROUNDED -> data agrees, structural issues remain
 #
-# The structural class answers: "Is this output defensible given the system's
-#   internal rules?"
-# The empirical class answers: "Does this output agree with external reality?"
-#
-# These are ORTHOGONAL dimensions. A country can be:
-#   TRUSTED_COMPARABLE + EMPIRICALLY_ALIGNED  → Best case
-#   TRUSTED_COMPARABLE + EMPIRICALLY_WEAK     → Structurally sound but
-#                                                external data disagrees
-#   STRUCTURALLY_LIMITED + EMPIRICALLY_ALIGNED → Data agrees but internal
-#                                                 structural issues exist
-#
-# The combined class (PolicyUsabilityClass) integrates both dimensions
-# into a single policy-relevant classification.
+# PolicyUsabilityClass combines both into one policy-facing class.
 
 class EmpiricalAlignmentClass:
     """Empirical alignment dimension for decision usability.
@@ -187,7 +150,7 @@ class EmpiricalAlignmentClass:
                                on a majority of compared axes.
 
     EMPIRICALLY_MIXED:         Some axes align, some diverge. External
-                               grounding is partial — useful with caveats.
+                               grounding is partial; useful with caveats.
 
     EMPIRICALLY_WEAK:          Alignment data exists but correlation is
                                low across most compared axes. ISI output
@@ -297,7 +260,7 @@ def classify_empirical_alignment(
             ),
         }
 
-    # Extract alignment statistics — handle both block and raw formats
+    # The validation block and the raw alignment result share these keys.
     n_compared = external_validation_result.get("n_axes_compared", 0)
     n_aligned = external_validation_result.get("n_axes_aligned", 0)
     n_divergent = external_validation_result.get("n_axes_divergent", 0)
@@ -313,12 +276,6 @@ def classify_empirical_alignment(
                 "No axes had sufficient external data for comparison."
             ),
         }
-
-    # Classification logic:
-    # EMPIRICALLY_GROUNDED: majority aligned, none divergent
-    # EMPIRICALLY_MIXED: some aligned, some divergent
-    # EMPIRICALLY_WEAK: majority not aligned (neither aligned nor divergent — just weak)
-    # EMPIRICALLY_CONTRADICTED: majority divergent
 
     if n_divergent > n_compared / 2:
         emp_class = EmpiricalAlignmentClass.EMPIRICALLY_CONTRADICTED
@@ -368,7 +325,7 @@ def classify_policy_usability(
     Returns:
         Dict with policy_usability_class, justification, and guidance.
     """
-    # RULE 1: Structural invalidity is absolute
+    # Empirical alignment cannot override structural invalidity.
     if structural_class == DecisionUsabilityClass.INVALID_FOR_COMPARISON:
         if empirical_class == EmpiricalAlignmentClass.EMPIRICALLY_CONTRADICTED:
             policy_class = PolicyUsabilityClass.INVALID_FOR_POLICY_USE
@@ -383,7 +340,7 @@ def classify_policy_usability(
                 "override structural disqualification."
             )
 
-    # RULE 2: Empirical contradiction is a hard warning
+    # Otherwise an empirical contradiction overrides the structural class.
     elif empirical_class == EmpiricalAlignmentClass.EMPIRICALLY_CONTRADICTED:
         policy_class = PolicyUsabilityClass.EMPIRICALLY_CONTRADICTED
         justification = (
@@ -392,7 +349,7 @@ def classify_policy_usability(
             f"required before policy use."
         )
 
-    # RULE 3: Structural limitation dominates over weak empirical
+    # Structural limitation dominates over weak empirical alignment.
     elif structural_class == DecisionUsabilityClass.STRUCTURALLY_LIMITED:
         if empirical_class == EmpiricalAlignmentClass.EMPIRICALLY_WEAK:
             policy_class = PolicyUsabilityClass.INVALID_FOR_POLICY_USE
@@ -407,7 +364,6 @@ def classify_policy_usability(
                 f"{empirical_class}."
             )
 
-    # RULE 4: Sound structure + good empirical → best class
     elif structural_class in (
         DecisionUsabilityClass.TRUSTED_COMPARABLE,
         DecisionUsabilityClass.CONDITIONALLY_USABLE,
@@ -441,7 +397,6 @@ def classify_policy_usability(
                 f"status: {empirical_class}."
             )
 
-    # RULE 5: Default — not assessed
     else:
         policy_class = PolicyUsabilityClass.NOT_ASSESSED
         justification = (
@@ -461,7 +416,6 @@ def classify_policy_usability(
 
 
 def _build_policy_usability_guidance(policy_class: str) -> str:
-    """Generate policy guidance for a combined usability class."""
     if policy_class == PolicyUsabilityClass.SOUND_AND_ALIGNED:
         return (
             "ISI output is structurally defensible and empirically "
@@ -530,16 +484,13 @@ def classify_decision_usability(
         policy_usability_class, justification, conditions,
         and policy-relevant guidance.
     """
-    # Get eligibility classification
     classification = classify_country(country)
     eligibility_class = classification["eligibility_class"]
 
-    # Get or simulate governance
     if governance_result is None:
         if classification["can_compile"]:
             governance_result = _simulate_governance(country)
         else:
-            # Cannot even compile → INVALID
             empirical = classify_empirical_alignment(external_validation_result)
             emp_class = empirical["empirical_class"]
             policy = classify_policy_usability(
@@ -576,7 +527,6 @@ def classify_decision_usability(
     ranking_eligible = governance_result.get("ranking_eligible", False)
     comparable = governance_result.get("cross_country_comparable", False)
 
-    # Count HIGH and LOW confidence axes
     axis_confidences = governance_result.get("axis_confidences", [])
     n_high = sum(
         1 for ac in axis_confidences
@@ -587,37 +537,30 @@ def classify_decision_usability(
         if ac.get("confidence_level") == "LOW"
     )
 
-    # Get falsification flag
     falsification_flag = "NOT_ASSESSED"
     if falsification_result:
         falsification_flag = falsification_result.get(
             "overall_flag", "NOT_ASSESSED"
         )
 
-    # Count construct substitutions
     readiness = build_axis_readiness_matrix(country)
     n_construct_sub = sum(1 for r in readiness if r["construct_substitution"])
     n_proxy = sum(1 for r in readiness if r["proxy_used"])
 
-    # ── DECISION LOGIC ──
-    # Rule ordering: most restrictive first
-
     conditions: list[str] = []
     usability_class: str
 
-    # RULE 1: INVALID — sanctions, NON_COMPARABLE tier, or cannot compile
+    # Rules run from most to least restrictive; the first match wins.
     if gov_tier == "NON_COMPARABLE" or eligibility_class == TheoreticalEligibility.NOT_READY:
         usability_class = DecisionUsabilityClass.INVALID_FOR_COMPARISON
         conditions.append(f"Governance tier: {gov_tier}")
         if n_inverted >= 3:
             conditions.append(f"{n_inverted} producer-inverted axes")
 
-    # RULE 2: INVALID — falsification contradiction
     elif falsification_flag == "CONTRADICTION":
         usability_class = DecisionUsabilityClass.INVALID_FOR_COMPARISON
         conditions.append("Falsification contradiction detected")
 
-    # RULE 3: STRUCTURALLY_LIMITED — LOW_CONFIDENCE tier
     elif gov_tier == "LOW_CONFIDENCE":
         usability_class = DecisionUsabilityClass.STRUCTURALLY_LIMITED
         conditions.append(f"Governance tier: {gov_tier}")
@@ -626,15 +569,12 @@ def classify_decision_usability(
         if mean_conf < 0.45:
             conditions.append(f"Mean confidence: {mean_conf:.2f}")
 
-    # RULE 4: STRUCTURALLY_LIMITED — not ranking-eligible
     elif not ranking_eligible:
         usability_class = DecisionUsabilityClass.STRUCTURALLY_LIMITED
         conditions.append("Not ranking-eligible within model")
         if n_low >= 3:
             conditions.append(f"{n_low} axes at LOW confidence")
 
-    # RULE 5: CONDITIONALLY_USABLE — PARTIALLY_COMPARABLE, or
-    #          has inversions, or significant construct substitution
     elif (gov_tier == "PARTIALLY_COMPARABLE"
           or n_inverted >= 1
           or n_construct_sub >= 2
@@ -652,8 +592,6 @@ def classify_decision_usability(
         if falsification_flag == "TENSION":
             conditions.append("Falsification tension detected")
 
-    # RULE 6: TRUSTED_COMPARABLE — FULLY_COMPARABLE, high confidence,
-    #          no falsification issues
     elif (gov_tier == "FULLY_COMPARABLE"
           and comparable
           and ranking_eligible
@@ -661,21 +599,17 @@ def classify_decision_usability(
           and falsification_flag in ("CONSISTENT", "NOT_ASSESSED")):
         usability_class = DecisionUsabilityClass.TRUSTED_COMPARABLE
 
-    # RULE 7: Default to CONDITIONALLY_USABLE
     else:
         usability_class = DecisionUsabilityClass.CONDITIONALLY_USABLE
         conditions.append("Does not meet all TRUSTED_COMPARABLE requirements")
         if n_high < 4:
             conditions.append(f"Only {n_high}/6 axes at HIGH confidence")
 
-    # ── BUILD POLICY GUIDANCE ──
     guidance = _build_policy_guidance(usability_class, country, conditions)
 
-    # ── EMPIRICAL ALIGNMENT DIMENSION ──
     empirical = classify_empirical_alignment(external_validation_result)
     emp_class = empirical["empirical_class"]
 
-    # ── COMBINED POLICY USABILITY ──
     policy = classify_policy_usability(usability_class, emp_class)
 
     return {
@@ -728,7 +662,6 @@ def _build_policy_guidance(
     country: str,
     conditions: list[str],
 ) -> str:
-    """Build plain-language policy guidance for a usability class."""
     if usability_class == DecisionUsabilityClass.TRUSTED_COMPARABLE:
         return (
             f"ISI output for {country} is suitable for cross-country "
@@ -768,16 +701,15 @@ def _compute_usability_dimensions(
 ) -> dict[str, bool]:
     """Compute per-dimension usability assessment.
 
-    Returns a dict with:
-        ranking: bool — suitable for ordinal ranking
-        directional_insight: bool — suitable for directional analysis
-        policy_design: bool — suitable for policy design input
-        stress_testing: bool — suitable for scenario/stress testing
+    Returns a dict of bools:
+        ranking: suitable for ordinal ranking
+        directional_insight: suitable for directional analysis
+        policy_design: suitable for policy design input
+        stress_testing: suitable for scenario/stress testing
 
-    These are NOT independent — they form a hierarchy where each
-    higher-level use requires all lower-level suitability.
+    The dimensions are nested: each higher-level use requires all
+    lower-level ones.
     """
-    # Ranking: most restrictive
     ranking = (
         usability_class in (
             DecisionUsabilityClass.TRUSTED_COMPARABLE,
@@ -788,7 +720,6 @@ def _compute_usability_dimensions(
         and falsification_flag != "CONTRADICTION"
     )
 
-    # Policy design: requires at least conditionally usable
     policy_design = (
         usability_class in (
             DecisionUsabilityClass.TRUSTED_COMPARABLE,
@@ -798,13 +729,13 @@ def _compute_usability_dimensions(
         and n_inverted < 3
     )
 
-    # Stress testing: works even with limitations (scenario analysis)
+    # Scenario analysis still works with structural limitations.
     stress_testing = (
         usability_class != DecisionUsabilityClass.INVALID_FOR_COMPARISON
         and mean_confidence > 0.20
     )
 
-    # Directional insight: least restrictive — anything computable
+    # Least restrictive: anything computable.
     directional_insight = (
         usability_class != DecisionUsabilityClass.INVALID_FOR_COMPARISON
     )
@@ -928,18 +859,14 @@ def _compute_failure_modes(
     return modes
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# WEAKNESS CATEGORIES
-# ═══════════════════════════════════════════════════════════════════════════
-# Every blocking weakness is categorized so the explanation object can
-# say WHAT TYPE of issue prevents an upgrade.
+# Every blocking weakness has a category so the explanation object can
+# say what type of issue prevents an upgrade.
 #
-# Task 1.5: LOGISTICS_GAP renamed to CONSTRUCT_SUBSTITUTION —
-# what the ISI does for non-EU logistics is NOT a "gap" that can be
-# filled. It is the use of a TRADE proxy (Comtrade bilateral goods)
-# where LOGISTICS data (port throughput, freight tonnage, modal shares)
-# is what the axis construct requires. This is a fundamentally different
-# kind of data, not a less complete version of the same data.
+# Non-EU logistics is CONSTRUCT_SUBSTITUTION, not a gap to be filled: the
+# axis needs logistics data (port throughput, freight tonnage, modal
+# shares) and the ISI uses a trade proxy (Comtrade bilateral goods)
+# instead. That is a different kind of data, not a less complete version
+# of the same data.
 
 class WeaknessType:
     """Categories of weakness that block eligibility upgrades."""
@@ -953,19 +880,14 @@ class WeaknessType:
     SANCTIONS_DISTORTION = "SANCTIONS_DISTORTION"
 
 
-# Backward-compatibility alias — old name was misleading
-# (it implied the issue was just "missing data" rather than
-#  "using a fundamentally different measurement construct")
+# Backward-compatible alias. The old name implied missing data rather
+# than a different measurement construct.
 LOGISTICS_GAP = WeaknessType.CONSTRUCT_SUBSTITUTION
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AXIS-COUNTRY READINESS LEVELS (Task 1.2)
-# ═══════════════════════════════════════════════════════════════════════════
-# These describe what the data architecture provides for a given
-# country + axis pair. They are ORDERED from best to worst.
+# What the data architecture provides for a given country + axis pair,
+# ordered from best to worst:
 #
-# Each level answers a different question:
 #   SOURCE_CONFIDENT:         Primary source exists with good coverage
 #                             and no structural distortions.
 #   SOURCE_USABLE:            Primary source exists but with known
@@ -983,7 +905,6 @@ LOGISTICS_GAP = WeaknessType.CONSTRUCT_SUBSTITUTION
 #   NOT_AVAILABLE:            No source covers this country+axis.
 
 class ReadinessLevel:
-    """Per-axis readiness levels for a country."""
     SOURCE_CONFIDENT = "SOURCE_CONFIDENT"
     SOURCE_USABLE = "SOURCE_USABLE"
     PROXY_USED = "PROXY_USED"
@@ -1002,12 +923,9 @@ _READINESS_ORDER = {
 VALID_READINESS_LEVELS = frozenset(_READINESS_ORDER.keys())
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# DATA ARCHITECTURE PROFILE
-# ═══════════════════════════════════════════════════════════════════════════
 # Static profile of what the ISI data architecture provides for each
-# country. This is based on SOURCE AVAILABILITY, not on whether the
-# pipeline has been run.
+# country, based on source availability, not on whether the pipeline
+# has been run.
 
 # Countries that are BIS LBS reporters (banking claims data available)
 BIS_REPORTERS: frozenset[str] = frozenset({
@@ -1031,12 +949,9 @@ CPIS_PARTICIPANTS: frozenset[str] = frozenset({
     "AU", "BR", "GB", "IN", "JP", "KR", "NO", "SA", "US", "ZA",
 })
 
-# Countries with Comtrade bilateral trade data (axes 2, 3, 5)
-# NOTE: Comtrade is used for THREE separate axes (energy, technology,
-# critical inputs). The HS code scope differs per axis, but the
-# SOURCE is the same UN Comtrade mirror. Do NOT assume that
-# "Comtrade coverage" means the same thing for all three axes —
-# coverage is the same, but the CONSTRUCT differs per axis.
+# Countries with Comtrade bilateral trade data (axes 2, 3, 5).
+# All three axes use the same UN Comtrade mirror with a different HS code
+# scope, so country coverage is shared but the construct differs per axis.
 COMTRADE_REPORTERS: frozenset[str] = frozenset({
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
@@ -1045,9 +960,9 @@ COMTRADE_REPORTERS: frozenset[str] = frozenset({
     "RU",  # Pre-sanctions data exists
 })
 
-# Countries with SIPRI TIV data (axis 4) as importers
-# All countries appear in SIPRI if they import major weapons;
-# but very small importers may have zero entries in a given window
+# Countries with SIPRI TIV data (axis 4) as importers. Any country that
+# imports major weapons appears in SIPRI, but very small importers may
+# have no entries in a given window.
 SIPRI_LIKELY_IMPORTERS: frozenset[str] = frozenset({
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
@@ -1056,30 +971,22 @@ SIPRI_LIKELY_IMPORTERS: frozenset[str] = frozenset({
     "RU",
 })
 
-# Countries with Eurostat bilateral logistics data (axis 6)
-# CRITICAL: Eurostat ONLY covers EU member states.
-# For non-EU countries, there is NO equivalent bilateral logistics
-# source available for free download. This is a STRUCTURAL_LIMITATION.
-# See pipeline/ingest/logistics.py for the definitive statement.
+# Countries with Eurostat bilateral logistics data (axis 6).
+# Eurostat covers EU member states only. No equivalent bilateral logistics
+# source for non-EU countries is free to download, which is a structural
+# limitation (see pipeline/ingest/logistics.py).
 EUROSTAT_LOGISTICS_COUNTRIES: frozenset[str] = EU27_CODES
 
 # Countries known to have sanctions distortion (post-2022 data unreliable)
 SANCTIONS_DISTORTED: frozenset[str] = frozenset({"RU"})
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PER-AXIS SOURCE PROFILE (Task 1.2, Task 1.6)
-# ═══════════════════════════════════════════════════════════════════════════
-# This is the heart of the audit-grade readiness registry. Each axis
-# has DIFFERENT sources, scope, and limitations — they must NOT be
-# collapsed into "has Comtrade data" as though axes 2, 3, and 5 are
-# interchangeable.
+# Each axis has its own sources, scope and limitations. Axes 2, 3 and 5
+# all use Comtrade but are not interchangeable.
 #
-# The AXIS_SOURCE_PROFILE dict maps each axis to a description of
-# its primary source, what that source actually measures, and what
-# it does NOT measure. This information is sourced from
-# pipeline/config.py AXIS_REGISTRY and pipeline/orchestrator.py
-# AXIS_INGEST_MAP.
+# Maps each axis to its primary source, what that source measures and
+# what it does not. Taken from pipeline/config.py AXIS_REGISTRY and
+# pipeline/orchestrator.py AXIS_INGEST_MAP.
 #
 # Rule provenance: ELIG-SRC-001 through ELIG-SRC-006
 
@@ -1244,20 +1151,16 @@ AXIS_SOURCE_PROFILE: dict[int, dict[str, Any]] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AXIS-COUNTRY READINESS REGISTRY (Task 1.2)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
     """Assess readiness level for a single country + axis pair.
 
-    Returns a detailed dict with:
+    Returns a dict with:
     - readiness_level: one of ReadinessLevel constants
-    - source_present: bool — any source covers this country
-    - source_usable: bool — source is present AND no structural distortion
-    - source_confident: bool — source is usable AND dual-channel/full-scope
-    - proxy_used: bool — a proxy stands in for the primary source
-    - construct_substitution: bool — measurement construct is fundamentally different
+    - source_present (bool): any source covers this country
+    - source_usable (bool): source is present and has no structural distortion
+    - source_confident (bool): source is usable and dual-channel/full-scope
+    - proxy_used (bool): a proxy stands in for the primary source
+    - construct_substitution (bool): measurement construct is fundamentally different
     - issues: list of specific issues
     - rule_id: provenance for this assessment
 
@@ -1275,7 +1178,6 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
     proxy_used = False
     construct_sub = False
 
-    # ── Axis 1: Financial ─────────────────────────────────────────────
     if axis_num == 1:
         has_bis = country in BIS_REPORTERS
         has_cpis = country in CPIS_PARTICIPANTS
@@ -1307,16 +1209,14 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
                     "rule_id": "ELIG-RDN-1-BIS",
                 })
 
-    # ── Axis 2: Energy ────────────────────────────────────────────────
     elif axis_num == 2:
         source_present = country in COMTRADE_REPORTERS
         if source_present:
             source_usable = True
             source_confident = True
-            # Energy axis has good Comtrade coverage — HS codes are
-            # well-defined and high-value so reporting is reliable.
+            # Energy HS codes are well-defined and high-value, so
+            # Comtrade reporting is reliable.
 
-    # ── Axis 3: Technology ────────────────────────────────────────────
     elif axis_num == 3:
         source_present = country in COMTRADE_REPORTERS
         if source_present:
@@ -1326,7 +1226,7 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
             if country in EU27_CODES:
                 source_confident = True  # CN8 available via Eurostat
             else:
-                source_confident = False  # HS6 only — granularity loss
+                source_confident = False  # HS6 only: granularity loss
                 issues.append({
                     "issue": "HS6_GRANULARITY",
                     "detail": (
@@ -1338,13 +1238,12 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
                     "rule_id": "ELIG-RDN-3-HS6",
                 })
 
-    # ── Axis 4: Defense ───────────────────────────────────────────────
     elif axis_num == 4:
         source_present = country in SIPRI_LIKELY_IMPORTERS
         if source_present:
             source_usable = True
-            # SIPRI TIV is inherently lumpy — 6-year window smooths
-            # but cannot eliminate delivery schedule noise.
+            # SIPRI TIV is lumpy. The 6-year window smooths delivery
+            # schedule noise but cannot remove it.
             source_confident = False  # Conservative: TIV lumpiness
             issues.append({
                 "issue": "TIV_LUMPINESS",
@@ -1357,7 +1256,6 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
                 "rule_id": "ELIG-RDN-4-LUMP",
             })
 
-    # ── Axis 5: Critical Inputs ───────────────────────────────────────
     elif axis_num == 5:
         source_present = country in COMTRADE_REPORTERS
         if source_present:
@@ -1366,17 +1264,17 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
             # Critical inputs HS codes are specific enough for
             # reliable bilateral concentration measurement.
 
-    # ── Axis 6: Logistics (CRITICAL — construct substitution) ─────────
     elif axis_num == 6:
         if country in EUROSTAT_LOGISTICS_COUNTRIES:
-            # EU-27: Eurostat bilateral modal data — genuine logistics
+            # EU-27: Eurostat bilateral modal data measures logistics directly
             source_present = True
             source_usable = True
             source_confident = True
         elif country in COMTRADE_REPORTERS:
-            # Non-EU: trade-value proxy — NOT logistics data
-            source_present = True  # Something exists
-            source_usable = False  # But it's not logistics data
+            # Non-EU: a trade-value proxy is present but is not logistics
+            # data, so it does not count as usable.
+            source_present = True
+            source_usable = False
             proxy_used = True
             construct_sub = True
             issues.append({
@@ -1394,8 +1292,6 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
             })
         else:
             source_present = False
-
-    # ── Cross-axis issues ─────────────────────────────────────────────
 
     # Producer inversion affects the CONSTRUCT, not the source
     if inverted and source_present:
@@ -1426,7 +1322,6 @@ def _assess_axis_readiness(country: str, axis_num: int) -> dict[str, Any]:
             "rule_id": f"ELIG-RDN-{axis_num}-SANC",
         })
 
-    # ── Determine overall readiness level ─────────────────────────────
     if not source_present:
         level = ReadinessLevel.NOT_AVAILABLE
     elif construct_sub:
@@ -1477,10 +1372,6 @@ def build_full_readiness_registry() -> dict[str, list[dict[str, Any]]]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FOUR DISTINCT QUESTIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def can_compile(country: str) -> dict[str, Any]:
     """Question 1: Can this country be compiled now?
 
@@ -1491,7 +1382,7 @@ def can_compile(country: str) -> dict[str, Any]:
     Rule provenance: ELIG-Q1-001 through ELIG-Q1-003
 
     Returns:
-        Dict with 'result' (bool), 'reason', 'blockers'.
+        Dict with 'result' (bool), 'caveat', 'blockers'.
     """
     blockers: list[dict[str, Any]] = []
     readiness = build_axis_readiness_matrix(country)
@@ -1545,7 +1436,7 @@ def can_rate(country: str) -> dict[str, Any]:
     Rule provenance: ELIG-Q2-001 through ELIG-Q2-004
 
     Returns:
-        Dict with 'result' (bool), 'reason', 'blockers', 'governance_tier'.
+        Dict with 'result' (bool), 'caveat', 'blockers', 'governance_tier'.
     """
     compile_result = can_compile(country)
     blockers: list[dict[str, Any]] = list(compile_result["blockers"])
@@ -1561,7 +1452,6 @@ def can_rate(country: str) -> dict[str, Any]:
             "rule_id": "ELIG-Q2",
         }
 
-    # Simulate governance assessment
     gov = _simulate_governance(country)
     tier = gov["governance_tier"]
 
@@ -1619,7 +1509,7 @@ def can_rank(country: str) -> dict[str, Any]:
     Rule provenance: ELIG-Q3-001 through ELIG-Q3-003
 
     Returns:
-        Dict with 'result' (bool), 'reason', 'blockers'.
+        Dict with 'result' (bool), 'caveat', 'blockers'.
     """
     rate_result = can_rate(country)
     blockers: list[dict[str, Any]] = list(rate_result["blockers"])
@@ -1686,7 +1576,7 @@ def can_compare(country: str) -> dict[str, Any]:
     Rule provenance: ELIG-Q4-001 through ELIG-Q4-002
 
     Returns:
-        Dict with 'result' (bool), 'reason', 'blockers'.
+        Dict with 'result' (bool), 'caveat', 'blockers'.
     """
     rank_result = can_rank(country)
     blockers: list[dict[str, Any]] = list(rank_result["blockers"])
@@ -1732,10 +1622,6 @@ def can_compare(country: str) -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# COMPOSITE ELIGIBILITY CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def classify_country(country: str) -> dict[str, Any]:
     """Classify a country into the theoretical eligibility hierarchy.
 
@@ -1755,7 +1641,6 @@ def classify_country(country: str) -> dict[str, Any]:
     rank_q = can_rank(country)
     compare_q = can_compare(country)
 
-    # Determine highest eligible class
     if compare_q["result"]:
         eligibility = TheoreticalEligibility.COMPARABLE_WITHIN_MODEL
     elif rank_q["result"]:
@@ -1763,7 +1648,6 @@ def classify_country(country: str) -> dict[str, Any]:
     elif rate_q["result"]:
         eligibility = TheoreticalEligibility.RATEABLE_WITHIN_MODEL
     elif compile_q["result"]:
-        # Compilable but not rateable
         if rate_q.get("governance_tier") in ("LOW_CONFIDENCE", "NON_COMPARABLE"):
             eligibility = TheoreticalEligibility.COMPUTABLE_BUT_NOT_DEFENSIBLE
         else:
@@ -1771,23 +1655,18 @@ def classify_country(country: str) -> dict[str, Any]:
     else:
         eligibility = TheoreticalEligibility.NOT_READY
 
-    # Collect all blockers
     all_blockers = compare_q.get("blockers", [])
     weakness_types = list({b["type"] for b in all_blockers})
 
-    # Build upgrade explanation
     upgrade_blockers = _what_blocks_upgrade(
         eligibility, all_blockers, compile_q, rate_q, rank_q, compare_q,
     )
 
-    # Simulate governance for additional metadata
     gov_tier = rate_q.get("governance_tier")
     gov = _simulate_governance(country) if compile_q["result"] else None
 
-    # Fragility note
     fragility = _assess_fragility(country, gov) if gov else "N/A — not compile-ready"
 
-    # Per-axis readiness
     readiness = build_axis_readiness_matrix(country)
     axis_strength = _axis_strength_summary(country)
 
@@ -1836,17 +1715,13 @@ def classify_country(country: str) -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# COUNTRY REGISTRY BUILDER
-# ═══════════════════════════════════════════════════════════════════════════
-
 # All countries the system can theoretically process
 ALL_ASSESSABLE_COUNTRIES: frozenset[str] = frozenset({
     # EU-27
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
     "NL", "PL", "PT", "RO", "SE", "SI", "SK",
-    # Phase-1 expansion
+    # Non-EU
     "AU", "BR", "CN", "GB", "IN", "JP", "KR", "NO", "SA", "US", "ZA",
     # Blocked
     "RU",
@@ -1868,7 +1743,6 @@ def build_full_registry() -> list[dict[str, Any]]:
         entry = classify_country(country)
         registry.append(entry)
 
-    # Sort: highest eligibility first, then alphabetical
     registry.sort(
         key=lambda x: (-_ELIGIBILITY_RANK.get(x["eligibility_class"], 0), x["country"])
     )
@@ -1886,7 +1760,6 @@ def get_registry_summary() -> dict[str, Any]:
         cls = entry["eligibility_class"]
         by_class.setdefault(cls, []).append(entry["country"])
 
-    # Readiness level summary
     readiness_registry = build_full_readiness_registry()
     axis_readiness_summary: dict[int, dict[str, int]] = {}
     for ax in range(1, NUM_AXES + 1):
@@ -1948,10 +1821,6 @@ def get_registry_summary() -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SENSITIVITY ANALYSIS FOR ELIGIBILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 def run_eligibility_sensitivity(
     perturbation_pct: float = 0.15,
 ) -> dict[str, Any]:
@@ -1962,31 +1831,20 @@ def run_eligibility_sensitivity(
     - Inversion threshold (+/-1)
     - MIN_MEAN_CONFIDENCE_FOR_RANKING (+/-perturbation_pct)
     - MIN_AXES_FOR_RANKING (+/-1)
-    - LOGISTICS_PROXY_CONFIDENCE_CAP (+/-perturbation_pct)
 
     Returns:
         Dict with stable countries, fragile countries, threshold-sensitive details.
     """
-    # Baseline classifications
     baseline_registry = build_full_registry()
     baseline_classes = {e["country"]: e["eligibility_class"] for e in baseline_registry}
 
-    # Track which countries change class under any perturbation
     changes: dict[str, list[str]] = {c: [] for c in baseline_classes}
 
-    # --- Perturbation 1: Confidence baselines ---
     _perturb_confidence_baselines(baseline_classes, changes, perturbation_pct)
-
-    # --- Perturbation 2: Mean confidence threshold ---
     _perturb_mean_confidence(baseline_classes, changes, perturbation_pct)
-
-    # --- Perturbation 3: Inversion threshold ---
     _perturb_inversion_threshold(baseline_classes, changes)
-
-    # --- Perturbation 4: Minimum axes for ranking ---
     _perturb_min_axes_ranking(baseline_classes, changes)
 
-    # Classify results
     stable: list[str] = []
     fragile: list[str] = []
     for country, change_list in changes.items():
@@ -2032,14 +1890,12 @@ def _perturb_confidence_baselines(
     original_baselines = dict(gov_mod.AXIS_CONFIDENCE_BASELINES)
 
     for direction, label in [(1, "up"), (-1, "down")]:
-        # Temporarily perturb baselines
         for axis_id in original_baselines:
             gov_mod.AXIS_CONFIDENCE_BASELINES[axis_id] = min(
                 1.0,
                 max(0.0, original_baselines[axis_id] * (1 + direction * pct)),
             )
 
-        # Re-classify
         for country in baseline_classes:
             try:
                 new = classify_country(country)
@@ -2051,7 +1907,6 @@ def _perturb_confidence_baselines(
             except Exception:
                 pass
 
-        # Restore
         for axis_id in original_baselines:
             gov_mod.AXIS_CONFIDENCE_BASELINES[axis_id] = original_baselines[axis_id]
 
@@ -2139,17 +1994,11 @@ def _perturb_min_axes_ranking(
         gov_mod.MIN_AXES_FOR_RANKING = original
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXPLANATION OBJECT (Task 1.7 — audit-grade)
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_eligibility_explanation(country: str) -> dict[str, Any]:
-    """Build a comprehensive, audit-grade explanation object for a country.
+    """Build the explanation object for a country's eligibility class.
 
-    This is the definitive answer to "why is this country in this class?"
-    Every claim is traceable to a rule_id. Every axis has a detailed
-    readiness assessment that distinguishes source presence from usability
-    from construct applicability.
+    Every claim is traceable to a rule_id. Each axis readiness entry
+    separates source presence, usability and construct applicability.
 
     Answers:
     - Why is the country in its class?
@@ -2157,14 +2006,11 @@ def build_eligibility_explanation(country: str) -> dict[str, Any]:
     - What would need to improve?
     - What type of weakness blocks the upgrade?
     - Per-axis: what source is used, what it measures, what it does not measure
-
-    Usable for internal review and later publication.
     """
     classification = classify_country(country)
     gov = _simulate_governance(country) if classification["can_compile"] else None
     readiness = build_axis_readiness_matrix(country)
 
-    # Axis-by-axis detail with full provenance
     axis_detail: list[dict[str, Any]] = []
     for r in readiness:
         axis_num = r["axis_id"]
@@ -2172,7 +2018,6 @@ def build_eligibility_explanation(country: str) -> dict[str, Any]:
         producer_info = PRODUCER_INVERSION_REGISTRY.get(country, {})
         inverted = axis_num in producer_info.get("inverted_axes", [])
 
-        # Compute strength from readiness level
         level = r["readiness_level"]
         if level == ReadinessLevel.NOT_AVAILABLE:
             strength = "UNAVAILABLE"
@@ -2192,10 +2037,8 @@ def build_eligibility_explanation(country: str) -> dict[str, Any]:
         else:
             strength = "UNKNOWN"
 
-        # Collect plain-text issues
         issues: list[str] = [iss["detail"] for iss in r["issues"]]
 
-        # Add logistics construct substitution warning for non-EU
         if axis_num == LOGISTICS_AXIS_ID and r["construct_substitution"]:
             cs_warning = profile.get("eu_vs_non_eu_warning", "")
             if cs_warning and cs_warning not in issues:
@@ -2255,21 +2098,13 @@ def build_eligibility_explanation(country: str) -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTERNAL HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _axis_data_theoretically_available(country: str, axis_num: int) -> bool:
     """Check if data is theoretically available for a country+axis.
 
-    This is a STATIC check based on known source coverage.
-    It does NOT check actual file existence.
-
-    NOTE: This function returns True if ANY source is present,
-    including proxies and construct-substituted sources. For the
-    full readiness picture, use _assess_axis_readiness() which
-    distinguishes SOURCE_CONFIDENT from PROXY_USED from
-    CONSTRUCT_SUBSTITUTION.
+    Static check based on known source coverage; it does not look at
+    files. Returns True if any source is present, including proxies and
+    construct-substituted sources. _assess_axis_readiness() separates
+    SOURCE_CONFIDENT, PROXY_USED and CONSTRUCT_SUBSTITUTION.
     """
     r = _assess_axis_readiness(country, axis_num)
     return r["source_present"]
@@ -2312,11 +2147,10 @@ def _simulate_governance(country: str) -> dict[str, Any]:
             "validity": "VALID" if available else "INVALID",
         })
 
-    # Estimate severity
     total_severity = 0.0
     for ar in axis_results:
         if ar["validity"] == "VALID":
-            # Simplified severity estimate from flags
+            # Simplified: each axis contributes its heaviest flag weight.
             max_sev = 0.0
             for flag in ar["data_quality_flags"]:
                 from backend.severity import SEVERITY_WEIGHTS
@@ -2339,10 +2173,8 @@ def _simulate_governance(country: str) -> dict[str, Any]:
 def _axis_strength_summary(country: str) -> dict[str, str]:
     """Produce per-axis strength summary for a country.
 
-    Uses the readiness registry to distinguish between strong,
-    degraded, proxy, construct-substituted, inverted, and unavailable.
-    This is NOT the same as the old 5-level system — it reflects
-    the actual readiness level.
+    Uses the readiness registry to distinguish strong, degraded, proxy,
+    construct-substituted, inverted and unavailable axes.
     """
     readiness = build_axis_readiness_matrix(country)
     summary: dict[str, str] = {}
@@ -2381,7 +2213,7 @@ def _what_blocks_upgrade(
 ) -> list[dict[str, Any]]:
     """Determine what blocks the country from reaching the next class."""
     if current_class == TheoreticalEligibility.COMPARABLE_WITHIN_MODEL:
-        return []  # Already at maximum
+        return []
     if current_class == TheoreticalEligibility.NOT_READY:
         return compile_q.get("blockers", [])
     if current_class == TheoreticalEligibility.COMPILE_READY:
@@ -2453,14 +2285,12 @@ def _assess_fragility(country: str, gov: dict[str, Any] | None) -> str:
     fragile_signals: list[str] = []
     mean_conf = gov.get("mean_axis_confidence", 0)
 
-    # Check if mean confidence is near ranking threshold
     if abs(mean_conf - MIN_MEAN_CONFIDENCE_FOR_RANKING) < 0.05:
         fragile_signals.append(
             f"Mean confidence ({mean_conf:.2f}) is within +/-0.05 of "
             f"ranking threshold ({MIN_MEAN_CONFIDENCE_FOR_RANKING})"
         )
 
-    # Check if n_low_minimal is at the boundary
     n_low = gov.get("n_low_confidence_axes", 0)
     if n_low == MAX_LOW_CONFIDENCE_AXES_FOR_RANKING:
         fragile_signals.append(
@@ -2468,7 +2298,6 @@ def _assess_fragility(country: str, gov: dict[str, Any] | None) -> str:
             f"ranking maximum ({MAX_LOW_CONFIDENCE_AXES_FOR_RANKING})"
         )
 
-    # Check if producer inversions are at boundary
     n_inv = gov.get("n_producer_inverted_axes", 0)
     if n_inv == MAX_INVERTED_AXES_FOR_COMPARABLE:
         fragile_signals.append(

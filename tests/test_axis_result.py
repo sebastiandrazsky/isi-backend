@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for backend.axis_result — Structured result types and validation.
-
-Validates AxisResult, CompositeResult, validation functions, and
-compute_composite_v11 for the ISI v1.1 global expansion.
-"""
+"""Tests for the v1.1 axis and composite result types in backend.axis_result."""
 
 import pytest
 import sys
@@ -27,10 +23,7 @@ from backend.axis_result import (
 from backend.constants import ROUND_PRECISION
 
 
-# ── Helpers ──────────────────────────────────────────────────
-
 def make_valid_axis(country="US", axis_id=1, score=0.5) -> AxisResult:
-    """Create a valid AxisResult for testing."""
     return AxisResult(
         country=country,
         axis_id=axis_id,
@@ -78,8 +71,6 @@ def make_degraded_axis(country="US", axis_id=4, score=0.01) -> AxisResult:
     )
 
 
-# ── Enum Constants ───────────────────────────────────────────
-
 class TestEnums:
     def test_basis_values(self):
         assert VALID_BASIS == frozenset({"BOTH", "A_ONLY", "B_ONLY", "INVALID"})
@@ -97,8 +88,6 @@ class TestEnums:
         for i in range(1, 7):
             assert i in AXIS_ID_TO_SLUG
 
-
-# ── AxisResult Construction ──────────────────────────────────
 
 class TestAxisResultCreation:
     def test_valid_result(self):
@@ -126,8 +115,6 @@ class TestAxisResultCreation:
         assert r.basis == "INVALID"
         assert r.validity == "INVALID"
 
-
-# ── AxisResult Validation ────────────────────────────────────
 
 class TestAxisResultValidation:
     def test_invalid_basis_raises(self):
@@ -219,8 +206,6 @@ class TestAxisResultValidation:
         validate_axis_result(r)
 
 
-# ── make_invalid_axis ────────────────────────────────────────
-
 class TestMakeInvalidAxis:
     def test_basic(self):
         r = make_invalid_axis("JP", 3, "TEST")
@@ -241,8 +226,6 @@ class TestMakeInvalidAxis:
             validate_axis_result(r)
 
 
-# ── CompositeResult ──────────────────────────────────────────
-
 class TestCompositeResult:
     def test_to_dict(self):
         axes = [make_valid_axis(axis_id=i, score=0.3) for i in range(1, 7)]
@@ -259,11 +242,9 @@ class TestCompositeResult:
             comp.isi_composite = 0.9  # type: ignore[misc]
 
 
-# ── compute_composite_v11 ───────────────────────────────────
-
 class TestCompositeV11:
     def test_all_valid(self):
-        """6 valid axes → composite = mean, confidence = FULL."""
+        """Six valid axes: the composite is the plain mean and confidence is FULL."""
         axes = [make_valid_axis(axis_id=i, score=0.3) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
         assert comp.isi_composite is not None
@@ -272,7 +253,7 @@ class TestCompositeV11:
         assert comp.confidence == "FULL"
 
     def test_one_invalid(self):
-        """5 valid + 1 invalid → composite from 5, confidence = REDUCED."""
+        """One invalid axis: the composite uses the other five and confidence is REDUCED."""
         axes = [make_valid_axis(axis_id=i, score=0.4) for i in range(1, 6)]
         axes.append(make_invalid_axis("US", 6, "NONE"))
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
@@ -283,7 +264,7 @@ class TestCompositeV11:
         assert comp.confidence == "REDUCED"
 
     def test_two_invalid(self):
-        """4 valid + 2 invalid → composite from 4, confidence = LOW_CONFIDENCE."""
+        """Two invalid axes: the composite uses the other four and confidence is LOW_CONFIDENCE."""
         axes = [make_valid_axis(axis_id=i, score=0.5) for i in range(1, 5)]
         axes.append(make_invalid_axis("US", 5, "NONE"))
         axes.append(make_invalid_axis("US", 6, "NONE"))
@@ -294,7 +275,7 @@ class TestCompositeV11:
         assert comp.confidence == "LOW_CONFIDENCE"
 
     def test_three_invalid_no_composite(self):
-        """3 valid + 3 invalid → no composite (< 4 computable)."""
+        """No composite when fewer than four axes are computable."""
         axes = [make_valid_axis(axis_id=i, score=0.5) for i in range(1, 4)]
         axes.append(make_invalid_axis("US", 4, "NONE"))
         axes.append(make_invalid_axis("US", 5, "NONE"))
@@ -306,14 +287,12 @@ class TestCompositeV11:
         assert comp.confidence == "LOW_CONFIDENCE"
 
     def test_a_only_counts_as_computable(self):
-        """A_ONLY axes count toward composite."""
         axes = [make_a_only_axis(axis_id=i, score=0.3) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
         assert comp.isi_composite is not None
         assert comp.axes_included == 6
 
     def test_degraded_counts_but_affects_confidence(self):
-        """DEGRADED axes count but reduce confidence."""
         axes = [make_valid_axis(axis_id=i, score=0.3) for i in range(1, 4)]
         axes.append(make_degraded_axis(axis_id=4))
         axes.append(make_degraded_axis(axis_id=5, score=0.02))
@@ -321,17 +300,15 @@ class TestCompositeV11:
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
         assert comp.isi_composite is not None
         assert comp.axes_included == 6
-        # 3 degraded > 2 → LOW_CONFIDENCE
+        # More than two degraded axes means LOW_CONFIDENCE.
         assert comp.confidence == "LOW_CONFIDENCE"
 
     def test_wrong_axis_count_raises(self):
-        """Must provide exactly 6 axis results."""
         axes = [make_valid_axis(axis_id=i) for i in range(1, 6)]
         with pytest.raises(ValueError, match="expected 6"):
             compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
 
     def test_composite_score_range(self):
-        """Composite score must be in [0, 1]."""
         axes = [make_valid_axis(axis_id=i, score=0.0) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
         assert comp.isi_composite == 0.0
@@ -359,7 +336,7 @@ class TestCompositeV11:
         assert comp.confidence == "REDUCED"
 
     def test_classification_thresholds(self):
-        """Test ISI classification thresholds (v1.1 uses same labels as v1.0)."""
+        """v1.1 uses the same classification labels as v1.0."""
         # highly_concentrated (>= 0.50)
         axes = [make_valid_axis(axis_id=i, score=0.6) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
@@ -381,21 +358,18 @@ class TestCompositeV11:
         assert comp.classification == "unconcentrated"
 
 
-# ── Validate Composite Result ────────────────────────────────
-
 class TestValidateCompositeResult:
     def test_axes_count_mismatch_raises(self):
         """axes_included + len(axes_excluded) must equal 6."""
         axes = [make_valid_axis(axis_id=i) for i in range(1, 7)]
         comp = compute_composite_v11(axes, "US", "United States", "PHASE1-7", "v1.1")
-        # Manually create invalid composite
         bad = CompositeResult(
             country="US",
             country_name="United States",
             isi_composite=0.5,
             classification="High",
-            axes_included=5,  # wrong
-            axes_excluded=(),  # empty → 5 + 0 = 5 ≠ 6
+            axes_included=5,
+            axes_excluded=(),  # 5 included + 0 excluded is not 6
             confidence="FULL",
             scope="PHASE1-7",
             methodology_version="v1.1",

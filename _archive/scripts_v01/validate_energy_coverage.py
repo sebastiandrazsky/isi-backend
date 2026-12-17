@@ -1,4 +1,4 @@
-"""ISI v0.1 — Energy Import Coverage Validation (2024)"""
+"""Print coverage stats for the 2024 energy import flat files."""
 
 import csv
 from collections import OrderedDict

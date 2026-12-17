@@ -1,22 +1,4 @@
-"""
-backend.layer_result — Layer Execution Result Model
-
-Defines the explicit, frozen result type for every layer execution
-in the ISI pipeline. Every layer MUST return a LayerResult — no raw
-dicts, no silent None returns, no swallowed exceptions.
-
-Design contract:
-    - LayerExecutionStatus is exhaustive — SUCCESS/DEGRADED/FAILED/SKIPPED.
-    - LayerResult is frozen — once created, immutable.
-    - Every result carries timing, warnings, errors.
-    - DEGRADED means partial data produced (layer caught its own error).
-    - FAILED means no usable data — pipeline must track this.
-    - SKIPPED means the layer was short-circuited due to upstream critical failure.
-
-Honesty note:
-    This model forces every layer to declare its own health.
-    A layer that returns SUCCESS with empty data is a lie detector target.
-"""
+"""Frozen record of one pipeline layer execution."""
 
 from __future__ import annotations
 
@@ -25,17 +7,13 @@ from enum import Enum
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXECUTION STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class LayerExecutionStatus(Enum):
-    """Exhaustive execution status for a pipeline layer.
+    """Execution status of a pipeline layer.
 
-    SUCCESS  — Layer ran to completion, produced all declared outputs.
-    DEGRADED — Layer ran but produced partial/fallback data.
-    FAILED   — Layer threw or produced no usable data.
-    SKIPPED  — Layer was not executed (upstream critical failure).
+    SUCCESS: ran to completion and produced all declared outputs.
+    DEGRADED: ran but returned partial or fallback data.
+    FAILED: raised, or produced no usable data.
+    SKIPPED: not run because an upstream layer failed critically.
     """
     SUCCESS = "SUCCESS"
     DEGRADED = "DEGRADED"
@@ -51,10 +29,6 @@ VALID_EXECUTION_STATUSES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER RESULT — frozen, immutable
-# ═══════════════════════════════════════════════════════════════════════════
-
 @dataclass(frozen=True)
 class LayerResult:
     """Frozen result of a single pipeline layer execution.
@@ -63,8 +37,8 @@ class LayerResult:
         layer_name: Name of the layer that produced this result.
         status: Execution status (SUCCESS/DEGRADED/FAILED/SKIPPED).
         data: Dict of produced key→value pairs (empty on FAILED/SKIPPED).
-        warnings: List of warning messages from execution.
-        errors: List of error messages from execution.
+        warnings: Warning messages from execution.
+        errors: Error messages from execution.
         timing_ms: Wall-clock execution time in milliseconds.
         version: Version tag for the layer's logic (for reproducibility).
     """
@@ -77,7 +51,6 @@ class LayerResult:
     version: str = "1.0.0"
 
     def __post_init__(self) -> None:
-        """Validate invariants on construction."""
         if not isinstance(self.status, LayerExecutionStatus):
             raise TypeError(
                 f"LayerResult.status must be LayerExecutionStatus, "
@@ -103,14 +76,12 @@ class LayerResult:
             raise ValueError(
                 f"LayerResult.timing_ms must be >= 0, got {self.timing_ms}"
             )
-        # Structural integrity: FAILED/SKIPPED should have empty data
         if self.status in (LayerExecutionStatus.FAILED, LayerExecutionStatus.SKIPPED):
             if self.data:
                 raise ValueError(
                     f"LayerResult with status {self.status.value} must have "
                     f"empty data, but got keys: {sorted(self.data.keys())}"
                 )
-        # SUCCESS must have no errors
         if self.status == LayerExecutionStatus.SUCCESS and self.errors:
             raise ValueError(
                 "LayerResult with status SUCCESS must have no errors"
@@ -118,7 +89,6 @@ class LayerResult:
 
     @property
     def is_usable(self) -> bool:
-        """Whether this result produced usable data."""
         return self.status in (
             LayerExecutionStatus.SUCCESS,
             LayerExecutionStatus.DEGRADED,
@@ -126,7 +96,6 @@ class LayerResult:
 
     @property
     def is_healthy(self) -> bool:
-        """Whether this result is fully healthy (no warnings or errors)."""
         return (
             self.status == LayerExecutionStatus.SUCCESS
             and not self.warnings
@@ -134,7 +103,7 @@ class LayerResult:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to dict for export/logging."""
+        """Summary for export and logs. Lists data keys, not values."""
         return {
             "layer_name": self.layer_name,
             "status": self.status.value,

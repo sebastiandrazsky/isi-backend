@@ -1,20 +1,4 @@
-"""
-tests.test_epistemic_invariants — Tests for Epistemic Monotonicity Invariants
-
-Verifies:
-    - EMI-001: Confidence inflation is detected and fails.
-    - EMI-002: Publishability upgrade is detected and fails.
-    - EMI-003: Rank resurrection is detected and fails.
-    - EMI-004: Comparability resurrection is detected and fails.
-    - EMI-005: API output stronger than internal state fails.
-    - EMI-006: Caveat laundering (removal) is detected and fails.
-    - EMI-007: Missing authority → confidence upgrade fails.
-    - EMI-008: Unresolved contradictions → VALID claim fails.
-    - EMI-009: Non-deterministic replay fails.
-    - EMI-010: Missed diff changes fail.
-    - Enforcement clamps state correctly.
-    - Report consolidation works.
-"""
+"""Tests for the epistemic monotonicity invariants (EMI-001 to EMI-010)."""
 
 from __future__ import annotations
 
@@ -29,12 +13,8 @@ from backend.epistemic_invariants import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: EMI REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMIRegistry:
-    """EMI invariant registry must contain all 13 invariants (EMI-001–010 + ARB-001–003)."""
+    """The registry holds 13 invariants: EMI-001 to EMI-010 and ARB-001 to ARB-003."""
 
     def test_emi_registry_has_13_invariants(self):
         assert len(EMI_INVARIANTS) == 13
@@ -54,10 +34,6 @@ class TestEMIRegistry:
         for inv in EMI_INVARIANTS:
             assert inv["type"] in valid_types, f"{inv['invariant_id']} has invalid type {inv['type']}"
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: CONFIDENCE MONOTONICITY (EMI-001)
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestEMI001ConfidenceMonotonicity:
     """EMI-001: Confidence must not inflate downstream."""
@@ -90,10 +66,6 @@ class TestEMI001ConfidenceMonotonicity:
         assert len(conf_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: PUBLISHABILITY MONOTONICITY (EMI-002)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMI002PublishabilityMonotonicity:
     """EMI-002: Publishability must not upgrade downstream."""
 
@@ -116,10 +88,6 @@ class TestEMI002PublishabilityMonotonicity:
         assert len(pub_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: RANKING RESURRECTION (EMI-003)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMI003RankingResurrection:
     """EMI-003: Ranking cannot be resurrected once killed."""
 
@@ -141,10 +109,6 @@ class TestEMI003RankingResurrection:
         ]
         assert len(rank_violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: API MONOTONICITY (EMI-005)
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestEMI005APIMonotonicity:
     """EMI-005: API output must not exceed internal state."""
@@ -175,10 +139,6 @@ class TestEMI005APIMonotonicity:
         assert result["passed"] is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: CAVEAT LAUNDERING (EMI-006)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMI006CaveatLaundering:
     """EMI-006: Caveats cannot be removed downstream."""
 
@@ -201,10 +161,6 @@ class TestEMI006CaveatLaundering:
         assert len(caveat_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: MISSING AUTHORITY (EMI-007)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMI007MissingAuthority:
     """EMI-007: Missing authority prevents confidence upgrade."""
 
@@ -222,13 +178,8 @@ class TestEMI007MissingAuthority:
         before = {"missing_authorities": [], "confidence": 0.5}
         after = {"confidence": 0.7}
         result = check_epistemic_monotonicity(before, after)
-        # EMI-001 catches this
         assert result["passed"] is False
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: CONTRADICTION NON-UPGRADING (EMI-008)
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestEMI008ContradictionNonUpgrading:
     """EMI-008: Contradictions prevent VALID claims without resolution."""
@@ -255,10 +206,6 @@ class TestEMI008ContradictionNonUpgrading:
         assert len(contra_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: REPLAY DETERMINISM (EMI-009)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEMI009ReplayDeterminism:
     """EMI-009: Same input must produce identical epistemic state."""
 
@@ -274,10 +221,6 @@ class TestEMI009ReplayDeterminism:
         result = check_replay_determinism(replay_a, replay_b)
         assert result["passed"] is False
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 10: DIFF SENSITIVITY (EMI-010)
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestEMI010DiffSensitivity:
     """EMI-010: Diffs must catch all epistemic state changes."""
@@ -304,13 +247,7 @@ class TestEMI010DiffSensitivity:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 11: ENFORCEMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEpistemicEnforcement:
-    """enforce_epistemic_monotonicity() must clamp correctly."""
-
     def test_clamps_inflated_confidence(self):
         before = {"confidence": 0.6}
         after = {"confidence": 0.9}
@@ -344,13 +281,7 @@ class TestEpistemicEnforcement:
         assert result["corrected_state"]["publishability_status"] == "NOT_PUBLISHABLE"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 12: REPORT CONSOLIDATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEpistemicInvariantReport:
-    """build_epistemic_invariant_report() consolidates all checks."""
-
     def test_all_pass_report(self):
         mono = check_epistemic_monotonicity(
             {"confidence": 0.8}, {"confidence": 0.5},

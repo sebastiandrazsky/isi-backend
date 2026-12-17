@@ -1,34 +1,9 @@
-"""
-backend.epistemic_arbiter — Final Epistemic Arbiter
+"""Final epistemic arbiter: one binding verdict per country.
 
-ENDGAME PASS v2, SECTION 5: Single Final Epistemic Authority.
-
-Problem addressed:
-    Multiple subsystems produce epistemic state independently —
-    truth resolution, override pressure, authority precedence,
-    bounds propagation, governance, and scope. Without a single
-    final arbiter, these can produce inconsistent outward-facing
-    epistemic claims.
-
-Solution:
-    The epistemic arbiter is the SINGLE FINAL AUTHORITY over all
-    outward-facing epistemic state. It takes ALL upstream results
-    and produces a single, binding epistemic verdict that ALL
-    exports, API endpoints, and diff reports must respect.
-
-Design contract:
-    - ALL exports + API must pass through the arbiter. NO EXCEPTIONS.
-    - The arbiter takes the most conservative position across all inputs.
-    - If ANY input says "blocked" → the arbiter blocks.
-    - If ANY input says "restricted" → the arbiter restricts.
-    - The arbiter's output is the ONLY source of truth for external claims.
-    - Every arbiter decision includes full reasoning.
-
-Honesty note:
-    "The arbiter exists because subsystems can independently reach
-    different conclusions. Without a single point of truth, the
-    system's external claims become a function of which subsystem
-    the consumer happens to query — that is epistemic fraud."
+Truth resolution, override pressure, authority precedence, bounds,
+governance and scope each reach their own conclusions. The arbiter
+combines them, always taking the most restrictive position, so that
+exports, API endpoints and diff reports make consistent claims.
 """
 
 from __future__ import annotations
@@ -61,10 +36,6 @@ from backend.epistemic_fault_isolation import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ARBITER STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ArbiterStatus:
     """Final epistemic status determined by the arbiter.
 
@@ -89,7 +60,7 @@ VALID_ARBITER_STATUSES = frozenset({
     ArbiterStatus.BLOCKED,
 })
 
-# Status ordering — higher index = more restrictive
+# Higher value is more restrictive.
 ARBITER_STATUS_ORDER: dict[str, int] = {
     ArbiterStatus.VALID: 0,
     ArbiterStatus.RESTRICTED: 1,
@@ -100,17 +71,13 @@ ARBITER_STATUS_ORDER: dict[str, int] = {
 
 
 def _more_restrictive_status(a: str, b: str) -> str:
-    """Return the more restrictive of two arbiter statuses."""
+    """Return the more restrictive of two statuses. Unknown statuses rank as VALID."""
     idx_a = ARBITER_STATUS_ORDER.get(a, 0)
     idx_b = ARBITER_STATUS_ORDER.get(b, 0)
     if idx_a >= idx_b:
         return a
     return b
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# ARBITER ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
 
 def adjudicate(
     *,
@@ -135,8 +102,7 @@ def adjudicate(
 ) -> dict[str, Any]:
     """Produce the final epistemic verdict for a country.
 
-    This is the SINGLE POINT OF TRUTH for all outward-facing claims.
-    Every export, API endpoint, and diff report must use this output.
+    Every export, API endpoint and diff report must use this output.
 
     Args:
         country: ISO-2 country code.
@@ -152,10 +118,10 @@ def adjudicate(
         scope_result: Output of determine_permitted_scope().
         publishability_result: Output of assess_publishability().
         pre_arbiter_narrowing: Narrowing disclosures from TRANSFORM modules
-            that ran before the arbiter. Included in verdict for transparency.
+            that ran before the arbiter, passed through to the verdict.
         external_authority_signals: Structured signals from external
-            authorities (BIS, IMF, etc.). These are INPUT SIGNALS —
-            the arbiter weighs them but is never overridden by them.
+            authorities (BIS, IMF, etc.). The arbiter weighs them but is
+            never overridden by them.
 
     Returns:
         The final epistemic verdict with status, caps, and reasoning.
@@ -168,10 +134,9 @@ def adjudicate(
     binding_constraints: list[str] = []
     confidence_cap = 1.0
 
-    # ── Start with full bounds, tighten from each input ──
+    # Start unrestricted; each input below can only tighten the bounds.
     bounds = EpistemicBounds()
 
-    # ── 1. Runtime Status ──
     if runtime_status is not None:
         pipeline_status = runtime_status.get("pipeline_status", "HEALTHY")
         n_failed = len(runtime_status.get("failed_layers", []))
@@ -210,7 +175,6 @@ def adjudicate(
                 add_constraints=("runtime_degraded",),
             )
 
-    # ── 2. Truth Resolution ──
     if truth_resolution is not None:
         truth_bounds = bounds_from_truth_result(truth_resolution)
         bounds = merge_bounds(bounds, truth_bounds)
@@ -244,7 +208,6 @@ def adjudicate(
             )
             binding_constraints.append("truth_degraded")
 
-    # ── 3. Override Pressure ──
     if override_pressure is not None:
         max_strength = override_pressure.get("max_strength", "NONE")
         pressure_cap = override_pressure.get("confidence_cap", 1.0)
@@ -287,7 +250,6 @@ def adjudicate(
 
         bounds = tighten_bounds(bounds, max_confidence=pressure_cap)
 
-    # ── 4. Authority Precedence ──
     if authority_precedence is not None:
         if authority_precedence.get("has_residual_conflict", False):
             n_conservative = authority_precedence.get("n_conservative_bound", 0)
@@ -315,7 +277,6 @@ def adjudicate(
                 "detail": f"{n_unresolvable} field(s) with unresolvable precedence.",
             })
 
-    # ── 5. Governance ──
     if governance is not None:
         gov_tier = governance.get("governance_tier", "FULLY_COMPARABLE")
         ranking_eligible = governance.get("ranking_eligible", True)
@@ -357,7 +318,6 @@ def adjudicate(
             if "ranking" not in forbidden_claims:
                 forbidden_claims.append("ranking")
 
-    # ── 6. Failure Visibility ──
     if failure_visibility is not None:
         trust_level = failure_visibility.get("trust_level", "FULL_TRUST")
         if trust_level == "NO_TRUST":
@@ -378,7 +338,6 @@ def adjudicate(
             })
             required_warnings.append(f"Trust level: {trust_level}.")
 
-    # ── 7. Invariant Report ──
     if invariant_report is not None:
         if not invariant_report.get("passed", True):
             status = _more_restrictive_status(status, ArbiterStatus.BLOCKED)
@@ -397,7 +356,6 @@ def adjudicate(
                 "ranking", "comparison", "policy_claim",
             ])
 
-    # ── 8. Reality Conflicts ──
     if reality_conflicts is not None:
         has_critical = reality_conflicts.get("has_critical", False)
         n_conflicts = reality_conflicts.get("n_conflicts", 0)
@@ -422,7 +380,6 @@ def adjudicate(
                 f"{n_conflicts} reality conflict(s) detected."
             )
 
-    # ── 9. Scope ──
     if scope_result is not None:
         scope_bounds = bounds_from_scope_result(scope_result)
         bounds = merge_bounds(bounds, scope_bounds)
@@ -445,7 +402,6 @@ def adjudicate(
                 "detail": f"Scope level is {scope_level}.",
             })
 
-    # ── 10. Publishability ──
     if publishability_result is not None:
         pub_status = publishability_result.get("publishability_status", "PUBLISHABLE")
         if pub_status == "NOT_PUBLISHABLE":
@@ -471,10 +427,8 @@ def adjudicate(
             caveats = publishability_result.get("caveats", [])
             required_warnings.extend(caveats)
 
-    # ── Apply final confidence cap from bounds ──
     confidence_cap = min(confidence_cap, bounds.max_confidence)
 
-    # ── Determine allowed claims from bounds ──
     if bounds.can_rank and "ranking" not in forbidden_claims:
         allowed_claims.append("ranking")
     if bounds.can_compare and "comparison" not in forbidden_claims:
@@ -486,20 +440,16 @@ def adjudicate(
     if bounds.can_publish_country_ordering and "country_ordering" not in forbidden_claims:
         allowed_claims.append("country_ordering")
 
-    # ── Deduplicate ──
     forbidden_claims = sorted(set(forbidden_claims))
     allowed_claims = sorted(set(allowed_claims))
     required_warnings = list(dict.fromkeys(required_warnings))
     binding_constraints = sorted(set(binding_constraints))
 
-    # ── External Authority Signals ──
-    # External authority signals are INPUT SIGNALS to the arbiter.
-    # They influence the verdict but NEVER override it.
-    # Signals are evaluated by CLAIM DOMAIN — a signal can only
-    # constrain an outcome in its own domain. Cross-domain signals
-    # are surfaced as typed conflicts, never silently applied.
-    #
-    # Claim domains map signal claim_type to arbiter outcome domains:
+    # External authority signals can make the verdict more restrictive but
+    # never override it. A signal only constrains outcomes in its own claim
+    # domain; a signal with an unrecognized claim_type is rejected and
+    # reported as a domain mismatch instead of being applied silently.
+    # CLAIM_DOMAINS maps a signal's claim_type to the outcomes it constrains.
     CLAIM_DOMAINS: dict[str, frozenset[str]] = {
         "ranking": frozenset({"ranking"}),
         "comparison": frozenset({"comparison"}),
@@ -523,21 +473,16 @@ def adjudicate(
         signal_decision = signal.get("decision", "VALID")
         signal_scope = signal.get("scope", "unknown")
 
-        # Determine signal domain
         signal_domain = CLAIM_DOMAINS.get(signal_claim, frozenset())
 
-        # If signal_claim is not a recognized domain, treat as
-        # domain mismatch — surface conflict, do not accept
         domain_recognized = len(signal_domain) > 0
 
-        # Check which internal reasons overlap with signal domain
         internal_conflict = False
         conflict_detail = ""
         conflict_type = "none"
         for reason in reasons:
             reason_source = reason.get("source", "")
             reason_decision = reason.get("decision", "VALID")
-            # Match by scope or claim overlap
             if (
                 reason_source in (signal_scope, signal_claim)
                 and reason_decision != signal_decision
@@ -547,7 +492,6 @@ def adjudicate(
                     f"External {signal_source} says {signal_decision} "
                     f"but internal {reason_source} says {reason_decision}."
                 )
-                # Classify conflict type
                 if not domain_recognized:
                     conflict_type = "domain_mismatch"
                 elif signal_claim != signal_scope:
@@ -556,7 +500,6 @@ def adjudicate(
                     conflict_type = "same_domain"
                 break
 
-        # Decision logic: domain-typed, not scalar
         signal_status_level = ARBITER_STATUS_ORDER.get(signal_decision, 0)
         current_status_level = ARBITER_STATUS_ORDER.get(status, 0)
 
@@ -564,7 +507,6 @@ def adjudicate(
         rejection_reason = ""
 
         if not domain_recognized:
-            # Unrecognized domain — reject with typed conflict
             rejection_reason = (
                 f"Rejected: signal claim_type '{signal_claim}' is not a "
                 f"recognized claim domain. Domain mismatch — cannot "
@@ -575,8 +517,6 @@ def adjudicate(
                     f"External authority domain mismatch: {conflict_detail}"
                 )
         elif signal_status_level > current_status_level:
-            # More restrictive AND in a recognized domain — accept
-            # but ONLY affect the claim domains it covers
             status = _more_restrictive_status(status, signal_decision)
             reasons.append({
                 "source": f"external_authority:{signal_source}",
@@ -589,7 +529,6 @@ def adjudicate(
                 ),
             })
             accepted = True
-            # If signal domain includes specific claims, forbid them
             for domain_claim in signal_domain:
                 if (
                     domain_claim != "final_status"
@@ -598,7 +537,6 @@ def adjudicate(
                 ):
                     forbidden_claims.append(domain_claim)
         else:
-            # Less restrictive — reject
             rejection_reason = (
                 f"Rejected: internal assessment is already "
                 f"{status} (≥ {signal_decision})."
@@ -627,17 +565,16 @@ def adjudicate(
             ),
         })
 
-    # Re-deduplicate after external authority processing
+    # External signals may have added forbidden claims, so sort again.
     forbidden_claims = sorted(set(forbidden_claims))
 
-    # ── Dominant Constraint Extraction (weighted + decision-path) ──
-    # Uses versioned weights from CalibrationConfig and validates
-    # that the dominant constraint lies on a decision path to the
-    # final outcome. Weights are heuristic defaults unless a fitted
+    # The dominant constraint is the reason with the highest weighted score,
+    # preferring reasons on a decision path to the final outcome. Weights come
+    # from CalibrationConfig and are heuristic defaults unless a fitted
     # artifact has been loaded.
     calibration = get_active_calibration()
 
-    # Map source → number of forbidden claims that source directly adds.
+    # Number of forbidden claims each source adds directly.
     _SOURCE_CLAIMS_FORBIDDEN: dict[str, int] = {}
     for fc_source, fc_count in [
         ("runtime_status", 5),
@@ -651,17 +588,14 @@ def adjudicate(
 
     _PRIMARY_PATH_SOURCES = {"truth_resolution", "governance", "runtime_status"}
 
-    # Compute source recurrence (how many reasons each source has)
     source_recurrence: dict[str, int] = {}
     for reason in reasons:
         src = reason.get("source", "")
         source_recurrence[src] = source_recurrence.get(src, 0) + 1
 
-    # Relevant outcomes for decision-path validation
     relevant_outcomes = {"final_status"} | set(forbidden_claims)
 
     def _dominance_score(reason: dict[str, str]) -> float:
-        """Compute weighted dominance score for a reason."""
         src = reason.get("source", "")
         # Strip external_authority: prefix for decision-path lookup
         causal_src = src.split(":")[-1] if src.startswith("external_authority:") else src
@@ -682,7 +616,6 @@ def adjudicate(
     dominant_constraint: str | None = None
     dominant_constraint_source: str | None = None
     if reasons:
-        # Score all reasons and filter by decision path
         scored: list[tuple[int, float, dict[str, str]]] = []
         for i, reason in enumerate(reasons):
             src = reason.get("source", "")
@@ -691,9 +624,8 @@ def adjudicate(
             on_path = len(reachable & relevant_outcomes) > 0
 
             score = _dominance_score(reason)
-            # Reasons NOT on decision path get their score halved —
-            # they can still be dominant if nothing else qualifies,
-            # but path-connected reasons are strongly preferred.
+            # Off-path reasons get half weight: they can still be dominant
+            # if nothing else qualifies, but on-path reasons win otherwise.
             if not on_path:
                 score *= 0.5
             scored.append((i, score, reason))
@@ -707,13 +639,11 @@ def adjudicate(
         dominant_constraint = best_reason.get("detail", "unknown")
         dominant_constraint_source = best_reason.get("source", "unknown")
 
-    # Decision-path trace for audit
     causal_path = trace_causal_path(reasons, status, forbidden_claims)
     causal_validation = validate_dominant_on_causal_path(
         dominant_constraint_source, status, forbidden_claims,
     )
 
-    # ── Map arbiter status to publishability ──
     publishability_map = {
         ArbiterStatus.VALID: "PUBLISHABLE",
         ArbiterStatus.RESTRICTED: "PUBLISHABLE_WITH_CAVEATS",
@@ -723,7 +653,6 @@ def adjudicate(
     }
     final_publishability = publishability_map.get(status, "NOT_PUBLISHABLE")
 
-    # ── Fault Isolation (v3) — compute scoped degradation ──
     fault_scope = compute_fault_isolation(
         country=country,
         invariant_violations=invariant_violations,
@@ -735,8 +664,7 @@ def adjudicate(
         axis_weights=axis_weights,
     )
 
-    # ── Apply fault-scope-aware rules ──
-    # Only suppress globally if containment is GLOBAL
+    # Suppress globally only if containment is GLOBAL.
     scoped_pub = compute_scoped_publishability(
         fault_scope, base_publishability=final_publishability,
     )
@@ -817,8 +745,8 @@ def validate_output_against_arbiter(
 ) -> dict[str, Any]:
     """Validate that an output respects the arbiter's verdict.
 
-    This is the anti-laundering check. No output may present
-    claims that the arbiter has forbidden.
+    Anti-laundering check: no output may present a claim the arbiter
+    has forbidden.
 
     Args:
         output: The output to validate.
@@ -832,7 +760,6 @@ def validate_output_against_arbiter(
     final_status = arbiter_verdict.get("final_epistemic_status", ArbiterStatus.VALID)
     confidence_cap = arbiter_verdict.get("final_confidence_cap", 1.0)
 
-    # Check confidence
     output_confidence = output.get("confidence")
     if output_confidence is not None and output_confidence > confidence_cap:
         violations.append({
@@ -843,7 +770,6 @@ def validate_output_against_arbiter(
             ),
         })
 
-    # Check forbidden claims
     if "ranking" in forbidden:
         if output.get("rank") is not None or output.get("ranking_eligible", False):
             violations.append({
@@ -872,7 +798,6 @@ def validate_output_against_arbiter(
                 "violation": "Output contains policy claims but arbiter forbids it.",
             })
 
-    # Check required warnings are present
     required = arbiter_verdict.get("final_required_warnings", [])
     output_warnings = set(output.get("warnings", []))
     for warning in required:
@@ -882,7 +807,6 @@ def validate_output_against_arbiter(
                 "violation": f"Required warning missing: {warning}",
             })
 
-    # Blocked/suppressed should not be in output at all
     if final_status in (ArbiterStatus.BLOCKED, ArbiterStatus.SUPPRESSED):
         if output.get("is_published", False):
             violations.append({

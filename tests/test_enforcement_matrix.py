@@ -1,18 +1,4 @@
-"""
-tests/test_enforcement_matrix.py — Tests for the Enforcement Matrix (Section 2)
-
-Verifies:
-    1. Missing layers block export
-    2. Construct invalidity suppresses composite
-    3. DIVERGENT alignment excludes from ranking
-    4. DO_NOT_USE trust forces usability downgrade
-    5. Reality conflicts CRITICAL forces ranking exclusion
-    6. Producer inversion >= 2 forces LOW_CONFIDENCE floor
-    7. Alignment unstable downgrades usability
-    8. Invariant CRITICAL forces review
-    9. NON_COMPARABLE tier forces all flags off
-    10. Clean state produces no enforcement actions
-"""
+"""Tests for the enforcement rules in backend/enforcement_matrix.py."""
 
 from __future__ import annotations
 
@@ -27,7 +13,7 @@ from backend.enforcement_matrix import (
 
 
 def _base_state(**overrides) -> dict:
-    """Build a minimal valid pipeline state for enforcement testing."""
+    """Pipeline state that triggers no rule; overrides replace whole layers."""
     state = {
         "governance": {
             "governance_tier": "FULLY_COMPARABLE",
@@ -67,8 +53,6 @@ def _base_state(**overrides) -> dict:
 
 
 class TestEnforcementCleanState(unittest.TestCase):
-    """Clean state should produce no enforcement actions."""
-
     def test_no_actions_for_clean_state(self):
         result = apply_enforcement(_base_state())
         self.assertEqual(result["n_actions"], 0)
@@ -164,7 +148,7 @@ class TestENF004FailureVisibility(unittest.TestCase):
 
 
 class TestENF005RealityConflictsCritical(unittest.TestCase):
-    """ENF-005: CRITICAL reality conflicts → ranking exclusion."""
+    """ENF-005: CRITICAL reality conflicts exclude from ranking."""
 
     def test_critical_reality_excludes_ranking(self):
         state = _base_state()
@@ -183,7 +167,7 @@ class TestENF005RealityConflictsCritical(unittest.TestCase):
 
 
 class TestENF006ProducerInversion(unittest.TestCase):
-    """ENF-006: ≥2 producer-inverted → LOW_CONFIDENCE floor."""
+    """ENF-006: two or more producer-inverted axes set a LOW_CONFIDENCE floor."""
 
     def test_two_inversions_forces_low_confidence(self):
         state = _base_state()
@@ -204,8 +188,8 @@ class TestENF006ProducerInversion(unittest.TestCase):
         state = _base_state()
         state["governance"]["n_producer_inverted_axes"] = 3
         result = apply_enforcement(state)
-        # Floor is LOW_CONFIDENCE; governance may say NON_COMPARABLE
-        # but enforcement enforces at least LOW_CONFIDENCE
+        # ENF-006 keeps the worse of the current tier and LOW_CONFIDENCE,
+        # so NON_COMPARABLE is also acceptable.
         self.assertIn(
             result["enforced_governance_tier"],
             ("LOW_CONFIDENCE", "NON_COMPARABLE"),
@@ -265,8 +249,6 @@ class TestNonComparableOverride(unittest.TestCase):
 
 
 class TestEnforcementMetadata(unittest.TestCase):
-    """Enforcement result includes proper metadata."""
-
     def test_tier_change_tracked(self):
         state = _base_state()
         state["governance"]["n_producer_inverted_axes"] = 2
@@ -290,8 +272,6 @@ class TestEnforcementMetadata(unittest.TestCase):
 
 
 class TestEnforcementRuleRegistry(unittest.TestCase):
-    """Enforcement rule registry is well-formed."""
-
     def test_registry_non_empty(self):
         self.assertGreater(len(ENFORCEMENT_RULES), 0)
 
@@ -315,8 +295,6 @@ class TestEnforcementRuleRegistry(unittest.TestCase):
 
 
 class TestMultipleEnforcementsCombine(unittest.TestCase):
-    """Multiple enforcement actions should combine correctly."""
-
     def test_divergent_and_critical_reality(self):
         state = _base_state()
         state["external_validation"]["overall_alignment"] = "DIVERGENT"

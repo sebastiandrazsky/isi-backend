@@ -1,56 +1,25 @@
-"""
-backend.reality_conflicts — Reality Conflict Detection Engine
+"""Detect conflicts between ISI's internal classification and external evidence.
 
-SECTION 3 of Institutionalization Pass.
-
-Problem addressed:
-    If governance says 'FULLY_COMPARABLE' but external alignment says
-    'DIVERGENT' — that is a REALITY CONFLICT. Not a soft flag. Not a
-    log entry. A STRUCTURAL entry in the country output.
-
-    The system can be internally consistent (all invariants pass) while
-    being externally wrong (reality contradicts the classification).
-    This module detects those contradictions and produces hard,
-    machine-readable conflict records.
+The system can pass all its own invariants and still be contradicted by
+external benchmarks, for example a FULLY_COMPARABLE country whose
+alignment is DIVERGENT. Each such case becomes a structured conflict
+record in the country JSON. Conflicts are derived deterministically from
+governance and alignment data and cannot be suppressed by configuration.
+An empty list means internal state and external evidence agree, or that
+there was no external evidence to compare against.
 
 Conflict types:
-    GOVERNANCE_ALIGNMENT_MISMATCH:
-        Governance says high trust but alignment says divergent
-        (or vice versa — governance says non-comparable but alignment
-        is strongly confirmed).
+    GOVERNANCE_ALIGNMENT_MISMATCH: governance tier and alignment disagree,
+        in either direction.
+    CONFIDENCE_ALIGNMENT_MISMATCH: high mean axis confidence but divergent
+        alignment, or the reverse.
+    USABILITY_ALIGNMENT_MISMATCH: decision usability and empirical
+        alignment disagree.
+    RANKING_ELIGIBILITY_DIVERGENCE: ranking-eligible but externally divergent.
 
-    CONFIDENCE_ALIGNMENT_MISMATCH:
-        High mean axis confidence but external alignment diverges.
-
-    USABILITY_ALIGNMENT_MISMATCH:
-        Decision usability says TRUSTED_COMPARABLE but empirical
-        alignment says EMPIRICALLY_CONTRADICTED.
-
-    RANKING_ELIGIBILITY_DIVERGENCE:
-        Country is ranking-eligible but externally divergent.
-
-Each conflict includes:
-    - conflict_id: unique identifier
-    - conflict_type: classification
-    - severity: WARNING / ERROR / CRITICAL
-    - internal_state: what ISI says
-    - external_state: what reality says
-    - resolution_guidance: what a consumer should do
-
-Design contract:
-    - Reality conflicts are STRUCTURAL entries in country JSON.
-    - They are NOT suppressible by configuration.
-    - They are produced deterministically from governance + alignment data.
-    - An empty reality_conflicts list is a POSITIVE signal — it means
-      internal state and external evidence are consistent.
-
-Honesty note:
-    A conflict does NOT necessarily mean ISI is wrong. It means
-    ISI's internal classification is INCONSISTENT with external
-    evidence. Both explanations are reported:
-    (1) ISI may have a measurement problem.
-    (2) External benchmarks may measure a different construct.
-    The consumer must decide which interpretation applies.
+A conflict does not prove ISI wrong. Either ISI has a measurement problem
+or the benchmark measures a different construct, and the consumer has to
+decide which applies.
 """
 
 from __future__ import annotations
@@ -58,12 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONFLICT SEVERITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ConflictSeverity:
-    """Severity levels for reality conflicts."""
     WARNING = "WARNING"
     ERROR = "ERROR"
     CRITICAL = "CRITICAL"
@@ -76,12 +40,7 @@ VALID_CONFLICT_SEVERITIES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONFLICT TYPE CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ConflictType:
-    """Classification of reality conflict types."""
     GOVERNANCE_ALIGNMENT_MISMATCH = "GOVERNANCE_ALIGNMENT_MISMATCH"
     CONFIDENCE_ALIGNMENT_MISMATCH = "CONFIDENCE_ALIGNMENT_MISMATCH"
     USABILITY_ALIGNMENT_MISMATCH = "USABILITY_ALIGNMENT_MISMATCH"
@@ -96,12 +55,7 @@ VALID_CONFLICT_TYPES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# GOVERNANCE TIER TRUST ORDERING
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Maps governance tiers to a trust level for comparison logic.
-# Higher number = more trust.
+# Trust level per governance tier; higher means more trust.
 _GOVERNANCE_TRUST_ORDER = {
     "FULLY_COMPARABLE": 4,
     "PARTIALLY_COMPARABLE": 3,
@@ -109,7 +63,7 @@ _GOVERNANCE_TRUST_ORDER = {
     "NON_COMPARABLE": 1,
 }
 
-# Alignment classes mapped to trust-like ordering.
+# Alignment classes on the same trust scale.
 _ALIGNMENT_TRUST_ORDER = {
     "STRONGLY_ALIGNED": 4,
     "WEAKLY_ALIGNED": 3,
@@ -118,14 +72,10 @@ _ALIGNMENT_TRUST_ORDER = {
     "STRUCTURALLY_INCOMPARABLE": 0,
 }
 
-# Threshold: if governance trust and alignment trust differ by more than
-# this, it's a conflict.
+# Trust gap meant to count as a conflict. Currently unused: the detectors
+# match specific tier and alignment pairs instead.
 _MISMATCH_THRESHOLD = 2
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CONFLICT CONSTRUCTOR
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _conflict(
     conflict_id: str,
@@ -136,7 +86,6 @@ def _conflict(
     explanation: str,
     resolution_guidance: str,
 ) -> dict[str, Any]:
-    """Construct a canonical reality conflict record."""
     return {
         "conflict_id": conflict_id,
         "conflict_type": conflict_type,
@@ -147,10 +96,6 @@ def _conflict(
         "resolution_guidance": resolution_guidance,
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CORE DETECTION FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def detect_governance_alignment_mismatch(
     country: str,
@@ -176,14 +121,12 @@ def detect_governance_alignment_mismatch(
     conflicts: list[dict[str, Any]] = []
 
     if n_axes_compared == 0:
-        # No alignment data → no conflict detectable
         return conflicts
 
     gov_trust = _GOVERNANCE_TRUST_ORDER.get(governance_tier, 0)
     align_trust = _ALIGNMENT_TRUST_ORDER.get(overall_alignment, 0)
 
-    # Case 1: High governance trust + low alignment = system claims
-    # trustworthiness that reality contradicts
+    # The system claims more trust than external evidence supports.
     if governance_tier == "FULLY_COMPARABLE" and overall_alignment == "DIVERGENT":
         conflicts.append(_conflict(
             conflict_id=f"RC-GAM-CRIT-{country}",
@@ -238,8 +181,8 @@ def detect_governance_alignment_mismatch(
             ),
         ))
 
-    # Case 2: Low governance trust + high alignment = system is
-    # undervaluing a country that reality supports
+    # The reverse: the system may undervalue a country that external
+    # evidence supports.
     if governance_tier == "NON_COMPARABLE" and overall_alignment == "STRONGLY_ALIGNED":
         conflicts.append(_conflict(
             conflict_id=f"RC-GAM-WARN-{country}",
@@ -297,7 +240,6 @@ def detect_confidence_alignment_mismatch(
     if n_axes_compared == 0:
         return conflicts
 
-    # High confidence + divergent alignment → ERROR
     if mean_axis_confidence >= 0.7 and overall_alignment == "DIVERGENT":
         conflicts.append(_conflict(
             conflict_id=f"RC-CAM-ERR-{country}",
@@ -324,7 +266,6 @@ def detect_confidence_alignment_mismatch(
             ),
         ))
 
-    # Very low confidence + strong alignment → WARNING (unusual but worth noting)
     if mean_axis_confidence < 0.3 and overall_alignment == "STRONGLY_ALIGNED":
         conflicts.append(_conflict(
             conflict_id=f"RC-CAM-WARN-{country}",
@@ -376,7 +317,6 @@ def detect_usability_alignment_mismatch(
     if decision_usability_class is None or empirical_alignment_class is None:
         return conflicts
 
-    # Highest trust + contradicted by reality → CRITICAL
     if (decision_usability_class == "TRUSTED_COMPARABLE"
             and empirical_alignment_class == "EMPIRICALLY_CONTRADICTED"):
         conflicts.append(_conflict(
@@ -402,7 +342,6 @@ def detect_usability_alignment_mismatch(
             ),
         ))
 
-    # High usability + weak alignment → ERROR
     if (decision_usability_class == "TRUSTED_COMPARABLE"
             and empirical_alignment_class == "EMPIRICALLY_WEAK"):
         conflicts.append(_conflict(
@@ -427,7 +366,6 @@ def detect_usability_alignment_mismatch(
             ),
         ))
 
-    # Inverse: Low usability but strong empirical grounding → WARNING
     if (decision_usability_class == "INVALID_FOR_COMPARISON"
             and empirical_alignment_class == "EMPIRICALLY_GROUNDED"):
         conflicts.append(_conflict(
@@ -511,10 +449,6 @@ def detect_ranking_eligibility_divergence(
     return conflicts
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# MAIN DETECTION ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
 def detect_reality_conflicts(
     country: str,
     governance_result: dict[str, Any],
@@ -524,9 +458,7 @@ def detect_reality_conflicts(
 ) -> dict[str, Any]:
     """Run all reality conflict checks for a country.
 
-    This is the main entry point. It compares ISI's internal
-    classification state against external alignment evidence
-    and produces a structured conflict block for the country JSON.
+    Main entry point. Returns the conflict block for the country JSON.
 
     Args:
         country: ISO-2 code.
@@ -547,7 +479,6 @@ def detect_reality_conflicts(
     mean_confidence = governance_result.get("mean_axis_confidence", 0.0)
     ranking_eligible = governance_result.get("ranking_eligible", False)
 
-    # Extract alignment data
     if alignment_result is not None:
         overall_alignment = alignment_result.get("overall_alignment", "NO_DATA")
         n_axes_compared = alignment_result.get("n_axes_compared", 0)
@@ -555,17 +486,14 @@ def detect_reality_conflicts(
         overall_alignment = "NO_DATA"
         n_axes_compared = 0
 
-    # 1. Governance vs Alignment
     all_conflicts.extend(detect_governance_alignment_mismatch(
         country, governance_tier, overall_alignment, n_axes_compared,
     ))
 
-    # 2. Confidence vs Alignment
     all_conflicts.extend(detect_confidence_alignment_mismatch(
         country, mean_confidence, overall_alignment, n_axes_compared,
     ))
 
-    # 3. Usability vs Empirical Alignment
     du_class = None
     if decision_usability is not None:
         du_class = decision_usability.get("decision_usability_class")
@@ -578,12 +506,10 @@ def detect_reality_conflicts(
         country, du_class, ea_class,
     ))
 
-    # 4. Ranking Eligibility vs Divergence
     all_conflicts.extend(detect_ranking_eligibility_divergence(
         country, ranking_eligible, overall_alignment, n_axes_compared,
     ))
 
-    # Severity summary
     n_warning = sum(
         1 for c in all_conflicts if c["severity"] == ConflictSeverity.WARNING
     )
@@ -623,7 +549,6 @@ def _build_interpretation(
     n_error: int,
     n_warning: int,
 ) -> str:
-    """Build human-readable interpretation of reality conflicts."""
     if n_total == 0:
         return (
             f"Country {country}: No reality conflicts detected. "

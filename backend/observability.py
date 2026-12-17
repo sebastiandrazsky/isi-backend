@@ -1,20 +1,7 @@
-"""
-backend.observability — Pipeline Observability and Structured Metrics
+"""Metrics, anomaly checks and structured log entries for pipeline runs.
 
-Provides per-layer metrics, execution time tracking, anomaly pattern
-detection, and structured logging for the ISI pipeline.
-
-Design contract:
-    - Every pipeline execution is observable.
-    - Metrics are structured (not free-text log lines).
-    - Anomaly patterns are detected deterministically.
-    - Observer is side-effect free — it reads pipeline results, never modifies.
-    - All output is serializable to JSON.
-
-Honesty note:
-    Observability helps detect WHEN things go wrong. It does not
-    prevent errors or guarantee correctness. A perfectly observable
-    system can still produce wrong results.
+These functions read the state returned by run_pipeline() without changing
+it, and every result is JSON-serializable.
 """
 
 from __future__ import annotations
@@ -29,14 +16,11 @@ from backend.failure_severity import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PIPELINE METRICS COLLECTOR
-# ═══════════════════════════════════════════════════════════════════════════
-
 class PipelineMetrics:
     """Collects and aggregates metrics across pipeline executions.
 
-    Thread-safe under CPython GIL (single-writer pattern).
+    There is no locking. It is safe under the CPython GIL only with a
+    single writer thread.
     """
 
     def __init__(self) -> None:
@@ -80,7 +64,6 @@ class PipelineMetrics:
             status = result["status"]
             timing = result.get("timing_ms", 0.0)
 
-            # Initialize layer counters if needed
             if layer_name not in self._layer_counts:
                 self._layer_counts[layer_name] = {
                     s.value: 0 for s in LayerExecutionStatus
@@ -88,7 +71,6 @@ class PipelineMetrics:
                 self._layer_timing_sums[layer_name] = 0.0
                 self._layer_timing_counts[layer_name] = 0
 
-            # Update counts
             if status in self._layer_counts[layer_name]:
                 self._layer_counts[layer_name][status] += 1
             self._layer_timing_sums[layer_name] += timing
@@ -102,12 +84,10 @@ class PipelineMetrics:
                 "n_errors": result.get("n_errors", 0),
             })
 
-        # Record worst severity
         worst = pipeline_state.get("_pipeline_worst_severity", "INFO")
         if worst in self._severity_counts:
             self._severity_counts[worst] += 1
 
-        # Detect anomalies
         anomalies = detect_anomalies(pipeline_state)
         if anomalies:
             self._anomalies.extend(anomalies)
@@ -151,7 +131,6 @@ class PipelineMetrics:
         return self._anomalies[-100:]
 
     def reset(self) -> None:
-        """Reset all metrics."""
         self._executions = 0
         self._layer_counts.clear()
         self._layer_timing_sums.clear()
@@ -161,14 +140,8 @@ class PipelineMetrics:
         self._severity_counts = {s.value: 0 for s in FailureSeverity}
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ANOMALY DETECTION
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Threshold for what constitutes a "slow" layer (ms)
 SLOW_LAYER_THRESHOLD_MS = 5000.0
 
-# Threshold for total pipeline being too slow
 SLOW_PIPELINE_THRESHOLD_MS = 30000.0
 
 
@@ -191,7 +164,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
     failed = pipeline_state.get("_pipeline_failed_layers", [])
     skipped = pipeline_state.get("_pipeline_skipped_layers", [])
 
-    # Anomaly 1: Too many degraded layers
     if len(degraded) >= 3:
         anomalies.append({
             "anomaly_id": "ANOMALY-001",
@@ -204,7 +176,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
             "evidence": {"degraded_layers": degraded},
         })
 
-    # Anomaly 2: Slow layer
     for result in results:
         timing = result.get("timing_ms", 0.0)
         if timing > SLOW_LAYER_THRESHOLD_MS:
@@ -223,7 +194,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
                 },
             })
 
-    # Anomaly 3: Slow pipeline total
     if total_ms > SLOW_PIPELINE_THRESHOLD_MS:
         anomalies.append({
             "anomaly_id": "ANOMALY-003",
@@ -239,7 +209,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
             },
         })
 
-    # Anomaly 4: Failed layers exist
     if failed:
         anomalies.append({
             "anomaly_id": "ANOMALY-004",
@@ -255,7 +224,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
             },
         })
 
-    # Anomaly 5: All layers degraded (unlikely in practice)
     n_total = len(results)
     if n_total > 0 and len(degraded) == n_total:
         anomalies.append({
@@ -271,10 +239,6 @@ def detect_anomalies(pipeline_state: dict[str, Any]) -> list[dict[str, Any]]:
 
     return anomalies
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# STRUCTURED LOG ENTRIES
-# ═══════════════════════════════════════════════════════════════════════════
 
 def build_log_entry(
     country: str,

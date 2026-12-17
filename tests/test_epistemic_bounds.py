@@ -1,15 +1,4 @@
-"""
-tests.test_epistemic_bounds — Tests for Epistemic Bounds Propagation
-
-Verifies:
-    - EpistemicBounds is immutable (frozen dataclass).
-    - merge_bounds() always returns bounds ≤ both inputs.
-    - tighten_bounds() never loosens any dimension.
-    - bounds_are_tighter_or_equal() correctly validates.
-    - detect_bounds_violations() catches all expansion attempts.
-    - bounds_from_truth_result() maps truth → bounds correctly.
-    - bounds_from_scope_result() maps scope → bounds correctly.
-"""
+"""Tests for epistemic bounds propagation."""
 
 from __future__ import annotations
 
@@ -27,13 +16,7 @@ from backend.epistemic_bounds import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: IMMUTABILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEpistemicBoundsImmutability:
-    """EpistemicBounds must be immutable."""
-
     def test_frozen_dataclass(self):
         b = EpistemicBounds()
         with pytest.raises(AttributeError):
@@ -51,10 +34,6 @@ class TestEpistemicBoundsImmutability:
         assert b.required_warnings == ()
         assert b.binding_constraints == ()
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: MERGE BOUNDS — ALWAYS TIGHTER
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestMergeBounds:
     """merge_bounds() must always return tighter-or-equal bounds."""
@@ -127,10 +106,6 @@ class TestMergeBounds:
         assert result.can_rank is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: TIGHTEN BOUNDS — NEVER LOOSENS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestTightenBounds:
     """tighten_bounds() must never loosen any dimension."""
 
@@ -166,10 +141,6 @@ class TestTightenBounds:
         assert result.max_publishability == "NOT_PUBLISHABLE"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: BOUNDS VALIDATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBoundsValidation:
     """bounds_are_tighter_or_equal() must catch all expansions."""
 
@@ -197,10 +168,6 @@ class TestBoundsValidation:
         parent = EpistemicBounds(required_warnings=("must_keep",))
         assert bounds_are_tighter_or_equal(child, parent) is False
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: VIOLATION DETECTION
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestDetectBoundsViolations:
     """detect_bounds_violations() must find all expansion attempts."""
@@ -235,13 +202,7 @@ class TestDetectBoundsViolations:
         assert any(v["dimension"] == "required_warnings" for v in violations)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: BOUNDS FROM TRUTH RESULT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBoundsFromTruth:
-    """bounds_from_truth_result() must correctly map truth → bounds."""
-
     def test_valid_truth_gives_full_bounds(self):
         truth = {"truth_status": "VALID", "final_ranking_eligible": True}
         bounds = bounds_from_truth_result(truth)
@@ -276,13 +237,7 @@ class TestBoundsFromTruth:
         assert bounds.max_confidence <= 0.3
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: BOUNDS FROM SCOPE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBoundsFromScope:
-    """bounds_from_scope_result() must correctly map scope → bounds."""
-
     def test_full_scope_gives_full_bounds(self):
         scope = {"scope_level": "FULL"}
         bounds = bounds_from_scope_result(scope)
@@ -300,10 +255,6 @@ class TestBoundsFromScope:
         assert bounds.max_confidence == 0.0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: SERIALIZATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBoundsSerialization:
     """bounds_to_dict() must produce complete JSON-safe output."""
 
@@ -318,12 +269,8 @@ class TestBoundsSerialization:
         assert isinstance(d["binding_constraints"], list)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: MONOTONICITY PROPERTY — bounds never expand downstream
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBoundsMonotonicity:
-    """Key property: repeated merging never expands bounds."""
+    """Repeated merging never expands bounds."""
 
     def test_chain_of_merges_never_expands(self):
         b1 = EpistemicBounds(max_confidence=0.9)

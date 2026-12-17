@@ -1,4 +1,4 @@
-"""ISI v0.1 — Fuel-Level Energy Import Concentration (2024)"""
+"""ISI v0.1: fuel-level energy import concentration (2024)."""
 
 import csv
 from collections import defaultdict

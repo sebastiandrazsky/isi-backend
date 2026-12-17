@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""
-generate_manifest.py — Generate MANIFEST.json for backend/v01 artifacts.
+"""Write backend/v01/MANIFEST.json with a SHA-256 hash of each JSON artifact.
 
-Computes SHA-256 hashes for all JSON files in backend/v01/ and writes
-a MANIFEST.json file that the API uses for data integrity verification
-at startup.
+The API verifies these hashes at startup.
 
 Usage:
     python scripts/generate_manifest.py
-
-No external dependencies — uses only Python stdlib.
-
-Task: ISI-MANIFEST
 """
 
 import hashlib
@@ -25,7 +18,6 @@ BACKEND_V01 = PROJECT_ROOT / "backend" / "v01"
 
 
 def sha256_file(filepath: Path) -> str:
-    """Compute SHA-256 hex digest of a file."""
     h = hashlib.sha256()
     with open(filepath, "rb") as fh:
         while True:
@@ -45,10 +37,9 @@ def main() -> None:
         )
         sys.exit(1)
 
-    # Collect all JSON files recursively, sorted for determinism
+    # Sorted so the manifest is deterministic.
     json_files = sorted(BACKEND_V01.rglob("*.json"))
 
-    # Exclude MANIFEST.json itself
     json_files = [f for f in json_files if f.name != "MANIFEST.json"]
 
     if not json_files:

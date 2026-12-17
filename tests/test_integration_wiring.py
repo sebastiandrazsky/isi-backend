@@ -1,14 +1,6 @@
-"""
-test_integration_wiring.py — Regression Tests for Integration Wiring
+"""Regression tests that every hardening layer is called from the export path.
 
-Tests that ALL backend hardening layers are actually called in production
-export paths. These tests exist because BUG-1 through BUG-6 in the
-Final Error/Problem Audit discovered that multiple layers were
-DECORATIVE — tested in isolation but never wired into the export pipeline.
-
-These tests prevent regression to decorative integration.
-
-Created: Final Error/Problem Audit Pass
+Several layers were once tested in isolation but never wired into the export pipeline.
 """
 
 import unittest
@@ -17,13 +9,11 @@ from typing import Any
 
 
 class TestExportSnapshotWiring(unittest.TestCase):
-    """Verify build_country_json wires ALL layers with real data."""
+    """build_country_json must wire every layer with real data."""
 
     def _build_test_country(self, country: str = "DE") -> dict[str, Any]:
-        """Build a country JSON using the real export pipeline."""
         from backend.export_snapshot import build_country_json
 
-        # Minimal all_scores: 6 axes with DE having a score
         all_scores: dict[int, dict[str, float]] = {}
         for axis_id in range(1, 7):
             all_scores[axis_id] = {country: 0.5}
@@ -36,51 +26,38 @@ class TestExportSnapshotWiring(unittest.TestCase):
             data_window="2024",
         )
 
-    # ── BUG-1 Regression: reality_conflicts must receive alignment data ──
-
     def test_reality_conflicts_receives_alignment_data(self):
-        """BUG-1: _compute_reality_conflicts was called without alignment.
+        """Regression: _compute_reality_conflicts was once called without alignment.
 
-        The reality conflict layer MUST receive external_validation data
-        so it can compare governance tier against alignment class.
-        If alignment is None, governance-alignment mismatch checks are
-        silently skipped — the entire layer becomes decorative.
+        Without external_validation data the governance-vs-alignment
+        mismatch checks are skipped silently.
         """
         result = self._build_test_country()
         rc = result["reality_conflicts"]
 
-        # Must have the structural fields
         self.assertIn("n_conflicts", rc)
         self.assertIn("conflicts", rc)
         self.assertIn("interpretation", rc)
-        # Must NOT have an error field (i.e., should compute successfully)
         self.assertNotIn("error", rc, "Reality conflicts should not error with proper wiring")
 
     def test_reality_conflicts_not_all_zero(self):
-        """If governance and alignment genuinely conflict, we must see it.
+        """Structural check that conflict detection runs and returns a full block.
 
-        This is a STRUCTURAL test — it doesn't require a specific conflict,
-        but ensures the conflict detection machinery actually runs.
+        It does not require any particular conflict to be found.
         """
         result = self._build_test_country()
         rc = result["reality_conflicts"]
 
-        # The result must be a complete block, not a stub
         self.assertIsInstance(rc["conflicts"], list)
         self.assertIsInstance(rc["n_conflicts"], int)
-        # n_conflicts >= 0 — we can't guarantee a conflict, but the
-        # mechanism must actually execute
         self.assertGreaterEqual(rc["n_conflicts"], 0)
 
-    # ── BUG-2 Regression: failure_visibility must receive ALL upstream data ──
-
     def test_failure_visibility_receives_full_data(self):
-        """BUG-2: _compute_failure_visibility was called with only 3 of 8 params.
+        """Regression: _compute_failure_visibility was once called with 3 of its 8 inputs.
 
-        The anti-bullshit layer MUST receive construct_enforcement,
-        external_validation, sensitivity_result, mapping_audit_results,
-        and invariant_result. Without these, most visibility flags are
-        silently skipped.
+        Without construct_enforcement, external_validation, sensitivity_result,
+        mapping_audit_results and invariant_result, most visibility flags are
+        skipped silently.
         """
         result = self._build_test_country()
         fv = result["failure_visibility"]
@@ -89,13 +66,11 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertIn("severity_summary", fv)
         self.assertNotIn("error", fv, "Failure visibility should not error with proper wiring")
 
-    # ── BUG-3 Regression: decision_usability not called twice ──
-
     def test_decision_usability_computed_once(self):
-        """BUG-3: _compute_decision_usability was called twice in build_country_json.
+        """Regression: build_country_json once called _compute_decision_usability twice.
 
-        The fix stores the result and reuses it. Verify the key exists
-        and is a proper result dict.
+        The fix computes it once and reuses the result, so this only checks that
+        the stored result is complete.
         """
         result = self._build_test_country()
         du = result["decision_usability"]
@@ -103,14 +78,8 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertIn("decision_usability_class", du)
         self.assertNotIn("error", du)
 
-    # ── BUG-4 Regression: construct_enforcement must be in production ──
-
     def test_construct_enforcement_wired(self):
-        """BUG-4: construct_enforcement.py was never called from export.
-
-        build_country_json MUST now include a construct_enforcement key
-        with real enforcement results, not None.
-        """
+        """Regression: export_snapshot used to skip construct_enforcement entirely."""
         result = self._build_test_country()
 
         self.assertIn("construct_enforcement", result)
@@ -123,7 +92,6 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertNotIn("error", ce, "Construct enforcement should not error")
 
     def test_construct_enforcement_has_per_axis(self):
-        """Construct enforcement must produce per-axis results."""
         result = self._build_test_country()
         ce = result["construct_enforcement"]
 
@@ -131,29 +99,18 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertIsInstance(ce["per_axis"], list)
         self.assertGreater(len(ce["per_axis"]), 0)
 
-    # ── BUG-5 Regression: benchmark_mapping_audit must be used ──
-
     def test_mapping_audit_feeds_visibility(self):
-        """BUG-5: benchmark_mapping_audit was never called from production.
+        """Regression: export_snapshot used to skip benchmark_mapping_audit entirely.
 
-        Mapping audit results must now be computed and passed to
-        failure_visibility for flag generation.
+        Its results feed the failure_visibility flags.
         """
-        # We verify this by checking the export path calls get_mapping_audit_registry
         from backend.export_snapshot import _compute_mapping_audit
         result = _compute_mapping_audit()
         self.assertIsInstance(result, dict)
-        # Should contain at least some benchmark mappings
         self.assertGreater(len(result), 0)
 
-    # ── BUG-6 Regression: alignment_sensitivity must be in production ──
-
     def test_alignment_sensitivity_wired(self):
-        """BUG-6: alignment_sensitivity.py was never called from production.
-
-        build_country_json MUST now include alignment_sensitivity with
-        real sensitivity results.
-        """
+        """Regression: export_snapshot used to skip alignment_sensitivity entirely."""
         result = self._build_test_country()
 
         self.assertIn("alignment_sensitivity", result)
@@ -163,10 +120,7 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertIn("country", sens)
         self.assertNotIn("error", sens, "Alignment sensitivity should not error")
 
-    # ── NEW: invariant_assessment must be in country JSON ──
-
     def test_invariant_assessment_wired(self):
-        """Invariant assessment must be included in country JSON with full data."""
         result = self._build_test_country()
 
         self.assertIn("invariant_assessment", result)
@@ -176,10 +130,7 @@ class TestExportSnapshotWiring(unittest.TestCase):
         self.assertIn("violations", inv)
         self.assertNotIn("error", inv, "Invariant assessment should not error")
 
-    # ── STRUCTURAL: all layers present and no errors ──
-
     def test_all_layers_present_in_country_json(self):
-        """Every layer must appear as a key in the country JSON."""
         result = self._build_test_country()
 
         required_keys = [
@@ -200,7 +151,6 @@ class TestExportSnapshotWiring(unittest.TestCase):
             self.assertIn(key, result, f"Missing required key: {key}")
 
     def test_no_layer_has_error_key(self):
-        """No layer should have an 'error' key when called with valid data."""
         result = self._build_test_country()
 
         layers_to_check = [
@@ -219,10 +169,8 @@ class TestExportSnapshotWiring(unittest.TestCase):
 
 
 class TestExportSnapshotHelperSignatures(unittest.TestCase):
-    """Verify the export helper wrappers have correct signatures."""
 
     def test_compute_failure_visibility_accepts_all_params(self):
-        """_compute_failure_visibility must accept all 8 data params."""
         from backend.export_snapshot import _compute_failure_visibility
         import inspect
 
@@ -239,7 +187,6 @@ class TestExportSnapshotHelperSignatures(unittest.TestCase):
             self.assertIn(p, params, f"_compute_failure_visibility missing param: {p}")
 
     def test_compute_reality_conflicts_accepts_alignment(self):
-        """_compute_reality_conflicts must accept alignment data."""
         from backend.export_snapshot import _compute_reality_conflicts
         import inspect
 
@@ -252,19 +199,16 @@ class TestExportSnapshotHelperSignatures(unittest.TestCase):
 
 
 class TestDecorativeModuleElimination(unittest.TestCase):
-    """Verify modules that were decorative are now production-called."""
+    """export_snapshot must import each layer that was once tested but never called."""
 
     def test_construct_enforcement_imported_by_export(self):
-        """construct_enforcement must be imported by export_snapshot."""
         import backend.export_snapshot as es
-        # Verify enforce_all_axes is accessible
         self.assertTrue(
             hasattr(es, 'enforce_all_axes'),
             "export_snapshot must import enforce_all_axes from construct_enforcement",
         )
 
     def test_benchmark_mapping_audit_imported_by_export(self):
-        """benchmark_mapping_audit must be imported by export_snapshot."""
         import backend.export_snapshot as es
         self.assertTrue(
             hasattr(es, 'get_mapping_audit_registry'),
@@ -272,7 +216,6 @@ class TestDecorativeModuleElimination(unittest.TestCase):
         )
 
     def test_alignment_sensitivity_imported_by_export(self):
-        """alignment_sensitivity must be imported by export_snapshot."""
         import backend.export_snapshot as es
         self.assertTrue(
             hasattr(es, 'run_alignment_sensitivity'),
@@ -280,7 +223,6 @@ class TestDecorativeModuleElimination(unittest.TestCase):
         )
 
     def test_empirical_alignment_imported_by_export(self):
-        """classify_empirical_alignment must be imported by export_snapshot."""
         import backend.export_snapshot as es
         self.assertTrue(
             hasattr(es, 'classify_empirical_alignment'),
@@ -288,7 +230,6 @@ class TestDecorativeModuleElimination(unittest.TestCase):
         )
 
     def test_invariants_imported_by_export(self):
-        """assess_country_invariants must be imported by export_snapshot."""
         import backend.export_snapshot as es
         self.assertTrue(
             hasattr(es, 'assess_country_invariants'),
@@ -297,7 +238,6 @@ class TestDecorativeModuleElimination(unittest.TestCase):
 
 
 class TestDataFlowIntegrity(unittest.TestCase):
-    """Verify data flows between layers correctly."""
 
     def _build_test_country(self, country: str = "DE") -> dict[str, Any]:
         from backend.export_snapshot import build_country_json
@@ -313,39 +253,33 @@ class TestDataFlowIntegrity(unittest.TestCase):
         )
 
     def test_external_validation_populates_alignment_data(self):
-        """External validation must produce alignment data that feeds downstream."""
         result = self._build_test_country()
         ev = result["external_validation"]
 
-        # Must have the fields that reality_conflicts needs
+        # reality_conflicts reads this field.
         self.assertIn("overall_alignment", ev)
 
     def test_construct_enforcement_uses_readiness_matrix(self):
-        """Construct enforcement must use real readiness matrix data."""
         result = self._build_test_country()
         ce = result["construct_enforcement"]
 
-        # n_valid + n_degraded + n_invalid should equal number of axes checked
         total = ce["n_valid"] + ce["n_degraded"] + ce["n_invalid"]
         self.assertGreater(total, 0, "Construct enforcement should check at least 1 axis")
 
     def test_sensitivity_reflects_alignment_class(self):
-        """Alignment sensitivity must receive the original alignment class."""
         result = self._build_test_country()
         sens = result["alignment_sensitivity"]
 
-        # If there's an original_alignment_class, it should match external_validation
         ev = result["external_validation"]
         ev_class = ev.get("overall_alignment")
         sens_class = sens.get("original_alignment_class")
-        # These should be consistent (sensitivity uses the alignment from EV)
+        # Sensitivity takes its alignment class from external_validation.
         self.assertEqual(
             ev_class, sens_class,
             "Sensitivity original_alignment_class should match external_validation",
         )
 
     def test_invariant_assessment_has_violations_list(self):
-        """Invariant assessment must produce a proper violations list."""
         result = self._build_test_country()
         inv = result["invariant_assessment"]
 
@@ -354,7 +288,6 @@ class TestDataFlowIntegrity(unittest.TestCase):
         self.assertEqual(inv["n_violations"], len(inv["violations"]))
 
     def test_multiple_countries_independently_computed(self):
-        """Each country must get its own independent layer results."""
         from backend.export_snapshot import build_country_json
 
         all_scores: dict[int, dict[str, float]] = {}
@@ -372,10 +305,8 @@ class TestDataFlowIntegrity(unittest.TestCase):
         self.assertEqual(fr["construct_enforcement"]["per_axis"][0]["axis_id"], 1)
 
     def test_missing_data_produces_graceful_results(self):
-        """Country with missing axis data should still produce all layers."""
         from backend.export_snapshot import build_country_json
 
-        # Only 2 axes have data
         all_scores: dict[int, dict[str, float]] = {
             1: {"DE": 0.5},
             2: {"DE": 0.7},
@@ -383,7 +314,6 @@ class TestDataFlowIntegrity(unittest.TestCase):
 
         result = build_country_json("DE", all_scores, "v1.0", 2024, "2024")
 
-        # All layers must still be present
         for key in ["construct_enforcement", "alignment_sensitivity",
                      "failure_visibility", "reality_conflicts",
                      "invariant_assessment"]:
@@ -393,14 +323,12 @@ class TestDataFlowIntegrity(unittest.TestCase):
 
 
 class TestHelperGracefulDegradation(unittest.TestCase):
-    """Verify helpers degrade gracefully on edge cases."""
 
     def test_compute_construct_enforcement_with_nonexistent_country(self):
-        """Construct enforcement with unknown country should not crash."""
         from backend.export_snapshot import _compute_construct_enforcement
+        # The readiness matrix falls back to defaults for unknown countries.
         result = _compute_construct_enforcement("ZZ")
         self.assertIsInstance(result, dict)
-        # Should still produce a result (readiness matrix returns defaults)
 
     def test_compute_alignment_sensitivity_with_no_scores(self):
         """Sensitivity with empty scores should produce NOT_ASSESSED."""
@@ -410,14 +338,12 @@ class TestHelperGracefulDegradation(unittest.TestCase):
         self.assertIn("stability_class", result)
 
     def test_compute_empirical_alignment_with_none(self):
-        """Empirical alignment with None input should return None gracefully."""
         from backend.export_snapshot import _compute_empirical_alignment
         result = _compute_empirical_alignment(None)
         # classify_empirical_alignment(None) returns a dict with NOT_ASSESSED
         self.assertIsNotNone(result)
 
     def test_compute_invariants_minimal(self):
-        """Invariants with minimal data should not crash."""
         from backend.export_snapshot import _compute_invariants
         governance = {
             "governance_tier": "NON_COMPARABLE",
@@ -430,10 +356,11 @@ class TestHelperGracefulDegradation(unittest.TestCase):
 
 
 class TestSnapshotDiffNewLayers(unittest.TestCase):
-    """BUG-7 regression: snapshot_diff must track new layer changes."""
+    """snapshot_diff must report changes in the conflict, visibility,
+    enforcement and sensitivity layers.
+    """
 
     def test_diff_country_includes_reality_conflicts_change(self):
-        """diff_country must include reality_conflicts_change field."""
         from backend.snapshot_diff import diff_country
 
         entry_a = {"isi_composite": 0.5, "rank": 1}
@@ -450,7 +377,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertTrue(rc["changed"])
 
     def test_diff_country_includes_visibility_change(self):
-        """diff_country must include visibility_change field."""
         from backend.snapshot_diff import diff_country
 
         entry_a = {"isi_composite": 0.5, "rank": 1}
@@ -465,7 +391,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertTrue(vc["changed"])
 
     def test_diff_country_includes_construct_enforcement_change(self):
-        """diff_country must include construct_enforcement_change field."""
         from backend.snapshot_diff import diff_country
 
         entry_a = {"isi_composite": 0.5, "rank": 1}
@@ -480,7 +405,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertTrue(ce["changed"])
 
     def test_diff_country_includes_sensitivity_change(self):
-        """diff_country must include sensitivity_change field."""
         from backend.snapshot_diff import diff_country
 
         entry_a = {"isi_composite": 0.5, "rank": 1}
@@ -495,7 +419,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertTrue(sc["changed"])
 
     def test_diff_country_no_change_new_layers(self):
-        """No change in new layers should produce changed=False."""
         from backend.snapshot_diff import diff_country
 
         entry = {"isi_composite": 0.5, "rank": 1}
@@ -513,7 +436,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertFalse(result["sensitivity_change"]["changed"])
 
     def test_diff_added_country_has_none_new_layers(self):
-        """Added country should have None for new layer changes."""
         from backend.snapshot_diff import diff_country
 
         entry_b = {"isi_composite": 0.5, "rank": 1}
@@ -524,7 +446,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertIsNone(result["sensitivity_change"])
 
     def test_compare_snapshots_summary_includes_new_counts(self):
-        """Global summary must include counts for new layer changes."""
         from backend.snapshot_diff import compare_snapshots
 
         snapshot_a = {
@@ -546,7 +467,6 @@ class TestSnapshotDiffNewLayers(unittest.TestCase):
         self.assertIn("n_sensitivity_changes", gs)
 
     def test_extract_nested_utility(self):
-        """_extract_nested must safely extract nested fields."""
         from backend.snapshot_diff import _extract_nested
 
         self.assertIsNone(_extract_nested(None, "foo", "bar"))

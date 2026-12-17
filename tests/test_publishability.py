@@ -1,6 +1,4 @@
-"""
-tests/test_publishability.py — Tests for Publishability Engine (Section 10)
-"""
+"""Tests for the publishability engine."""
 
 from __future__ import annotations
 
@@ -14,8 +12,6 @@ from backend.publishability import (
 
 
 class TestPublishabilityStatus(unittest.TestCase):
-    """Publishability statuses must be formally defined."""
-
     def test_three_statuses(self):
         self.assertEqual(len(VALID_PUBLISHABILITY_STATUSES), 4)
 
@@ -25,8 +21,6 @@ class TestPublishabilityStatus(unittest.TestCase):
 
 
 class TestAssessPublishability(unittest.TestCase):
-    """Publishability assessment must correctly evaluate fitness."""
-
     def test_no_inputs_publishable(self):
         result = assess_publishability("DE")
         self.assertEqual(
@@ -174,7 +168,6 @@ class TestAssessPublishability(unittest.TestCase):
         self.assertGreater(len(result["caveats"]), 0)
 
     def test_multiple_checks_most_restrictive_wins(self):
-        """When multiple checks apply, most restrictive status wins."""
         result = assess_publishability(
             "DE",
             truth_result={
@@ -183,7 +176,7 @@ class TestAssessPublishability(unittest.TestCase):
             },
             authority_conflicts={"has_critical": True},
         )
-        # Critical authority conflicts = NOT_PUBLISHABLE, overrides DEGRADED
+        # The critical conflict (NOT_PUBLISHABLE) outranks DEGRADED (caveats only).
         self.assertEqual(
             result["publishability_status"],
             PublishabilityStatus.NOT_PUBLISHABLE,

@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the state-of-the-art elevation — severity model, strict
-comparability tiers, cross-country enforcement, dual composite,
-stability analysis, interpretation engine, and validation hardening.
-
-Organized by phase:
-    Phase 1: Severity model (per-axis + per-country)
-    Phase 2: Strict comparability tiers (TIER_1 through TIER_4)
-    Phase 3: Cross-country comparability enforcement
-    Phase 4: Degradation-aware aggregation (adjusted composite)
-    Phase 5: Dual composite (raw + adjusted)
-    Phase 6: Stability analysis (leave-one-out)
-    Phase 7: Interpretation flags and summary
-    Phase 8: Validation hardening (mandatory field enforcement)
-"""
+"""Tests for backend.severity and the severity fields on AxisResult and CompositeResult."""
 
 import pytest
 import sys
@@ -48,8 +35,6 @@ from backend.severity import (
     build_interpretation,
 )
 
-
-# ── Helpers ──────────────────────────────────────────────────
 
 def _valid(country="US", axis_id=1, score=0.5, source="SRC_A",
            warnings=(), basis="BOTH", validity="VALID"):
@@ -96,17 +81,10 @@ def _sanctions(country="RU", axis_id=2, score=0.8, source="SRC_D"):
 
 
 def _make_composite(axes, country="US", name="United States"):
-    """Helper to produce a CompositeResult from axis list."""
     return compute_composite_v11(axes, country, name, "PHASE1-7", "v1.1")
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 1 — SEVERITY MODEL
-# ═══════════════════════════════════════════════════════════════
-
 class TestSeverityWeights:
-    """Severity weights are correctly defined and documented."""
-
     def test_all_weights_positive(self):
         for key, val in SEVERITY_WEIGHTS.items():
             assert val > 0.0, f"{key} weight must be positive"
@@ -133,8 +111,6 @@ class TestSeverityWeights:
 
 
 class TestAxisSeverity:
-    """Per-axis severity computation."""
-
     def test_clean_axis_zero_severity(self):
         assert compute_axis_severity([]) == 0.0
 
@@ -172,7 +148,6 @@ class TestAxisSeverity:
         assert sev == 0.0
 
     def test_severity_in_axis_to_dict(self):
-        """AxisResult.to_dict() must include degradation_severity."""
         r = _valid()
         d = r.to_dict()
         assert "degradation_severity" in d
@@ -186,15 +161,13 @@ class TestAxisSeverity:
     def test_severity_for_a_only_with_granularity(self):
         r = _a_only()
         d = r.to_dict()
-        # A_ONLY + W-HS6-GRANULARITY
+        # A_ONLY -> SINGLE_CHANNEL_A, W-HS6-GRANULARITY -> REDUCED_PRODUCT_GRANULARITY
         expected = (SEVERITY_WEIGHTS["SINGLE_CHANNEL_A"]
                     + SEVERITY_WEIGHTS["REDUCED_PRODUCT_GRANULARITY"])
         assert abs(d["degradation_severity"] - expected) < 1e-9
 
 
 class TestAxisSeverityBreakdown:
-    """Per-axis severity breakdown."""
-
     def test_empty_flags(self):
         b = compute_axis_severity_breakdown([])
         assert b["total"] == 0.0
@@ -217,15 +190,12 @@ class TestAxisSeverityBreakdown:
         assert "PRODUCER_INVERSION" in b
         assert "TEMPORAL_MISMATCH" in b
         assert "group_resolution" in b
-        # Group resolution: STRUCTURAL_BIAS max=0.7, DATA_GRANULARITY max=0.3
         gr = b["group_resolution"]
         assert gr["STRUCTURAL_BIAS"]["max_weight"] == 0.7
         assert gr["DATA_GRANULARITY"]["max_weight"] == 0.3
 
 
 class TestCountrySeverity:
-    """Per-country severity aggregation."""
-
     def test_empty_axes(self):
         result = compute_country_severity([])
         assert result["total_severity"] == 0.0
@@ -270,7 +240,6 @@ class TestCountrySeverity:
         assert profile["energy"] == 0.4
 
     def test_country_severity_in_composite(self):
-        """CompositeResult.to_dict() must include severity_analysis."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -281,13 +250,7 @@ class TestCountrySeverity:
         assert sev["total_severity"] == 0.0
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 2 — STRICT COMPARABILITY TIERS
-# ═══════════════════════════════════════════════════════════════
-
 class TestStrictComparabilityTiers:
-    """Deterministic, severity-driven tier assignment."""
-
     def test_tier_1_clean(self):
         assert assign_comparability_tier(0.0) == "TIER_1"
 
@@ -316,7 +279,6 @@ class TestStrictComparabilityTiers:
         assert assign_comparability_tier(10.0) == "TIER_4"
 
     def test_strict_tier_in_composite(self):
-        """CompositeResult.to_dict() must include strict_comparability_tier."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -324,7 +286,6 @@ class TestStrictComparabilityTiers:
         assert d["strict_comparability_tier"] == "TIER_1"
 
     def test_degraded_country_gets_higher_tier(self):
-        """Heavily degraded country must NOT get TIER_1."""
         axes = [_a_only(axis_id=i) for i in range(1, 5)]
         axes.append(_degraded(axis_id=5, score=0.1))
         axes.append(_degraded(axis_id=6, score=0.1))
@@ -347,13 +308,7 @@ class TestStrictComparabilityTiers:
         assert d["strict_comparability_tier"] in ("TIER_3", "TIER_4")
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 3 — CROSS-COUNTRY COMPARABILITY ENFORCEMENT
-# ═══════════════════════════════════════════════════════════════
-
 class TestCrossCountryComparability:
-    """Automatic pairwise comparability enforcement."""
-
     def test_similar_severities_no_violation(self):
         severities = {"US": 0.5, "GB": 0.8, "JP": 0.3}
         violations = check_cross_country_comparability(severities)
@@ -369,7 +324,6 @@ class TestCrossCountryComparability:
         assert v["country_b"] == "US"
 
     def test_exact_diff_threshold_no_violation(self):
-        """Diff exactly at threshold but ratio below threshold → no violation."""
         # 1.0 vs 2.5: diff = 1.5 (not >), ratio = 2.5/1.05 ≈ 2.38 (< 3.0)
         severities = {"US": 1.0, "CN": 2.5}
         violations = check_cross_country_comparability(severities)
@@ -381,14 +335,12 @@ class TestCrossCountryComparability:
         assert len(violations) == 1
 
     def test_multiple_violations(self):
-        # US clean, CN moderate, RU extreme
         severities = {"US": 0.0, "CN": 0.8, "RU": 4.0}
         violations = check_cross_country_comparability(severities)
         # CN-RU: diff=3.2 > 1.5 (DIFF) + ratio=4.0/0.85≈4.7 > 3.0 (RATIO)
         # CN-US: diff=0.8 < 1.5, BUT ratio=0.8/0.05=16.0 > 3.0 (RATIO)
         # RU-US: diff=4.0 > 1.5 (DIFF) + ratio=4.0/0.05=80.0 > 3.0 (RATIO)
         assert len(violations) == 3
-        # Verify trigger types
         triggers = {(v["country_a"], v["country_b"]): v["trigger"] for v in violations}
         assert "RATIO" in triggers[("CN", "US")]
         assert "DIFF" in triggers[("RU", "US")]
@@ -402,15 +354,8 @@ class TestCrossCountryComparability:
         assert violations == []
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 4 — DEGRADATION-AWARE AGGREGATION
-# ═══════════════════════════════════════════════════════════════
-
 class TestAdjustedComposite:
-    """Degradation-aware composite computation."""
-
     def test_all_clean_equals_raw(self):
-        """Clean axes: adjusted == raw."""
         scores = [(0.3, 0.0), (0.3, 0.0), (0.3, 0.0),
                   (0.3, 0.0), (0.3, 0.0), (0.3, 0.0)]
         adj = compute_adjusted_composite(scores)
@@ -418,13 +363,11 @@ class TestAdjustedComposite:
         assert abs(adj - 0.3) < 1e-8
 
     def test_degraded_axes_lower_adjusted(self):
-        """Degraded axes with higher scores should be de-weighted."""
-        # One clean axis at 0.2, one heavily degraded at 0.9
+        # (score, severity) pairs
         scores = [(0.2, 0.0), (0.9, 1.0)]
         adj = compute_adjusted_composite(scores)
-        raw = (0.2 + 0.9) / 2  # 0.55
-        # Adjusted should be less than raw because the 0.9 degraded axis
-        # contributes less weight
+        raw = (0.2 + 0.9) / 2
+        # The degraded 0.9 axis gets less weight, so adjusted < raw.
         assert adj is not None
         assert adj < raw
 
@@ -433,21 +376,16 @@ class TestAdjustedComposite:
 
     def test_min_weight_enforced(self):
         """Even maximum severity gets MIN_WEIGHT, not zero."""
-        # severity = 1.0, penalty_rate = 0.5 → weight = 0.5
-        # severity = 2.0, penalty_rate = 0.5 → weight = max(0.0, 0.1) = 0.1
+        # With one axis any positive weight returns the score unchanged.
         scores = [(0.5, 2.0)]
         adj = compute_adjusted_composite(scores)
         assert adj is not None
         assert adj == round(0.5, ROUND_PRECISION)
 
     def test_quality_weight_formula(self):
-        """Verify the exact exponential quality weight formula."""
         import math
         from backend.severity import AGGREGATION_ALPHA
-        # score=0.4, severity=0.6
-        # quality_weight = max(exp(-1.2 * 0.6), 0.1) = exp(-0.72) ≈ 0.4868
-        # score=0.8, severity=0.0
-        # quality_weight = max(exp(-1.2 * 0.0), 0.1) = exp(0) = 1.0
+        # Weight is max(exp(-1.2 * severity), 0.1): about 0.4868 at 0.6, 1.0 at 0.0.
         w1 = math.exp(-AGGREGATION_ALPHA * 0.6)
         w2 = math.exp(-AGGREGATION_ALPHA * 0.0)
         scores = [(0.4, 0.6), (0.8, 0.0)]
@@ -457,17 +395,12 @@ class TestAdjustedComposite:
         assert abs(adj - round(expected, ROUND_PRECISION)) < 1e-8
 
     def test_adjusted_in_composite_output(self):
-        """CompositeResult.to_dict() must include composite_adjusted."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
         assert "composite_adjusted" in d
         assert d["composite_adjusted"] is not None
 
-
-# ═══════════════════════════════════════════════════════════════
-# PHASE 5 — DUAL COMPOSITE
-# ═══════════════════════════════════════════════════════════════
 
 class TestDualComposite:
     """Both composite_raw and composite_adjusted must be exported."""
@@ -481,21 +414,19 @@ class TestDualComposite:
         assert d["composite_raw"] == d["isi_composite"]
 
     def test_clean_country_raw_equals_adjusted(self):
-        """For clean country, raw ≈ adjusted."""
         axes = [_valid(axis_id=i, score=0.3, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
         assert abs(d["composite_raw"] - d["composite_adjusted"]) < 1e-8
 
     def test_degraded_country_adjusted_differs(self):
-        """For degraded country, adjusted should differ from raw."""
         axes = [_valid(axis_id=i, score=0.2, source="S") for i in range(1, 4)]
-        axes.append(_degraded(axis_id=4, score=0.9))  # high score, degraded
-        axes.append(_a_only(axis_id=5, score=0.8))     # high score, A_ONLY
-        axes.append(_a_only(axis_id=6, score=0.7))     # high score, A_ONLY
+        axes.append(_degraded(axis_id=4, score=0.9))
+        axes.append(_a_only(axis_id=5, score=0.8))
+        axes.append(_a_only(axis_id=6, score=0.7))
         comp = _make_composite(axes)
         d = comp.to_dict()
-        # Adjusted should be different because degraded/A_ONLY axes are de-weighted
+        # The high-scoring axes are degraded or A_ONLY, so they get less weight.
         assert d["composite_raw"] != d["composite_adjusted"]
 
     def test_ineligible_country_both_none(self):
@@ -509,15 +440,10 @@ class TestDualComposite:
         assert d["composite_adjusted"] is None
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 6 — STABILITY ANALYSIS
-# ═══════════════════════════════════════════════════════════════
-
 class TestStabilityAnalysis:
     """Leave-one-out stability analysis."""
 
     def test_equal_scores_perfect_stability(self):
-        """If all axes have equal scores, stability should be high."""
         axes = [(i, AXIS_ID_TO_SLUG[i], 0.3) for i in range(1, 7)]
         result = compute_stability_analysis(axes)
         assert abs(result["baseline_composite"] - 0.3) < 1e-8
@@ -525,14 +451,13 @@ class TestStabilityAnalysis:
         assert result["stability_score"] == 1.0
 
     def test_single_outlier_detected(self):
-        """One extreme axis should have high impact."""
         axes = [
             (1, "financial", 0.3),
             (2, "energy", 0.3),
             (3, "technology", 0.3),
             (4, "defense", 0.3),
             (5, "critical_inputs", 0.3),
-            (6, "logistics", 0.9),  # outlier
+            (6, "logistics", 0.9),
         ]
         result = compute_stability_analysis(axes)
         assert result["most_influential_axis"] == "logistics"
@@ -554,7 +479,6 @@ class TestStabilityAnalysis:
         assert result["stability_score"] == 0.0
 
     def test_stability_in_composite_output(self):
-        """CompositeResult.to_dict() must include stability_analysis."""
         axes = [_valid(axis_id=i, score=0.3, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -567,7 +491,6 @@ class TestStabilityAnalysis:
         assert "axis_impacts" in sa
 
     def test_stability_deterministic(self):
-        """Stability analysis must be deterministic."""
         axes = [_valid(axis_id=i, score=0.1 * i, source="S") for i in range(1, 7)]
         comp1 = _make_composite(axes)
         comp2 = _make_composite(axes)
@@ -576,13 +499,7 @@ class TestStabilityAnalysis:
         assert d1 == d2
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 7 — INTERPRETATION FLAGS
-# ═══════════════════════════════════════════════════════════════
-
 class TestInterpretation:
-    """Mandatory interpretation flags and summary."""
-
     def test_clean_country_flags(self):
         result = build_interpretation(
             total_severity=0.0,
@@ -667,7 +584,6 @@ class TestInterpretation:
         assert "PRODUCER_COUNTRY" in result["interpretation_flags"]
 
     def test_interpretation_in_composite(self):
-        """CompositeResult.to_dict() must include interpretation fields."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -677,7 +593,6 @@ class TestInterpretation:
         assert isinstance(d["interpretation_summary"], str)
 
     def test_tier_3_forces_warning_language(self):
-        """TIER_3 or higher MUST produce warning text in summary."""
         result = build_interpretation(
             total_severity=2.5,
             comparability_tier="TIER_3",
@@ -686,12 +601,10 @@ class TestInterpretation:
             confidence="LOW_CONFIDENCE",
             warnings=[],
         )
-        # Must contain explicit warning language
         summary = result["interpretation_summary"]
         assert "NOT valid" in summary or "WARNING" in summary
 
     def test_tier_4_forces_critical_warning(self):
-        """TIER_4 MUST produce CRITICAL warning."""
         result = build_interpretation(
             total_severity=3.5,
             comparability_tier="TIER_4",
@@ -703,15 +616,8 @@ class TestInterpretation:
         assert "CRITICAL" in result["interpretation_summary"]
 
 
-# ═══════════════════════════════════════════════════════════════
-# PHASE 8 — VALIDATION HARDENING
-# ═══════════════════════════════════════════════════════════════
-
 class TestValidationHardening:
-    """System must fail if mandatory fields are missing."""
-
     def test_valid_composite_passes(self):
-        """Properly formed composite passes all validation."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         validate_composite_result(comp)  # should not raise
@@ -749,7 +655,6 @@ class TestValidationHardening:
         assert "interpretation_summary" in d
 
     def test_degradation_severity_per_axis(self):
-        """Every axis in composite output must have degradation_severity."""
         axes = [_valid(axis_id=i) for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -757,15 +662,8 @@ class TestValidationHardening:
             assert "degradation_severity" in ad
 
 
-# ═══════════════════════════════════════════════════════════════
-# INTEGRATION: EXAMPLE COUNTRY OUTPUTS
-# ═══════════════════════════════════════════════════════════════
-
 class TestExampleCountries:
-    """End-to-end tests for representative countries."""
-
     def test_japan_clean(self):
-        """Japan: mostly clean, should be TIER_1."""
         axes = [
             _valid(country="JP", axis_id=1, score=0.32, source="BIS_LBS"),
             _valid(country="JP", axis_id=2, score=0.45, source="COMTRADE"),
@@ -778,7 +676,6 @@ class TestExampleCountries:
         comp = compute_composite_v11(axes, "JP", "Japan", "PHASE1-7", "v1.1")
         d = comp.to_dict()
 
-        # Structure checks
         assert d["composite_raw"] is not None
         assert d["composite_adjusted"] is not None
         assert d["strict_comparability_tier"] in ("TIER_1", "TIER_2")
@@ -788,7 +685,7 @@ class TestExampleCountries:
         assert "interpretation_summary" in d
 
     def test_china_degraded(self):
-        """China: CPIS non-participant, producer inversion, sanctions-adjacent."""
+        """China: CPIS absent, producer inversion on axes 2, 4 and 5."""
         axes = [
             _a_only(country="CN", axis_id=1, score=0.22, source="BIS_LBS",
                     warnings=("F-CPIS-ABSENT",)),
@@ -806,15 +703,10 @@ class TestExampleCountries:
         comp = compute_composite_v11(axes, "CN", "China", "PHASE1-7", "v1.1")
         d = comp.to_dict()
 
-        # Must NOT be TIER_1 — too degraded
         assert d["strict_comparability_tier"] != "TIER_1"
-        # Must have high total severity
         assert d["severity_analysis"]["total_severity"] > 1.0
-        # Adjusted composite should differ from raw
         assert d["composite_adjusted"] != d["composite_raw"]
-        # Must carry warning interpretation
         assert len(d["interpretation_flags"]) > 1
-        # Must flag producer country
         assert "PRODUCER_COUNTRY" in d["interpretation_flags"]
 
     def test_cross_country_japan_vs_china(self):
@@ -846,20 +738,13 @@ class TestExampleCountries:
         severities = {"JP": jp_sev, "CN": cn_sev}
         violations = check_cross_country_comparability(severities)
 
-        # China is heavily degraded, Japan is clean — differential should be large
         diff = abs(jp_sev - cn_sev)
         if diff > CROSS_COUNTRY_SEVERITY_THRESHOLD:
             assert len(violations) == 1
             assert violations[0]["warning_code"] == "W-CROSS-COUNTRY-NONCOMPARABLE"
 
 
-# ═══════════════════════════════════════════════════════════════
-# REGRESSION: Existing fields preserved
-# ═══════════════════════════════════════════════════════════════
-
 class TestRegressionNewFieldsPreserved:
-    """Ensure all new fields coexist with all old fields."""
-
     def test_axis_result_all_fields(self):
         r = _valid()
         d = r.to_dict()
@@ -891,12 +776,8 @@ class TestRegressionNewFieldsPreserved:
             assert key in d, f"Missing: {key}"
 
 
-# ═══════════════════════════════════════════════════════════════
-# CORRECTION PASS — ISSUE 1: DEPENDENCY-AWARE SEVERITY
-# ═══════════════════════════════════════════════════════════════
-
 class TestDegradationGroups:
-    """Verify group-aware severity resolution prevents double counting."""
+    """Flags in the same group count once, at the group's max weight."""
 
     def test_cpis_and_single_channel_a_not_double_counted(self):
         """CPIS_NON_PARTICIPANT + SINGLE_CHANNEL_A are both CHANNEL_LOSS.
@@ -905,7 +786,6 @@ class TestDegradationGroups:
         assert abs(sev - 0.5) < 1e-9, f"Expected 0.5, got {sev}"
 
     def test_cpis_alone_equals_cpis(self):
-        """Single flag in group → just that weight."""
         sev = compute_axis_severity(["CPIS_NON_PARTICIPANT"])
         assert abs(sev - 0.5) < 1e-9
 
@@ -915,7 +795,6 @@ class TestDegradationGroups:
         assert abs(sev - 0.4) < 1e-9
 
     def test_different_groups_sum(self):
-        """Flags in different groups should still sum."""
         # CHANNEL_LOSS(max=0.4) + STRUCTURAL_BIAS(0.7) = 1.1
         sev = compute_axis_severity(["SINGLE_CHANNEL_A", "PRODUCER_INVERSION"])
         assert abs(sev - 1.1) < 1e-9
@@ -936,11 +815,10 @@ class TestDegradationGroups:
             "ZERO_BILATERAL_SUPPLIERS",      # CONSTRUCT_AMBIGUITY: 0.6
         ]
         sev = compute_axis_severity(flags)
-        expected = 0.4 + 0.2 + 0.7 + 1.0 + 0.6  # = 2.9
+        expected = 0.4 + 0.2 + 0.7 + 1.0 + 0.6
         assert abs(sev - expected) < 1e-9
 
     def test_group_resolution_in_breakdown(self):
-        """Breakdown should show group_resolution metadata."""
         flags = ["CPIS_NON_PARTICIPANT", "SINGLE_CHANNEL_A"]
         b = compute_axis_severity_breakdown(flags)
         assert "group_resolution" in b
@@ -962,8 +840,6 @@ class TestDegradationGroups:
         """China's real flag pattern should produce LOWER severity
         than naive sum due to CHANNEL_LOSS group dedup."""
         # China Axis 1: CPIS_NON_PARTICIPANT + SINGLE_CHANNEL_A
-        # Old: 0.5 + 0.4 = 0.9
-        # New: max(0.5, 0.4) = 0.5
         flags = ["CPIS_NON_PARTICIPANT", "SINGLE_CHANNEL_A"]
         sev = compute_axis_severity(flags)
         naive_sum = 0.5 + 0.4
@@ -971,12 +847,10 @@ class TestDegradationGroups:
         assert abs(sev - 0.5) < 1e-9
 
 
-# ═══════════════════════════════════════════════════════════════
-# CORRECTION PASS — ISSUE 2: NONLINEAR (EXPONENTIAL) PENALTY
-# ═══════════════════════════════════════════════════════════════
-
 class TestExponentialPenalty:
-    """Verify exponential weight penalty replaces linear."""
+    """Quality weight is max(exp(-alpha * severity), AGGREGATION_MIN_WEIGHT).
+    It replaced a linear penalty, max(1 - 0.5 * severity, 0.1), so some tests
+    check that the exponential is stricter."""
 
     def test_clean_weight_is_one(self):
         """severity=0 → weight = exp(0) = 1.0."""
@@ -990,14 +864,14 @@ class TestExponentialPenalty:
         import math
         from backend.severity import AGGREGATION_ALPHA
         w = max(math.exp(-AGGREGATION_ALPHA * 0.5), 0.1)
-        assert 0.5 < w < 0.6  # tighter than linear's 0.75
+        assert 0.5 < w < 0.6
 
     def test_high_severity_strong_penalty(self):
         """severity=1.0 → weight = exp(-1.2) ≈ 0.301."""
         import math
         from backend.severity import AGGREGATION_ALPHA
         w = max(math.exp(-AGGREGATION_ALPHA * 1.0), 0.1)
-        assert 0.25 < w < 0.35  # much stricter than linear's 0.5
+        assert 0.25 < w < 0.35
 
     def test_extreme_severity_hits_floor(self):
         """severity=3.0 → weight = exp(-3.6) ≈ 0.027 → clamped to 0.1."""
@@ -1005,7 +879,6 @@ class TestExponentialPenalty:
         from backend.severity import AGGREGATION_ALPHA, AGGREGATION_MIN_WEIGHT
         raw_w = math.exp(-AGGREGATION_ALPHA * 3.0)
         assert raw_w < AGGREGATION_MIN_WEIGHT
-        # Verify compute_adjusted_composite applies the floor
         scores = [(0.5, 3.0)]
         adj = compute_adjusted_composite(scores)
         assert adj is not None
@@ -1022,7 +895,6 @@ class TestExponentialPenalty:
         assert exp_w < linear_w, "Exponential should be stricter at midrange"
 
     def test_adjusted_equal_raw_when_clean(self):
-        """All clean axes → adjusted == raw."""
         scores = [(0.3, 0.0)] * 6
         adj = compute_adjusted_composite(scores)
         assert adj is not None
@@ -1033,11 +905,8 @@ class TestExponentialPenalty:
         de-weighted under exponential than under linear."""
         import math
         from backend.severity import AGGREGATION_ALPHA
-        # One clean axis at 0.2, one degraded at 0.9 with severity=1.0
         scores = [(0.2, 0.0), (0.9, 1.0)]
         adj = compute_adjusted_composite(scores)
-        # Linear would give: (0.2*1.0 + 0.9*0.5) / (1.0+0.5) ≈ 0.4333
-        # Exponential: (0.2*1.0 + 0.9*exp(-1.2)) / (1.0+exp(-1.2))
         w_deg = math.exp(-AGGREGATION_ALPHA * 1.0)
         exp_expected = (0.2 * 1.0 + 0.9 * w_deg) / (1.0 + w_deg)
         linear_expected = (0.2 * 1.0 + 0.9 * 0.5) / (1.0 + 0.5)
@@ -1046,47 +915,42 @@ class TestExponentialPenalty:
         assert adj < linear_expected, "Exponential should pull adjusted lower"
 
 
-# ═══════════════════════════════════════════════════════════════
-# CORRECTION PASS — ISSUE 3: DUAL-CONDITION COMPARABILITY GUARD
-# ═══════════════════════════════════════════════════════════════
-
 class TestDualConditionGuard:
-    """Verify dual-condition (ratio + diff) cross-country check."""
+    """A pair is non-comparable if either the severity ratio or the severity
+    difference exceeds its threshold."""
 
     def test_ratio_catches_low_severity_disparity(self):
-        """0.0 vs 0.5 — diff only 0.5 (< 1.5) but ratio ≈ 10.0 (> 3.0).
-        The old diff-only check would miss this."""
+        """0.0 vs 0.5: diff 0.5 < 1.5, but ratio 0.5/0.05 = 10.0 > 3.0.
+        A diff-only check would miss this."""
         violations = check_cross_country_comparability({"US": 0.0, "JP": 0.5})
         assert len(violations) == 1
         assert "RATIO" in violations[0]["trigger"]
 
     def test_diff_catches_high_severity_pair(self):
-        """2.0 vs 3.6 — ratio ≈ 1.76 (< 3.0) but diff = 1.6 (> 1.5).
-        Ratio alone would miss this."""
+        """2.0 vs 3.6: ratio 3.6/2.05 ≈ 1.76 < 3.0, but diff 1.6 > 1.5.
+        A ratio-only check would miss this."""
         violations = check_cross_country_comparability({"US": 2.0, "CN": 3.6})
         assert len(violations) == 1
         assert "DIFF" in violations[0]["trigger"]
 
     def test_both_conditions_trigger(self):
-        """0.0 vs 4.0 — diff=4.0 > 1.5 AND ratio=80.0 > 3.0."""
+        """0.0 vs 4.0: diff 4.0 > 1.5 and ratio 80.0 > 3.0."""
         violations = check_cross_country_comparability({"US": 0.0, "RU": 4.0})
         assert len(violations) == 1
         assert "DIFF" in violations[0]["trigger"]
         assert "RATIO" in violations[0]["trigger"]
 
     def test_neither_condition_triggers(self):
-        """0.5 vs 0.8 — diff=0.3 < 1.5, ratio=0.8/0.55≈1.45 < 3.0."""
+        """0.5 vs 0.8: diff 0.3 < 1.5, ratio 0.8/0.55 ≈ 1.45 < 3.0."""
         violations = check_cross_country_comparability({"US": 0.5, "GB": 0.8})
         assert len(violations) == 0
 
     def test_symmetric_behavior(self):
-        """Order doesn't matter — violations are symmetric."""
         v1 = check_cross_country_comparability({"A": 0.0, "B": 2.0})
         v2 = check_cross_country_comparability({"B": 2.0, "A": 0.0})
         assert len(v1) == len(v2)
 
     def test_violation_includes_ratio_field(self):
-        """Violation dict must include severity_ratio."""
         violations = check_cross_country_comparability({"US": 0.0, "RU": 3.0})
         assert len(violations) == 1
         v = violations[0]
@@ -1095,14 +959,10 @@ class TestDualConditionGuard:
         assert v["severity_ratio"] > 3.0
 
     def test_similar_moderate_severities_no_violation(self):
-        """1.0 vs 1.2 — diff=0.2 < 1.5, ratio=1.2/1.05≈1.14 < 3.0."""
+        """1.0 vs 1.2: diff 0.2 < 1.5, ratio 1.2/1.05 ≈ 1.14 < 3.0."""
         violations = check_cross_country_comparability({"US": 1.0, "GB": 1.2})
         assert len(violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════
-# CORRECTION PASS — ISSUE 4: STRUCTURAL CLASS SYSTEM
-# ═══════════════════════════════════════════════════════════════
 
 class TestStructuralClass:
     """Structural class classification (IMPORTER/BALANCED/PRODUCER)."""
@@ -1150,7 +1010,6 @@ class TestStructuralClass:
         assert sc["n_producer_inverted"] >= 2
 
     def test_structural_class_in_composite(self):
-        """CompositeResult.to_dict() must include structural_class."""
         axes = [_valid(axis_id=i, source="S") for i in range(1, 7)]
         comp = _make_composite(axes)
         d = comp.to_dict()
@@ -1161,7 +1020,6 @@ class TestStructuralClass:
         assert "producer_inverted_axes" in sc
 
     def test_invalid_axes_excluded_from_classification(self):
-        """INVALID axes should not count toward producer inversion."""
         from backend.severity import classify_structural_class
         axes_data = []
         for i in range(1, 7):
@@ -1175,10 +1033,7 @@ class TestStructuralClass:
 
 
 class TestStructuralClassComparability:
-    """Cross-class comparability enforcement."""
-
     def test_producer_vs_importer_violation(self):
-        """PRODUCER vs IMPORTER → W-STRUCTURAL-CLASS-NONCOMPARABLE."""
         from backend.severity import check_structural_class_comparability
         classes = {"US": "PRODUCER", "JP": "IMPORTER"}
         violations = check_structural_class_comparability(classes)
@@ -1186,7 +1041,6 @@ class TestStructuralClassComparability:
         assert violations[0]["warning_code"] == "W-STRUCTURAL-CLASS-NONCOMPARABLE"
 
     def test_same_class_no_violation(self):
-        """PRODUCER vs PRODUCER → no violation."""
         from backend.severity import check_structural_class_comparability
         classes = {"US": "PRODUCER", "CN": "PRODUCER"}
         violations = check_structural_class_comparability(classes)
@@ -1212,51 +1066,38 @@ class TestStructuralClassComparability:
         assert check_structural_class_comparability({"US": "PRODUCER"}) == []
 
 
-# ═════════════════════════════════════════════════════════════
-# METHODOLOGY SPECIFICATION VALIDATION — Data/Structural Separation
-# ═════════════════════════════════════════════════════════════
-
 class TestDataSeveritySeparation:
-    """Validate that structural severity (PRODUCER_INVERSION) does NOT
-    affect aggregation weights, while data reliability severity does.
-
-    This implements the formal requirement from ISI_METHODOLOGY_SPECIFICATION.md
-    Section 1.4: "Structural severity MUST NOT enter the weight function."
-    """
+    """Structural severity (PRODUCER_INVERSION) must not affect aggregation
+    weights; data reliability severity does. See section 1.4 of
+    docs/ISI_METHODOLOGY_SPECIFICATION.md."""
 
     def test_data_severity_excludes_producer_inversion(self):
-        """compute_axis_data_severity excludes PRODUCER_INVERSION."""
         from backend.severity import compute_axis_data_severity
         flags = ["PRODUCER_INVERSION"]
         assert compute_axis_data_severity(flags) == 0.0
 
     def test_total_severity_includes_producer_inversion(self):
-        """compute_axis_severity includes PRODUCER_INVERSION."""
         sev = compute_axis_severity(["PRODUCER_INVERSION"])
         assert sev == 0.7
 
     def test_data_severity_preserves_data_flags(self):
-        """Data reliability flags are fully counted in data severity."""
         from backend.severity import compute_axis_data_severity
         assert compute_axis_data_severity(["SINGLE_CHANNEL_A"]) == 0.4
         assert compute_axis_data_severity(["CPIS_NON_PARTICIPANT"]) == 0.5
         assert compute_axis_data_severity(["SANCTIONS_DISTORTION"]) == 1.0
 
     def test_mixed_flags_data_vs_total(self):
-        """Mixed data + structural flags: data_severity < total_severity."""
         from backend.severity import compute_axis_data_severity
         flags = ["SINGLE_CHANNEL_A", "PRODUCER_INVERSION"]
         total = compute_axis_severity(flags)
         data = compute_axis_data_severity(flags)
-        # SINGLE_CHANNEL_A(0.4) + PRODUCER_INVERSION(0.7) = 1.1 total
-        # But groups: CHANNEL_LOSS(max=0.4) + STRUCTURAL_BIAS(max=0.7)
+        # Different groups, so both count: CHANNEL_LOSS 0.4 + STRUCTURAL_BIAS 0.7.
         assert total == round(0.4 + 0.7, ROUND_PRECISION)
         # Data-only: CHANNEL_LOSS(max=0.4), structural excluded
         assert data == 0.4
         assert data < total
 
     def test_data_severity_group_resolution(self):
-        """Data severity still applies group resolution for data flags."""
         from backend.severity import compute_axis_data_severity
         # CPIS(0.5) and SINGLE_CHANNEL_A(0.4) are in CHANNEL_LOSS group
         flags = ["CPIS_NON_PARTICIPANT", "SINGLE_CHANNEL_A"]
@@ -1264,17 +1105,14 @@ class TestDataSeveritySeparation:
         assert data == 0.5  # max within group, not sum
 
     def test_invalid_axis_data_severity_zero(self):
-        """INVALID_AXIS returns 0.0 for data severity."""
         from backend.severity import compute_axis_data_severity
         assert compute_axis_data_severity(["INVALID_AXIS"]) == 0.0
 
     def test_structural_flags_constant_defined(self):
-        """STRUCTURAL_FLAGS is defined and contains PRODUCER_INVERSION."""
         from backend.severity import STRUCTURAL_FLAGS
         assert "PRODUCER_INVERSION" in STRUCTURAL_FLAGS
 
     def test_axis_result_to_dict_includes_data_severity(self):
-        """AxisResult.to_dict() now includes data_severity field."""
         ar = _valid(
             country="US", axis_id=2, score=0.3, basis="BOTH",
             validity="DEGRADED",
@@ -1283,21 +1121,16 @@ class TestDataSeveritySeparation:
         d = ar.to_dict()
         assert "data_severity" in d
         assert "degradation_severity" in d
-        # Producer inversion → total > data
         assert d["degradation_severity"] > d["data_severity"]
         # data_severity should be 0.0 (only structural flag present)
         assert d["data_severity"] == 0.0
 
     def test_adjusted_composite_uses_data_severity_not_total(self):
-        """The adjusted composite weights axes by data severity ONLY.
-
-        A producer-inverted axis with clean data should get full weight (1.0)
-        in the adjusted composite, because PRODUCER_INVERSION is structural.
-        """
+        """Adjusted weights use data severity only, so a producer-inverted
+        axis with clean data keeps full weight."""
         import math
         from backend.severity import AGGREGATION_ALPHA, AGGREGATION_MIN_WEIGHT
 
-        # Create 5 clean axes + 1 producer-inverted-only axis
         axes = []
         for i in range(1, 6):
             axes.append(_valid(country="US", axis_id=i, score=0.4,
@@ -1308,11 +1141,9 @@ class TestDataSeveritySeparation:
             basis="BOTH", validity="DEGRADED",
             warnings=("W-PRODUCER-INVERSION",),
         )
-        # Axis 6
         axes.append(_valid(country="US", axis_id=6, score=0.4,
                            basis="BOTH", validity="VALID"))
 
-        # Build composite
         axis_dicts = [a.to_dict() for a in axes]
         included_scores_data_sev = []
         for ad in axis_dicts:
@@ -1323,18 +1154,14 @@ class TestDataSeveritySeparation:
 
         adj = compute_adjusted_composite(included_scores_data_sev)
 
-        # With data severity only, the producer-inverted axis has
-        # data_severity=0.0, so its weight = exp(-1.2*0) = 1.0.
-        # All axes get full weight → adjusted == raw
+        # Every axis has data_severity 0.0, so all weights are 1.0 and adjusted == raw.
         raw = sum(s for s, _ in included_scores_data_sev) / len(included_scores_data_sev)
         assert adj == round(raw, ROUND_PRECISION)
 
     def test_adjusted_composite_differs_with_data_degradation(self):
-        """An axis with actual data degradation gets reduced weight."""
         import math
         from backend.severity import AGGREGATION_ALPHA, AGGREGATION_MIN_WEIGHT
 
-        # 5 clean axes at 0.5 + 1 channel-degraded axis at 0.9
         axes = []
         for i in range(1, 6):
             axes.append(_valid(country="JP", axis_id=i, score=0.5,
@@ -1355,19 +1182,14 @@ class TestDataSeveritySeparation:
         raw = sum(s for s, _ in included_scores_data_sev) / len(included_scores_data_sev)
 
         # Axis 6 has SINGLE_CHANNEL_A → data_severity = 0.4 → weight < 1.0
-        # So adjusted composite should differ from raw
         assert adj != round(raw, ROUND_PRECISION)
-        # The degraded axis (0.9) is above raw mean (≈0.567),
-        # so downweighting it should pull adjusted below raw
+        # The degraded axis (0.9) is above the raw mean (≈0.567), so adjusted < raw.
         assert adj < round(raw, ROUND_PRECISION)
 
     def test_producer_only_axis_full_weight_in_composite(self):
-        """A producer-inverted axis with no data issues receives
-        weight = 1.0 in the composite output."""
         import math
         from backend.severity import AGGREGATION_ALPHA
 
-        # All axes clean, axis 2 is producer-inverted but data is fine
         axes = [
             _valid(country="NO", axis_id=1, score=0.3),
             _valid(country="NO", axis_id=2, score=0.05,

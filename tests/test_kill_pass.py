@@ -1,14 +1,7 @@
-"""
-tests.test_kill_pass — ISI FINAL SURGICAL KILL-PASS tests.
+"""Tests that epistemic arbiter verdicts bound the ISI ranking output.
 
-Validates all changes from the kill-pass:
-  1. Arbiter dominance: build_isi_json respects arbiter verdicts.
-  2. Dominant constraint extraction: arbiter identifies bottleneck.
-  3. ARB invariants: check_arbiter_dominance detects violations.
-  4. Module type registry: MODULE_TYPES covers all backend modules.
-  5. Anti-laundering: API axes endpoint carries arbiter envelope.
-  6. Materialize ordering: countries built before ISI ranking.
-  7. Cross-layer coherence: ISI ranking ≤ arbiter bounds.
+Covers ranking and comparability overrides, dominant-constraint selection,
+the ARB invariants, the module type registry and fault isolation.
 """
 
 from __future__ import annotations
@@ -20,10 +13,6 @@ from unittest.mock import patch
 
 import pytest
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TEST DATA HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
 
 EU27 = sorted([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
@@ -43,7 +32,6 @@ def _arbiter_verdict(
     dominant: str | None = None,
     dominant_source: str | None = None,
 ) -> dict[str, Any]:
-    """Build a minimal arbiter verdict dict."""
     return {
         "country": country,
         "final_epistemic_status": status,
@@ -68,15 +56,10 @@ def _arbiter_verdict(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: ARBITER DOMINANCE — build_isi_json
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArbiterDominanceInISI:
     """build_isi_json must respect arbiter verdicts when provided."""
 
     def test_isi_rows_have_arbiter_status_when_verdicts_provided(self):
-        """Every ISI row should have arbiter_status when verdicts are passed."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -97,11 +80,9 @@ class TestArbiterDominanceInISI:
             assert row.get("arbiter_status") is None
 
     def test_arbiter_overrides_ranking_eligible(self):
-        """When arbiter forbids ranking, ISI row must show ranking_eligible=False."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
-        # Override AT: arbiter blocks ranking
         verdicts["AT"] = _arbiter_verdict(
             "AT", status="SUPPRESSED",
             forbidden=["ranking", "comparison", "country_ordering"],
@@ -115,7 +96,6 @@ class TestArbiterDominanceInISI:
         assert rows["AT"]["cross_country_comparable"] is False
 
     def test_arbiter_overrides_comparability(self):
-        """When arbiter forbids comparison, cross_country_comparable must be False."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -131,7 +111,7 @@ class TestArbiterDominanceInISI:
         assert rows["DE"]["cross_country_comparable"] is False
 
     def test_arbiter_blocked_suppresses_ranking(self):
-        """BLOCKED arbiter status → ranking_eligible=False regardless of governance."""
+        """A BLOCKED status sets ranking_eligible=False even when governance allows ranking."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -144,7 +124,6 @@ class TestArbiterDominanceInISI:
         assert rows["FR"]["ranking_eligible"] is False
 
     def test_arbiter_valid_preserves_governance_ranking(self):
-        """VALID arbiter → governance ranking_eligible preserved."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c, status="VALID") for c in EU27}
@@ -152,14 +131,13 @@ class TestArbiterDominanceInISI:
         isi = build_isi_json(_all_scores(), "v1.0", 2024, "2022-2024",
                              country_arbiter_verdicts=verdicts)
 
-        # All countries have uniform 0.5 data → governance should allow ranking
+        # With uniform 0.5 scores, governance should allow ranking.
         rows = {r["country"]: r for r in isi["countries"]}
-        # At least some countries should be ranking eligible (those without inversions)
+        # Countries with inversions can still be excluded, so only require some.
         eligible_count = sum(1 for r in rows.values() if r["ranking_eligible"])
         assert eligible_count > 0
 
     def test_dominant_constraint_propagated_to_isi_rows(self):
-        """ISI rows should carry dominant_constraint from arbiter verdict."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -178,15 +156,10 @@ class TestArbiterDominanceInISI:
         assert rows["AT"]["dominant_constraint_source"] == "runtime_status"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: DOMINANT CONSTRAINT EXTRACTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDominantConstraintExtraction:
     """Arbiter must identify the single dominant binding constraint."""
 
     def test_dominant_constraint_present_in_verdict(self):
-        """adjudicate() must return dominant_constraint fields."""
         from backend.epistemic_arbiter import adjudicate
 
         verdict = adjudicate(country="AT")
@@ -194,10 +167,9 @@ class TestDominantConstraintExtraction:
         assert "dominant_constraint_source" in verdict
 
     def test_dominant_is_most_restrictive_reason(self):
-        """Dominant constraint should come from the most restrictive input."""
         from backend.epistemic_arbiter import adjudicate
 
-        # Runtime failed → should be the dominant constraint (BLOCKED)
+        # A failed pipeline yields BLOCKED, which outranks the governance restriction.
         verdict = adjudicate(
             country="AT",
             runtime_status={
@@ -215,7 +187,6 @@ class TestDominantConstraintExtraction:
         assert verdict["dominant_constraint_source"] == "runtime_status"
 
     def test_dominant_none_when_no_reasons(self):
-        """If no inputs produce reasons, dominant is None."""
         from backend.epistemic_arbiter import adjudicate
 
         verdict = adjudicate(country="AT")
@@ -223,7 +194,6 @@ class TestDominantConstraintExtraction:
         assert verdict["dominant_constraint_source"] is None
 
     def test_dominant_picks_blocked_over_restricted(self):
-        """BLOCKED reason dominates RESTRICTED reason."""
         from backend.epistemic_arbiter import adjudicate
 
         verdict = adjudicate(
@@ -260,13 +230,9 @@ class TestDominantConstraintExtraction:
             },
         )
 
-        # runtime_status is evaluated first → should be dominant
+        # runtime_status is evaluated first, so it wins the tie.
         assert verdict["dominant_constraint_source"] == "runtime_status"
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: ARB INVARIANTS
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestARBInvariants:
     """check_arbiter_dominance must detect all arbiter violations."""
@@ -292,7 +258,7 @@ class TestARBInvariants:
         assert any(v["invariant_id"] == "ARB-001" for v in result["violations"])
 
     def test_arb001_passes_with_valid_status(self):
-        """ARB-001: arbiter_status present → passes."""
+        """ARB-001: a row with arbiter_status passes."""
         from backend.epistemic_invariants import check_arbiter_dominance
 
         rows = [{"country": "AT", "arbiter_status": "VALID", "ranking_eligible": False}]
@@ -319,7 +285,6 @@ class TestARBInvariants:
         verdicts = {"AT": _arbiter_verdict("AT")}
         result = check_arbiter_dominance(rows, country_verdicts=verdicts)
 
-        # Should pass — ranking is not forbidden
         arb002_violations = [v for v in result["violations"] if v["invariant_id"] == "ARB-002"]
         assert len(arb002_violations) == 0
 
@@ -336,7 +301,6 @@ class TestARBInvariants:
         assert any(v["invariant_id"] == "ARB-003" for v in result["violations"])
 
     def test_arb_all_pass_with_valid_data(self):
-        """All ARB checks pass with properly constrained data."""
         from backend.epistemic_invariants import check_arbiter_dominance
 
         rows = [
@@ -353,13 +317,11 @@ class TestARBInvariants:
         assert result["passed"] is True
 
     def test_arb_report_integration(self):
-        """ARB result integrates into build_epistemic_invariant_report."""
         from backend.epistemic_invariants import (
             build_epistemic_invariant_report,
             check_arbiter_dominance,
         )
 
-        # Failing ARB check
         rows = [{"country": "AT"}]  # No arbiter_status
         arb_result = check_arbiter_dominance(rows)
 
@@ -367,10 +329,6 @@ class TestARBInvariants:
         assert report["passed"] is False
         assert any(v["invariant_id"] == "ARB-001" for v in report["violations"])
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: MODULE TYPE REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestModuleTypeRegistry:
     """MODULE_TYPES in constants must cover all backend modules."""
@@ -416,14 +374,13 @@ class TestModuleTypeRegistry:
         assert MODULE_TYPES["snapshot_diff"] == "META"
 
     def test_all_backend_modules_covered(self):
-        """Every .py file in backend/ (except __init__, __pycache__) has a type."""
         from backend.constants import MODULE_TYPES
         backend_dir = Path(__file__).parent.parent / "backend"
         py_files = sorted(
             f.stem for f in backend_dir.glob("*.py")
             if f.stem != "__init__" and not f.stem.startswith("_")
         )
-        # Not all modules need to be in the registry — but core ones must be
+        # Not every module needs a registry entry, but the core ones do.
         core_modules = [
             "enforcement_matrix", "truth_resolver", "epistemic_arbiter",
             "publishability", "governance", "severity", "eligibility",
@@ -433,16 +390,11 @@ class TestModuleTypeRegistry:
             assert mod in MODULE_TYPES, f"Core module {mod} missing from MODULE_TYPES"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: ANTI-LAUNDERING — API AXES ENDPOINT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAPIAntiLaundering:
     """API axes endpoint must include arbiter envelope."""
 
     def test_axes_endpoint_includes_arbiter_fields(self):
         """The /country/{code}/axes response shape must include arbiter."""
-        # Simulate what get_country_axes does
         detail = {
             "country": "AT",
             "country_name": "Austria",
@@ -467,7 +419,7 @@ class TestAPIAntiLaundering:
             ],
         }
 
-        # Replicate the API logic
+        # Mirrors the response built by get_country_axes.
         arbiter = detail.get("arbiter_verdict", {})
         result = {
             "country": detail["country"],
@@ -504,10 +456,6 @@ class TestAPIAntiLaundering:
         assert result["arbiter_forbidden_claims"] == []
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: CROSS-LAYER COHERENCE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCrossLayerCoherence:
     """ISI ranking list must be coherent with per-country arbiter verdicts."""
 
@@ -516,7 +464,6 @@ class TestCrossLayerCoherence:
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
-        # Block 5 countries from ranking
         for c in ["AT", "BE", "BG", "CY", "CZ"]:
             verdicts[c] = _arbiter_verdict(c, status="BLOCKED", forbidden=["ranking", "comparison"])
 
@@ -531,7 +478,6 @@ class TestCrossLayerCoherence:
                 f"{c} should not be comparable (arbiter BLOCKED)"
 
     def test_arbiter_invariants_on_full_isi(self):
-        """ARB invariants should pass on properly built ISI JSON."""
         from backend.export_snapshot import build_isi_json
         from backend.epistemic_invariants import check_arbiter_dominance
 
@@ -543,11 +489,11 @@ class TestCrossLayerCoherence:
         assert result["passed"] is True, f"ARB violations: {result['violations']}"
 
     def test_arbiter_invariants_detect_bypass_on_old_isi(self):
-        """ARB-001 should fail on ISI JSON built WITHOUT arbiter verdicts."""
+        """ARB-001 should fail on ISI JSON built without arbiter verdicts."""
         from backend.export_snapshot import build_isi_json
         from backend.epistemic_invariants import check_arbiter_dominance
 
-        # Build without verdicts → arbiter_status will be None
+        # With no verdicts, every row has arbiter_status=None.
         isi = build_isi_json(_all_scores(), "v1.0", 2024, "2022-2024")
 
         result = check_arbiter_dominance(isi["countries"])
@@ -556,15 +502,10 @@ class TestCrossLayerCoherence:
         assert all(v["invariant_id"] == "ARB-001" for v in result["violations"])
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: ADVERSARIAL — CANNOT RECONSTRUCT STRONGER CLAIMS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAdversarialReconstruction:
     """A competent adversary cannot extract stronger claims from output."""
 
     def test_blocked_country_no_ranking_visible(self):
-        """Blocked country must not have ranking_eligible=True anywhere."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -582,7 +523,6 @@ class TestAdversarialReconstruction:
         assert row["arbiter_status"] == "BLOCKED"
 
     def test_suppressed_country_not_comparable(self):
-        """Suppressed country must have cross_country_comparable=False."""
         from backend.export_snapshot import build_isi_json
 
         verdicts = {c: _arbiter_verdict(c) for c in EU27}
@@ -603,20 +543,15 @@ class TestAdversarialReconstruction:
         from backend.export_snapshot import build_isi_json
         from backend.epistemic_invariants import check_arbiter_dominance
 
-        # Only AT has a verdict
         verdicts = {"AT": _arbiter_verdict("AT")}
         isi = build_isi_json(_all_scores(), "v1.0", 2024, "2022-2024",
                              country_arbiter_verdicts=verdicts)
 
         result = check_arbiter_dominance(isi["countries"])
-        # 26 countries without arbiter_status → 26 violations
+        # Every country except AT lacks arbiter_status.
         arb001 = [v for v in result["violations"] if v["invariant_id"] == "ARB-001"]
         assert len(arb001) == 26
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: VALIDATE_OUTPUT_AGAINST_ARBITER INTEGRATION
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestValidateOutputAgainstArbiter:
     """validate_output_against_arbiter must detect all violation classes."""
@@ -650,15 +585,10 @@ class TestValidateOutputAgainstArbiter:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: MATERIALIZE ORDERING INVARIANT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestMaterializeOrdering:
     """materialize_snapshot must build countries before ISI."""
 
     def test_build_isi_json_accepts_verdicts_kwarg(self):
-        """build_isi_json signature accepts country_arbiter_verdicts."""
         import inspect
         from backend.export_snapshot import build_isi_json
 
@@ -666,7 +596,6 @@ class TestMaterializeOrdering:
         assert "country_arbiter_verdicts" in sig.parameters
 
     def test_build_isi_json_verdicts_default_none(self):
-        """country_arbiter_verdicts defaults to None."""
         import inspect
         from backend.export_snapshot import build_isi_json
 
@@ -675,15 +604,11 @@ class TestMaterializeOrdering:
         assert param.default is None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 10: DETERMINISTIC CONFLICT RIGIDITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDeterministicConflictRigidity:
     """Authority conflict resolution must be path-independent."""
 
     def test_authority_conflicts_deterministic(self):
-        """Same input in different order → same output."""
+        """Reordering the claims must not change the result."""
         from backend.authority_conflicts import detect_authority_conflicts
 
         claims_a = [
@@ -699,8 +624,8 @@ class TestDeterministicConflictRigidity:
         result_b = detect_authority_conflicts(claims_b)
 
         assert result_a["n_conflicts"] == result_b["n_conflicts"]
-        # Conservative bound should be the same regardless of order
-        # For ISI dependency scores, higher = more dependent = more conservative
+        # A higher ISI dependency score is the conservative choice, so the
+        # resolved value should be the max whatever the input order.
         for r in [result_a, result_b]:
             if r["resolutions"]:
                 for res in r["resolutions"]:
@@ -708,7 +633,7 @@ class TestDeterministicConflictRigidity:
                         assert res["resolved_value"] == max(0.6, 0.8)
 
     def test_authority_precedence_deterministic(self):
-        """Precedence scoring is pure function of inputs."""
+        """Precedence scoring is a pure function of its inputs."""
         from backend.authority_precedence import resolve_authority_precedence
 
         claims = [
@@ -727,15 +652,10 @@ class TestDeterministicConflictRigidity:
         assert result1["winning_value"] == result2["winning_value"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 11: FAULT ISOLATION GRAPH-BOUND
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestFaultIsolationGraphBound:
     """Fault isolation must respect the dependency graph."""
 
     def test_single_axis_failure_stays_local(self):
-        """Failure in one axis should not escalate to GLOBAL."""
         from backend.epistemic_fault_isolation import compute_fault_isolation
 
         result = compute_fault_isolation(
@@ -746,18 +666,17 @@ class TestFaultIsolationGraphBound:
         assert result.containment_level != "GLOBAL"
 
     def test_four_axis_failures_escalate_to_global(self):
-        """≥4 axis failures should escalate to GLOBAL (FI-008)."""
+        """Four or more axis failures escalate to GLOBAL (FI-008)."""
         from backend.epistemic_fault_isolation import compute_fault_isolation
 
         result = compute_fault_isolation(
             country="AT",
-            axis_failures={1, 2, 3, 4},  # 4 axes failed
+            axis_failures={1, 2, 3, 4},
         )
 
         assert result.containment_level == "GLOBAL"
 
     def test_three_axis_failures_not_global(self):
-        """3 axis failures should NOT escalate to GLOBAL."""
         from backend.epistemic_fault_isolation import compute_fault_isolation
 
         result = compute_fault_isolation(

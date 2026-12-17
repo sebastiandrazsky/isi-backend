@@ -1,32 +1,18 @@
 #!/usr/bin/env python3
-"""
-export_snapshot.py — ISI Snapshot Materializer (v2)
+"""Write an immutable ISI snapshot to backend/snapshots/{methodology}/{year}/.
 
-Parameterized exporter that reads year-specific CSVs, computes per-country
-hashes, and writes an atomic, immutable snapshot to:
-
-    backend/snapshots/{methodology}/{year}/
-
-This replaces the monolithic export_isi_backend_v01.py (now quarantined in _archive/).
-The old exporter is not used for new snapshot production.
+This replaces _archive/export_isi_backend_v01.py, which is no longer used
+for new snapshots.
 
 Usage:
     python -m backend.export_snapshot --year 2024 --methodology v1.0
     python -m backend.export_snapshot --year 2024 --methodology v1.0 --force
 
-Protocol:
-    1. Write to .tmp_{methodology}_{year}_{uuid}/
-    2. Verify all hashes.
-    3. Write HASH_SUMMARY.json (last file).
-    4. Atomic os.rename() to final directory.
-    5. Set files read-only (chmod 0o444).
-
-Hard constraints:
-    - All floats rounded via ROUND_PRECISION.
-    - All JSON written with sort_keys=True.
-    - All sorting includes deterministic tie-breaker.
-    - If snapshot directory already exists → abort (freeze policy).
-    - If any hash mismatch → abort.
+Files are written to a temp directory, verified, moved into place with one
+os.rename() and made read-only. The run aborts on any hash mismatch, and
+on an existing snapshot unless --force is given. Floats are rounded to
+ROUND_PRECISION, JSON is written with sort_keys=True and every sort has a
+deterministic tie-breaker.
 """
 
 from __future__ import annotations
@@ -101,30 +87,17 @@ from backend.signing import (
     sign_snapshot_hash,
 )
 
-# ═══════════════════════════════════════════════════════════════════════════
-# VERSION LOCKING — embedded in every export for reproducibility
-# ═══════════════════════════════════════════════════════════════════════════
-
+# Recorded in each country file's version_info for reproducibility.
 PIPELINE_VERSION = "2.0.0"
 TRUTH_LOGIC_VERSION = "1.0.0"
 ENFORCEMENT_VERSION = "1.0.0"
-
-# ---------------------------------------------------------------------------
-# Project paths
-# ---------------------------------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_ROOT = PROJECT_ROOT / "data" / "processed"
 SNAPSHOTS_ROOT = PROJECT_ROOT / "backend" / "snapshots"
 
-# ---------------------------------------------------------------------------
-# Axis registry — maps axis number to CSV metadata
-#
-# For v2 snapshots, we only need the final score CSV per axis.
-# The full AXIS_REGISTRY with channel/audit detail remains in the
-# legacy exporter for backend/v01/ backward compatibility.
-# ---------------------------------------------------------------------------
-
+# Only the final score CSV per axis is needed here. Channel and audit
+# detail stays in the archived v01 exporter.
 AXIS_SCORE_FILES: dict[int, dict[str, str]] = {
     1: {
         "slug": "financial",
@@ -171,18 +144,13 @@ AXIS_SCORE_FILES: dict[int, dict[str, str]] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def fatal(msg: str) -> None:
-    """Print error and exit."""
     print(f"FATAL: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
 def read_csv(filepath: Path) -> list[dict[str, str]]:
-    """Read a CSV file. Returns list of dicts. Hard-fails if file missing."""
+    """Return the rows as dicts. Exits if the file is missing."""
     if not filepath.is_file():
         fatal(f"File not found: {filepath}")
     with open(filepath, newline="", encoding="utf-8") as fh:
@@ -190,24 +158,24 @@ def read_csv(filepath: Path) -> list[dict[str, str]]:
 
 
 def parse_float(val: str, context: str) -> float:
-    """Parse a string to float. Hard-fail on bad values."""
+    """Parse a float, exiting on non-numeric, NaN or Inf values."""
     try:
         f = float(val)
     except (ValueError, TypeError):
         fatal(f"Non-numeric value '{val}' in {context}")
     if math.isnan(f) or math.isinf(f):
         fatal(f"NaN/Inf value in {context}")
-    # Reject negative zero — causes JSON non-determinism
+    # -0.0 serializes differently from 0.0 and would break determinism.
     if f == 0.0 and math.copysign(1.0, f) < 0:
-        f = 0.0  # Normalize -0.0 → 0.0
+        f = 0.0
     return f
 
 
 def write_canonical_json(filepath: Path, data: object) -> None:
     """Write JSON in canonical form: sort_keys=True, UTF-8, trailing newline.
 
-    This is NOT atomic by itself — the atomic protocol wraps this
-    via the temp-dir → rename dance in materialize_snapshot().
+    Not atomic on its own. materialize_snapshot() gets atomicity from the
+    temp-dir rename.
     """
     filepath.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True)
@@ -217,7 +185,6 @@ def write_canonical_json(filepath: Path, data: object) -> None:
 
 
 def sha256_file(filepath: Path) -> str:
-    """Compute SHA-256 hex digest of a file."""
     h = hashlib.sha256()
     with open(filepath, "rb") as fh:
         while True:
@@ -228,14 +195,10 @@ def sha256_file(filepath: Path) -> str:
     return h.hexdigest()
 
 
-# ---------------------------------------------------------------------------
-# Data loading
-# ---------------------------------------------------------------------------
-
 def load_axis_scores(axis_num: int, year: int) -> dict[str, float]:
-    """Load final scores for one axis from CSV.
+    """Load final scores for one axis as {country_code: rounded_score}.
 
-    Returns {country_code: rounded_score}.
+    Exits unless every EU-27 country appears exactly once with a score in [0, 1].
     """
     spec = AXIS_SCORE_FILES[axis_num]
     filename = spec["final_file"].format(year=year)
@@ -269,10 +232,6 @@ def load_axis_scores(axis_num: int, year: int) -> dict[str, float]:
     return scores
 
 
-# ---------------------------------------------------------------------------
-# Snapshot building
-# ---------------------------------------------------------------------------
-
 def build_isi_json(
     all_scores: dict[int, dict[str, float]],
     methodology_version: str,
@@ -282,9 +241,9 @@ def build_isi_json(
 ) -> dict:
     """Build isi.json: composite scores for all 27 countries.
 
-    Response shape matches existing backend/v01/isi.json exactly,
-    with added per-country governance_tier and ranking_eligible
-    fields (TASK 2/10 hardening).
+    Same shape as backend/v01/isi.json plus per-country governance fields.
+    When country_arbiter_verdicts is given, ranking_eligible and
+    cross_country_comparable are narrowed by the arbiter.
     """
     rows = []
     for country in EU27_SORTED:
@@ -304,10 +263,8 @@ def build_isi_json(
         else:
             composite = None
 
-        # ── Per-country governance annotation (TASK 2/10) ──
-        # Compute lightweight governance tier so the ranking list
-        # is NOT undifferentiated. Full governance detail remains
-        # in /country/{code}.
+        # A lightweight governance tier so ranking rows are not all treated
+        # alike. Full governance detail is in /country/{code}.
         producer_info = PRODUCER_INVERSION_REGISTRY.get(country, None)
         inverted_axes = producer_info["inverted_axes"] if producer_info else []
         axis_results_for_gov: list[dict[str, Any]] = []
@@ -322,7 +279,6 @@ def build_isi_json(
                 "is_proxy": axis_num == LOGISTICS_AXIS_ID,
                 "validity": "VALID" if has_data else "INVALID",
             })
-        # Severity for governance assessment
         gov_sev_total = sum(
             compute_axis_severity(ar["data_quality_flags"])
             for ar in axis_results_for_gov
@@ -346,15 +302,12 @@ def build_isi_json(
         row["isi_composite"] = composite
         row["classification"] = classify(composite, methodology_version) if composite is not None else None
         row["complete"] = complete
-        # ── Governance fields propagated into ranking list ──
-        # If arbiter verdicts are available, use arbiter-constrained values.
-        # The arbiter is the SINGLE FINAL AUTHORITY — raw governance
-        # may be more permissive than what the arbiter allows.
+        # The arbiter has the final say. Raw governance can be more
+        # permissive than the arbiter allows.
         arbiter = (country_arbiter_verdicts or {}).get(country)
         if arbiter is not None:
             arbiter_forbidden = set(arbiter.get("final_forbidden_claims", []))
             arbiter_status = arbiter.get("final_epistemic_status", "VALID")
-            # Arbiter overrides: if arbiter forbids ranking, country is not ranking-eligible
             arbiter_ranking_eligible = (
                 gov["ranking_eligible"]
                 and "ranking" not in arbiter_forbidden
@@ -372,13 +325,11 @@ def build_isi_json(
             row["dominant_constraint"] = arbiter.get("dominant_constraint")
             row["dominant_constraint_source"] = arbiter.get("dominant_constraint_source")
         else:
-            # Fallback: raw governance (backward-compatible for tests
-            # that call build_isi_json without arbiter verdicts)
+            # Raw governance, for callers (tests) that pass no arbiter verdicts.
             row["governance_tier"] = gov["governance_tier"]
             row["ranking_eligible"] = gov["ranking_eligible"]
             row["cross_country_comparable"] = gov["cross_country_comparable"]
             row["arbiter_status"] = None
-        # ── Layer 3: decision usability class for ISI ranking context ──
         try:
             usability = classify_decision_usability(
                 country=country, governance_result=gov,
@@ -392,7 +343,7 @@ def build_isi_json(
             row["policy_usability_class"] = "NOT_ASSESSED"
         rows.append(row)
 
-    # Sort: descending by composite, tie-break alphabetical by country (D-2 fix)
+    # Descending composite, incomplete rows last, ties broken by country code.
     rows.sort(key=lambda x: (-(x["isi_composite"] if x["isi_composite"] is not None else -1.0), x["country"]))
 
     vals = [r["isi_composite"] for r in rows if r["isi_composite"] is not None]
@@ -425,11 +376,7 @@ def build_isi_json(
 
 
 def _get_external_validation_status() -> dict[str, Any]:
-    """Return summary of external validation framework status for ISI JSON.
-
-    Wraps external_validation.get_external_validation_status() with
-    graceful error handling.
-    """
+    """Return external validation status, or a NOT_AVAILABLE stub on error."""
     try:
         from backend.external_validation import get_external_validation_status
         return get_external_validation_status()
@@ -449,16 +396,10 @@ def build_country_json(
 ) -> dict:
     """Build per-country detail JSON.
 
-    TRUTHFULNESS REQUIREMENT: Every country JSON MUST include:
-    - Per-axis confidence assessments
-    - Country governance tier
-    - Structural limitations
-    - Ranking/comparison eligibility
-    - Producer-inversion status
-    - Logistics coverage status
-
-    No export path may produce a "clean-looking" result that omits
-    critical governance metadata.
+    Every country JSON must include per-axis confidence, governance tier,
+    structural limitations, ranking and comparison eligibility,
+    producer-inversion status and logistics coverage, so no export looks
+    cleaner than its governance metadata allows.
     """
     name = COUNTRY_NAMES.get(country, country)
     axes_detail = []
@@ -466,7 +407,6 @@ def build_country_json(
     axes_with_data = 0
     axis_severity_tuples: list[tuple[int, str, float]] = []
 
-    # Check producer inversion from registry
     producer_info = PRODUCER_INVERSION_REGISTRY.get(country, None)
     inverted_axes = producer_info["inverted_axes"] if producer_info else []
 
@@ -474,7 +414,6 @@ def build_country_json(
         slug = AXIS_SCORE_FILES[axis_num]["slug"]
         score = all_scores.get(axis_num, {}).get(country)
 
-        # Build data quality flags for this axis in export context
         flags: list[str] = []
         if axis_num in inverted_axes:
             flags.append("PRODUCER_INVERSION")
@@ -482,7 +421,6 @@ def build_country_json(
         has_data = score is not None
         is_proxy = False  # v2 snapshots don't have proxy detection yet
 
-        # Axis confidence assessment
         confidence = assess_axis_confidence(
             axis_id=axis_num,
             data_quality_flags=flags,
@@ -504,7 +442,6 @@ def build_country_json(
             score_sum += score
             axes_with_data += 1
 
-            # Compute severity for governance
             sev = compute_axis_severity(flags)
             axis_severity_tuples.append((axis_num, slug, sev))
             axis_entry["degradation_severity"] = sev
@@ -523,7 +460,6 @@ def build_country_json(
     else:
         composite = None
 
-    # Country-level severity and governance
     country_sev = compute_country_severity(axis_severity_tuples)
     strict_tier = assign_comparability_tier(country_sev["total_severity"])
 
@@ -534,38 +470,30 @@ def build_country_json(
         strict_comparability_tier=strict_tier,
     )
 
-    # ── Compute layers in dependency order ──
-    # Layer 2+3: falsification and decision usability
+    # Layers run in dependency order; later ones consume earlier results.
     falsification = _compute_country_falsification(country, governance)
     decision_usability = _compute_decision_usability(country, governance)
 
-    # Layer 4: external validation — empirical grounding
     external_validation = _compute_external_validation(country, all_scores)
 
-    # Layer 4a: construct enforcement — requires readiness matrix + alignment
     construct_enforcement_result = _compute_construct_enforcement(
         country, external_validation,
     )
 
-    # Layer 4b: benchmark mapping audit — per-benchmark mapping validity
     mapping_audit_results = _compute_mapping_audit()
 
-    # Layer 4c: alignment sensitivity — robustness of alignment
     sensitivity_result = _compute_alignment_sensitivity(
         country, all_scores, external_validation,
     )
 
-    # Layer 4d: empirical alignment classification
     empirical_alignment = _compute_empirical_alignment(external_validation)
 
-    # Layer 5: invariant assessment — structural integrity
     invariant_result = _compute_invariants(
         country, all_scores, governance, external_validation,
         decision_usability, construct_enforcement_result,
         mapping_audit_results, sensitivity_result,
     )
 
-    # Layer 6: failure visibility — anti-bullshit layer (needs ALL upstream data)
     failure_visibility = _compute_failure_visibility(
         country, governance, decision_usability,
         construct_enforcement_result, external_validation,
@@ -573,7 +501,6 @@ def build_country_json(
         invariant_result,
     )
 
-    # Layer 7: reality conflicts — structural contradiction layer
     reality_conflicts = _compute_reality_conflicts(
         country, governance,
         alignment=external_validation,
@@ -581,7 +508,6 @@ def build_country_json(
         empirical_alignment=empirical_alignment,
     )
 
-    # ── Enforcement Matrix — flags must have consequences ──
     enforcement_state = {
         "governance": governance,
         "decision_usability": decision_usability,
@@ -594,16 +520,13 @@ def build_country_json(
     }
     enforcement_result = apply_enforcement(enforcement_state)
 
-    # ── Truth Resolver — single authoritative source ──
     truth_result = resolve_truth(enforcement_state, enforcement_result)
 
-    # Apply truth-resolved values to output
     enforced_composite = composite
     if truth_result["final_composite_suppressed"]:
         enforced_composite = None
 
-    # ── Runtime Status (Section 4) ──
-    # Detect degraded layers (layers that caught their own errors)
+    # A layer is degraded when it caught its own error and returned a stub.
     degraded_layers: list[str] = []
     for layer_key in [
         "falsification", "decision_usability", "external_validation",
@@ -612,7 +535,7 @@ def build_country_json(
     ]:
         block = locals().get(layer_key) or {}
         if isinstance(block, dict):
-            # Check renamed local vars
+            # These layers are held in locals with different names.
             if layer_key == "construct_enforcement":
                 block = construct_enforcement_result
             elif layer_key == "alignment_sensitivity":
@@ -632,15 +555,10 @@ def build_country_json(
         ),
     }
 
-    # ── Publishability Assessment ──
     publishability_result = _compute_publishability(country, truth_result)
 
-    # ── Pre-Arbiter Narrowing Disclosure ──
-    # TRANSFORM modules that ran before the arbiter may have narrowed
-    # the epistemic possibility space (e.g., governance downgraded tier,
-    # failure_visibility computed NO_TRUST, reality_conflicts flagged
-    # CRITICAL contradictions). The arbiter must see this narrowing
-    # explicitly so it can never be silently bypassed.
+    # Modules that ran before the arbiter may already have narrowed the
+    # outcome. Disclose that so the arbiter cannot be bypassed silently.
     pre_arbiter_narrowing = _compute_pre_arbiter_narrowing(
         governance=governance,
         failure_visibility=failure_visibility,
@@ -650,9 +568,6 @@ def build_country_json(
         decision_usability=decision_usability,
     )
 
-    # ── Epistemic Arbiter — SINGLE FINAL AUTHORITY ──
-    # The arbiter takes ALL upstream results and produces a single,
-    # binding epistemic verdict. ALL exports must respect this.
     arbiter_verdict = _compute_arbiter_verdict(
         country=country,
         runtime_status=runtime_status,
@@ -665,7 +580,6 @@ def build_country_json(
         pre_arbiter_narrowing=pre_arbiter_narrowing,
     )
 
-    # ── Version Locking (Section 5) ──
     version_info: dict[str, str] = {
         "methodology_version": methodology_version,
         "pipeline_version": PIPELINE_VERSION,
@@ -673,8 +587,7 @@ def build_country_json(
         "enforcement_version": ENFORCEMENT_VERSION,
     }
 
-    # ── Safe Mode Export (Section 7) ──
-    # Safe mode now derives from the arbiter verdict, not duplicated logic.
+    # Safe mode follows the arbiter verdict instead of repeating its logic.
     arbiter_status = arbiter_verdict.get("final_epistemic_status", "VALID")
     arbiter_forbidden = set(arbiter_verdict.get("final_forbidden_claims", []))
     safe_mode_warnings: list[str] = list(
@@ -682,7 +595,6 @@ def build_country_json(
     )
     safe_mode_ranking_hidden = False
 
-    # Arbiter-driven ranking suppression
     if "ranking" in arbiter_forbidden or "country_ordering" in arbiter_forbidden:
         safe_mode_ranking_hidden = True
         safe_mode_warnings.append(
@@ -690,7 +602,7 @@ def build_country_json(
             f"Epistemic authority has determined ranking claims are not defensible."
         )
 
-    # Fallback: also check truth_result for backward compatibility
+    # Also check truth_result, for backward compatibility.
     final_tier = truth_result.get("final_governance_tier", "NON_COMPARABLE")
     if final_tier in ("LOW_CONFIDENCE", "NON_COMPARABLE") and not safe_mode_ranking_hidden:
         safe_mode_ranking_hidden = True
@@ -717,7 +629,7 @@ def build_country_json(
             "Data in this snapshot should not be used for decision-making."
         )
 
-    # Deduplicate warnings
+    # Drop duplicate warnings, keeping first-seen order.
     safe_mode_warnings = list(dict.fromkeys(safe_mode_warnings))
 
     safe_mode: dict[str, Any] = {
@@ -762,11 +674,7 @@ def _compute_country_falsification(
     country: str,
     governance: dict[str, Any],
 ) -> dict[str, Any]:
-    """Compute falsification assessment for a country's governance output.
-
-    Wraps backend.falsification.assess_country_falsification with
-    graceful error handling for export context.
-    """
+    """Run assess_country_falsification, returning a NOT_ASSESSED stub on error."""
     try:
         return assess_country_falsification(country, governance)
     except Exception:
@@ -781,11 +689,7 @@ def _compute_decision_usability(
     country: str,
     governance: dict[str, Any],
 ) -> dict[str, Any]:
-    """Compute decision usability classification for export context.
-
-    Wraps backend.eligibility.classify_decision_usability with
-    graceful error handling.
-    """
+    """Run classify_decision_usability, returning a NOT_ASSESSED stub on error."""
     try:
         return classify_decision_usability(
             country=country,
@@ -804,10 +708,7 @@ def _compute_external_validation(
     all_scores: dict[int, dict[str, float]],
     external_data: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
-    """Compute external validation block for a country's export JSON.
-
-    Wraps backend.external_validation.build_external_validation_block with
-    graceful error handling.
+    """Run build_external_validation_block, returning a NOT_ASSESSED stub on error.
 
     Args:
         country: ISO-2 code.
@@ -846,15 +747,10 @@ def _compute_failure_visibility(
     mapping_audit_results: dict[str, dict[str, Any]] | None = None,
     invariant_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute failure visibility block for a country's export JSON.
+    """Run build_visibility_block, returning an UNKNOWN-trust stub on error.
 
-    Wraps backend.failure_visibility.build_visibility_block with
-    graceful error handling.
-
-    This is the anti-bullshit layer — every exported country JSON
-    MUST include embedded limitation data. ALL upstream layer results
-    are passed through so the visibility block can surface every
-    known limitation.
+    Every exported country JSON must embed its known limitations, so all
+    upstream layer results are passed through for the block to surface.
     """
     try:
         return build_visibility_block(
@@ -893,14 +789,10 @@ def _compute_reality_conflicts(
     decision_usability: dict[str, Any] | None = None,
     empirical_alignment: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute reality conflicts block for a country's export JSON.
+    """Run detect_reality_conflicts, returning an empty UNVERIFIED stub on error.
 
-    Wraps backend.reality_conflicts.detect_reality_conflicts with
-    graceful error handling.
-
-    Reality conflicts are STRUCTURAL entries — not flags, not logs.
-    They surface when ISI's internal classification contradicts
-    external evidence.
+    Reality conflicts are structural entries, not flags or logs. They appear
+    when ISI's internal classification contradicts external evidence.
     """
     try:
         return detect_reality_conflicts(
@@ -931,11 +823,10 @@ def _compute_construct_enforcement(
     country: str,
     external_validation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute construct enforcement for a country's export JSON.
+    """Run enforce_all_axes on the country's readiness matrix.
 
-    Wraps backend.construct_enforcement.enforce_all_axes with
-    graceful error handling. Requires readiness matrix and optional
-    alignment data from external_validation.
+    Per-axis alignment comes from external_validation when present. On error
+    returns a stub with composite_producible=False.
 
     Args:
         country: ISO-2 code.
@@ -944,7 +835,6 @@ def _compute_construct_enforcement(
     try:
         readiness_matrix = build_axis_readiness_matrix(country)
 
-        # Extract per-axis alignment classes from external_validation
         axis_alignment_map: dict[int, str] | None = None
         if external_validation and "per_axis_summary" in external_validation:
             axis_alignment_map = {}
@@ -970,10 +860,9 @@ def _compute_construct_enforcement(
 
 
 def _compute_mapping_audit() -> dict[str, dict[str, Any]]:
-    """Compute benchmark mapping audit results for export.
+    """Return the benchmark mapping audit registry, or {} on error.
 
-    Returns the full mapping audit registry so downstream layers
-    (failure_visibility, invariants) can check mapping validity.
+    failure_visibility and invariants use it to check mapping validity.
     """
     try:
         return get_mapping_audit_registry()
@@ -986,10 +875,7 @@ def _compute_alignment_sensitivity(
     all_scores: dict[int, dict[str, float]],
     external_validation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute alignment sensitivity for a country's export JSON.
-
-    Wraps backend.alignment_sensitivity.run_alignment_sensitivity with
-    graceful error handling.
+    """Call run_alignment_sensitivity, returning a NOT_ASSESSED stub on error.
 
     Args:
         country: ISO-2 code.
@@ -1025,14 +911,7 @@ def _compute_alignment_sensitivity(
 def _compute_empirical_alignment(
     external_validation: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Compute empirical alignment classification for export.
-
-    Wraps backend.eligibility.classify_empirical_alignment with
-    graceful error handling.
-
-    Args:
-        external_validation: External validation block.
-    """
+    """Run classify_empirical_alignment, returning None on error."""
     try:
         return classify_empirical_alignment(external_validation)
     except Exception:
@@ -1049,21 +928,13 @@ def _compute_invariants(
     mapping_audit_results: dict[str, dict[str, Any]] | None = None,
     sensitivity_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute invariant assessment for a country's export JSON.
+    """Run assess_country_invariants with every upstream result available.
 
-    Wraps backend.invariants.assess_country_invariants with
-    graceful error handling. Passes ALL available upstream data
-    so invariant checks are comprehensive.
+    On error returns a stub with no violations and an error message.
 
     Args:
         country: ISO-2 code.
         all_scores: {axis_id: {country: score}} for all axes.
-        governance: Governance result.
-        external_validation: External validation block.
-        decision_usability: Decision usability result.
-        construct_enforcement: Construct enforcement result.
-        mapping_audit_results: Benchmark mapping audit results.
-        sensitivity_result: Alignment sensitivity result.
     """
     try:
         axis_scores: dict[int, float | None] = {}
@@ -1102,10 +973,7 @@ def _compute_publishability(
     country: str,
     truth_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute publishability assessment for a country's export JSON.
-
-    Wraps backend.publishability.assess_publishability with
-    graceful error handling.
+    """Run assess_publishability, returning NOT_PUBLISHABLE on error.
 
     Args:
         country: ISO-2 code.
@@ -1138,21 +1006,15 @@ def _compute_pre_arbiter_narrowing(
     sensitivity_result: dict[str, Any] | None = None,
     decision_usability: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
-    """Detect pre-arbiter narrowing from TRANSFORM modules.
+    """List the ways TRANSFORM modules narrowed the arbiter's input.
 
-    TRANSFORM modules run before the arbiter and can silently narrow
-    the epistemic possibility space (e.g., governance downgrades tier,
-    failure_visibility computes NO_TRUST). This function makes ALL such
-    narrowing explicit so the arbiter can never be bypassed by hidden
-    upstream authority.
-
-    Returns a list of narrowing disclosures. An empty list means no
-    TRANSFORM module narrowed the input space — the arbiter receives
-    a full, unconstrained epistemic field.
+    Modules that run before the arbiter can narrow its options, for example
+    when governance downgrades the tier or failure_visibility reports
+    NO_TRUST. Each case becomes an explicit disclosure so upstream modules
+    cannot bypass the arbiter. An empty list means nothing was narrowed.
     """
     narrowing: list[dict[str, str]] = []
 
-    # Governance tier narrowing
     if governance is not None:
         gov_tier = governance.get("governance_tier", "FULLY_COMPARABLE")
         if gov_tier != "FULLY_COMPARABLE":
@@ -1166,7 +1028,6 @@ def _compute_pre_arbiter_narrowing(
                 ),
             })
 
-    # Failure visibility trust degradation
     if failure_visibility is not None:
         trust_level = failure_visibility.get(
             "trust_level",
@@ -1183,7 +1044,6 @@ def _compute_pre_arbiter_narrowing(
                 ),
             })
 
-    # Reality conflicts critical narrowing
     if reality_conflicts is not None:
         if reality_conflicts.get("has_critical", False):
             n_conflicts = reality_conflicts.get("n_conflicts", 0)
@@ -1196,7 +1056,6 @@ def _compute_pre_arbiter_narrowing(
                 ),
             })
 
-    # Construct enforcement failures
     if construct_enforcement is not None:
         n_failures = construct_enforcement.get("n_failures", 0)
         if n_failures > 0:
@@ -1209,7 +1068,6 @@ def _compute_pre_arbiter_narrowing(
                 ),
             })
 
-    # Alignment sensitivity instability
     if sensitivity_result is not None:
         is_unstable = sensitivity_result.get("is_unstable", False)
         if is_unstable:
@@ -1223,7 +1081,6 @@ def _compute_pre_arbiter_narrowing(
                 ),
             })
 
-    # Decision usability downgrade
     if decision_usability is not None:
         usability_class = decision_usability.get(
             "usability_class",
@@ -1256,24 +1113,17 @@ def _compute_arbiter_verdict(
 ) -> dict[str, Any]:
     """Compute the final epistemic arbiter verdict for a country.
 
-    The arbiter is the SINGLE FINAL AUTHORITY over all outward-facing
-    epistemic state. It consumes all upstream results and produces
-    a binding verdict that safe_mode and all consumers must respect.
+    The arbiter has the final say over all outward-facing epistemic state,
+    and safe_mode and every consumer must follow its verdict. If the arbiter
+    fails, the result is a BLOCKED verdict that forbids every claim.
 
     Args:
-        country: ISO-2 code.
-        runtime_status: Pipeline runtime status.
         truth_result: Output of resolve_truth().
-        governance: Governance assessment result.
-        failure_visibility: Failure visibility result.
-        invariant_result: Invariant assessment result.
-        reality_conflicts: Reality conflict detection result.
-        publishability_result: Publishability assessment result.
-        pre_arbiter_narrowing: Narrowing disclosures from TRANSFORM modules.
+        pre_arbiter_narrowing: Output of _compute_pre_arbiter_narrowing().
 
     Returns:
-        Arbiter verdict dict with final epistemic status, bounds,
-        allowed/forbidden claims, and reasoning.
+        Verdict dict with final epistemic status, bounds, allowed and
+        forbidden claims, and reasoning.
     """
     try:
         return arbiter_adjudicate(
@@ -1335,7 +1185,6 @@ def build_axis_json(
     for country in EU27_SORTED:
         score = scores.get(country)
 
-        # Determine flags for this country+axis
         flags: list[str] = []
         producer_info = PRODUCER_INVERSION_REGISTRY.get(country, None)
         if producer_info and axis_num in producer_info.get("inverted_axes", []):
@@ -1364,7 +1213,7 @@ def build_axis_json(
             entry["data_quality_flags"] = ["INVALID_AXIS"]
         countries.append(entry)
 
-    # Sort by score descending, tie-break alphabetical by country (D-2 fix)
+    # Descending score, missing scores last, ties broken by country code.
     countries.sort(key=lambda x: (-(x["score"] if x["score"] is not None else -1.0), x["country"]))
 
     vals = [c["score"] for c in countries if c["score"] is not None]
@@ -1384,10 +1233,6 @@ def build_axis_json(
     }
 
 
-# ---------------------------------------------------------------------------
-# Hash computation
-# ---------------------------------------------------------------------------
-
 def compute_all_hashes(
     all_scores: dict[int, dict[str, float]],
     methodology_version: str,
@@ -1402,7 +1247,6 @@ def compute_all_hashes(
     country_hashes: dict[str, str] = {}
 
     for country in EU27_SORTED:
-        # Build axis_scores dict keyed by slug
         axis_scores_by_slug: dict[str, float] = {}
         for axis_num in range(1, NUM_AXES + 1):
             slug = AXIS_SCORE_FILES[axis_num]["slug"]
@@ -1413,7 +1257,7 @@ def compute_all_hashes(
         if len(axis_scores_by_slug) != NUM_AXES:
             fatal(f"Country {country}: incomplete axis scores ({len(axis_scores_by_slug)}/{NUM_AXES})")
 
-        # Compute composite (already rounded in all_scores)
+        # Axis scores in all_scores are already rounded.
         isi_axes = {}
         for axis_num in range(1, NUM_AXES + 1):
             key = ISI_AXIS_KEYS[axis_num - 1]
@@ -1437,15 +1281,11 @@ def compute_all_hashes(
     return country_hashes, snapshot_hash
 
 
-# ---------------------------------------------------------------------------
-# MANIFEST generation
-# ---------------------------------------------------------------------------
-
 def generate_manifest(snapshot_dir: Path) -> dict:
     """Generate MANIFEST.json for a snapshot directory.
 
-    Computes SHA-256 for every JSON file in the snapshot (excluding MANIFEST.json
-    and HASH_SUMMARY.json themselves).
+    Records SHA-256 and size for every JSON file except MANIFEST.json,
+    HASH_SUMMARY.json and the signature file.
     """
     files = []
     for filepath in sorted(snapshot_dir.rglob("*.json")):
@@ -1466,10 +1306,6 @@ def generate_manifest(snapshot_dir: Path) -> dict:
         "files": files,
     }
 
-
-# ---------------------------------------------------------------------------
-# Filesystem protection
-# ---------------------------------------------------------------------------
 
 def make_readonly(directory: Path) -> None:
     """Remove write permissions from all files in a snapshot directory."""
@@ -1503,10 +1339,6 @@ def cleanup_partial_snapshots() -> int:
     return removed
 
 
-# ---------------------------------------------------------------------------
-# Main materialization
-# ---------------------------------------------------------------------------
-
 def materialize_snapshot(
     year: int,
     methodology_version: str,
@@ -1514,19 +1346,11 @@ def materialize_snapshot(
     force: bool = False,
     no_sign: bool = False,
 ) -> Path:
-    """Materialize a complete snapshot atomically.
+    """Materialize a complete snapshot atomically and return its directory.
 
-    1. Load methodology from registry.
-    2. Load all axis scores from CSVs.
-    3. Compute hashes.
-    4. Write to temp directory.
-    5. Verify.
-    6. Atomic rename to final location.
-    7. Set read-only.
-
-    Returns the final snapshot directory path.
+    Exits if the snapshot already exists unless force is set. Signing reads
+    ISI_SIGNING_PRIVATE_KEY from the environment unless no_sign is set.
     """
-    # ── LOAD METHODOLOGY ──
     methodology = get_methodology(methodology_version)
     data_window = f"2022\u20132024"  # Fixed to v1.0 reference window; future versions derive from registry
 
@@ -1535,7 +1359,6 @@ def materialize_snapshot(
     print(f"  Data window: {data_window}")
     print()
 
-    # ── FREEZE ENFORCEMENT ──
     final_dir = SNAPSHOTS_ROOT / methodology_version / str(year)
     if final_dir.exists() and not force:
         fatal(
@@ -1547,7 +1370,7 @@ def materialize_snapshot(
 
     if final_dir.exists() and force:
         print(f"  WARNING: --force specified. Removing existing snapshot at {final_dir}")
-        # Need to make writable first if read-only
+        # Snapshots are read-only, so restore write access before rmtree.
         for f in final_dir.rglob("*"):
             if f.is_file():
                 f.chmod(stat.S_IWUSR | stat.S_IRUSR)
@@ -1557,7 +1380,6 @@ def materialize_snapshot(
         shutil.rmtree(final_dir)
         print()
 
-    # ── LOAD AXIS SCORES ──
     print("Phase 1: Loading axis scores...")
     all_scores: dict[int, dict[str, float]] = {}
     for axis_num in range(1, NUM_AXES + 1):
@@ -1567,7 +1389,6 @@ def materialize_snapshot(
         print(f"  Axis {axis_num} ({slug}): {len(scores)} countries")
     print()
 
-    # ── COMPUTE HASHES ──
     print("Phase 2: Computing hashes...")
     country_hashes, snapshot_hash = compute_all_hashes(
         all_scores, methodology_version, year, data_window, methodology,
@@ -1575,29 +1396,23 @@ def materialize_snapshot(
     print(f"  Snapshot hash: {snapshot_hash[:16]}...")
     print()
 
-    # ── TEMP DIRECTORY ──
     temp_name = f".tmp_{methodology_version}_{year}_{uuid.uuid4().hex[:8]}"
     temp_dir = SNAPSHOTS_ROOT / temp_name
     temp_dir.mkdir(parents=True, exist_ok=False)
 
     try:
-        # ── WRITE SNAPSHOT FILES ──
         print("Phase 3: Writing snapshot files...")
 
-        # country/{CODE}.json — MUST be built FIRST so arbiter verdicts
-        # are available for the ranking list. The arbiter is the single
-        # final authority; building isi.json before countries would
-        # bypass the arbiter and produce ranking rows with raw governance.
+        # Country files come first because isi.json needs their arbiter
+        # verdicts. Built earlier, it would rank on raw governance.
         country_arbiter_verdicts: dict[str, dict[str, Any]] = {}
         for country in EU27_SORTED:
             detail = build_country_json(country, all_scores, methodology_version, year, data_window)
             write_canonical_json(temp_dir / "country" / f"{country}.json", detail)
-            # Extract arbiter verdict for ISI ranking row injection
             if "arbiter_verdict" in detail:
                 country_arbiter_verdicts[country] = detail["arbiter_verdict"]
         print(f"  country/*.json ({len(EU27_SORTED)} files)")
 
-        # isi.json — now with arbiter-constrained governance values
         isi_data = build_isi_json(
             all_scores, methodology_version, year, data_window,
             country_arbiter_verdicts=country_arbiter_verdicts,
@@ -1605,18 +1420,16 @@ def materialize_snapshot(
         write_canonical_json(temp_dir / "isi.json", isi_data)
         print(f"  isi.json ({isi_data['countries_complete']} countries)")
 
-        # axis/{n}.json
         for axis_num in range(1, NUM_AXES + 1):
             detail = build_axis_json(axis_num, all_scores, methodology_version, year, data_window)
             write_canonical_json(temp_dir / "axis" / f"{axis_num}.json", detail)
         print(f"  axis/*.json ({NUM_AXES} files)")
 
-        # MANIFEST.json (hashes of data files only)
         manifest = generate_manifest(temp_dir)
         write_canonical_json(temp_dir / "MANIFEST.json", manifest)
         print(f"  MANIFEST.json ({manifest['file_count']} files tracked)")
 
-        # HASH_SUMMARY.json (computation hashes — LAST file written)
+        # Computation hashes, as opposed to the file hashes in MANIFEST.json.
         hash_summary = {
             "schema_version": 1,
             "year": year,
@@ -1630,7 +1443,6 @@ def materialize_snapshot(
         write_canonical_json(temp_dir / "HASH_SUMMARY.json", hash_summary)
         print(f"  HASH_SUMMARY.json (snapshot_hash={snapshot_hash[:16]}...)")
 
-        # SIGNATURE.json (cryptographic Ed25519 signature)
         signed = False
         if not no_sign:
             signing_key_b64 = os.environ.get("ISI_SIGNING_PRIVATE_KEY", "")
@@ -1648,7 +1460,6 @@ def materialize_snapshot(
             print("  SIGNATURE.json SKIPPED (--no-sign)")
         print()
 
-        # ── VERIFY COMPLETENESS ──
         print("Phase 4: Verifying...")
         # isi + countries + axes + manifest + hash_summary + (signature if signed)
         expected_files = 1 + len(EU27_SORTED) + NUM_AXES + 1 + 1 + (1 if signed else 0)
@@ -1657,7 +1468,6 @@ def materialize_snapshot(
             fatal(f"Expected {expected_files} files, found {actual_files}")
         print(f"  File count: {actual_files}/{expected_files} ✓")
 
-        # Verify MANIFEST hashes match actual files
         for entry in manifest["files"]:
             filepath = temp_dir / entry["path"]
             actual_hash = sha256_file(filepath)
@@ -1665,7 +1475,6 @@ def materialize_snapshot(
                 fatal(f"MANIFEST hash mismatch: {entry['path']}")
         print(f"  MANIFEST verification: {manifest['file_count']} files ✓")
 
-        # Verify snapshot hash is reproducible
         country_hashes_2, snapshot_hash_2 = compute_all_hashes(
             all_scores, methodology_version, year, data_window, methodology,
         )
@@ -1674,26 +1483,21 @@ def materialize_snapshot(
         print(f"  Hash reproducibility: ✓")
         print()
 
-        # ── ATOMIC PROMOTION ──
         print("Phase 5: Promoting snapshot...")
 
-        # Ensure parent directory exists
         final_dir.parent.mkdir(parents=True, exist_ok=True)
 
         os.rename(temp_dir, final_dir)
         print(f"  Renamed {temp_dir.name} → {final_dir}")
 
-        # ── MAKE READ-ONLY ──
         make_readonly(final_dir)
         print(f"  Permissions set to read-only")
 
     except Exception:
-        # Clean up temp directory on ANY failure
         if temp_dir.exists():
             shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
-    # ── SUMMARY ──
     print()
     print("═" * 60)
     print(f"  SNAPSHOT MATERIALIZED: {methodology_version}/{year}")
@@ -1705,12 +1509,7 @@ def materialize_snapshot(
     return final_dir
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
 def main() -> None:
-    """CLI entry point."""
     parser = argparse.ArgumentParser(
         description="ISI Snapshot Materializer — produces immutable snapshot directories.",
     )

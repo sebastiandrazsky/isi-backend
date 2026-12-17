@@ -1,42 +1,10 @@
-"""
-backend.calibration — Calibration, falsifiability, and epistemic registry for ISI.
+"""Calibration status and falsifiability metadata for ISI thresholds.
 
-AUTHORITY NOTE:
-    This module is a METADATA and AUDIT module. It does NOT determine
-    eligibility, compute scores, or define benchmarks. Authority hierarchy:
-
-    - Eligibility: backend/eligibility.py (AUTHORITATIVE)
-      This module's EligibilityClass + COUNTRY_ELIGIBILITY_REGISTRY are
-      supplementary metadata, subordinate to eligibility.py.
-
-    - External benchmarks: backend/benchmark_registry.py (AUTHORITATIVE)
-      This module's EXTERNAL_BENCHMARK_REGISTRY is DEPRECATED.
-      Use benchmark_registry.py for all benchmark work.
-
-    - Thresholds: backend/threshold_registry.py has machine-readable
-      justification entries. This module has calibration-class entries.
-      Both are valid — threshold_registry.py is richer.
-
-    - Unique content preserved here:
-      * CalibrationClass + THRESHOLD_CALIBRATION entries (epistemic status)
-      * FALSIFIABILITY_REGISTRY (mechanism-based falsification criteria)
-      * CIRCULARITY_AUDIT (data-flow circularity analysis)
-      * AXIS_CALIBRATION_NOTES (per-axis holistic calibration metadata)
-      * Governance-threshold sensitivity analysis
-      * PSEUDO_RIGOR_AUDIT (self-audit for false confidence)
-      * build_governance_explanation() (enhanced governance explanation)
-
-This module exists because:
-    - Every threshold in the governance/severity model has an
-      epistemic status: some are empirically calibrated, some are
-      semi-empirical, some are heuristic, and some are normative.
-    - If a threshold LOOKS calibrated but is actually a guess, the
-      system is dishonest. This module makes that impossible.
-    - Every mechanism in the governance model must have explicit
-      falsifiability criteria — what evidence would STRENGTHEN,
-      WEAKEN, or FALSIFY each assumption.
-
-This is NOT a scoring module. It does not modify any computed values.
+Metadata only: nothing here computes scores or decides eligibility.
+backend/eligibility.py is authoritative for eligibility and
+backend/benchmark_registry.py for external benchmarks; the overlapping
+registries here are kept for backward compatibility.
+backend/threshold_registry.py has fuller per-threshold justifications.
 """
 
 from __future__ import annotations
@@ -44,15 +12,10 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 1 + 2: THRESHOLD CALIBRATION REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-# Every numeric threshold in governance.py and severity.py is listed here
-# with its calibration_class, evidence_basis, sensitivity_note, and
-# what would need to change to upgrade it.
+# Every numeric threshold in governance.py and severity.py should have an
+# entry in THRESHOLD_REGISTRY.
 
 class CalibrationClass:
-    """Calibration classification constants."""
     EMPIRICAL = "EMPIRICAL"
     SEMI_EMPIRICAL = "SEMI_EMPIRICAL"
     HEURISTIC = "HEURISTIC"
@@ -78,7 +41,6 @@ def _threshold_entry(
     upgrade_path: str,
     falsifiable_by: str,
 ) -> dict[str, Any]:
-    """Create a validated threshold registry entry."""
     assert calibration_class in VALID_CALIBRATION_CLASSES, (
         f"Invalid calibration_class '{calibration_class}' for threshold '{name}'"
     )
@@ -93,10 +55,6 @@ def _threshold_entry(
         "falsifiable_by": falsifiable_by,
     }
 
-
-# ---------------------------------------------------------------------------
-# SEVERITY WEIGHTS — from backend/severity.py
-# ---------------------------------------------------------------------------
 
 SEVERITY_WEIGHT_CALIBRATIONS: list[dict[str, Any]] = [
     _threshold_entry(
@@ -354,10 +312,6 @@ SEVERITY_WEIGHT_CALIBRATIONS: list[dict[str, Any]] = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# SEVERITY TIER THRESHOLDS — from backend/severity.py
-# ---------------------------------------------------------------------------
-
 SEVERITY_TIER_CALIBRATIONS: list[dict[str, Any]] = [
     _threshold_entry(
         name="TIER_THRESHOLD:TIER_1",
@@ -449,12 +403,7 @@ SEVERITY_TIER_CALIBRATIONS: list[dict[str, Any]] = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# GOVERNANCE THRESHOLDS — from backend/governance.py
-# ---------------------------------------------------------------------------
-
 GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
-    # -- Axis confidence baselines --
     _threshold_entry(
         name="AXIS_BASELINE:financial",
         value=0.75,
@@ -613,7 +562,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
         ),
     ),
 
-    # -- Confidence penalties --
     _threshold_entry(
         name="CONFIDENCE_PENALTY:SINGLE_CHANNEL_A",
         value=0.20,
@@ -795,7 +743,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
         falsifiable_by="Not falsifiable — axiom.",
     ),
 
-    # -- Confidence level thresholds --
     _threshold_entry(
         name="CONFIDENCE_LEVEL:HIGH",
         value=0.65,
@@ -860,7 +807,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
         falsifiable_by="Same as HIGH threshold.",
     ),
 
-    # -- Composite eligibility thresholds --
     _threshold_entry(
         name="COMPOSITE:MIN_AXES",
         value=4,
@@ -1007,7 +953,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
         ),
     ),
 
-    # -- Logistics-specific --
     _threshold_entry(
         name="LOGISTICS:PROXY_CONFIDENCE_CAP",
         value=0.40,
@@ -1034,7 +979,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
         ),
     ),
 
-    # -- Cross-country severity thresholds --
     _threshold_entry(
         name="CROSS_COUNTRY:DIFF_THRESHOLD",
         value=1.5,
@@ -1085,10 +1029,6 @@ GOVERNANCE_THRESHOLD_CALIBRATIONS: list[dict[str, Any]] = [
 ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# COMPLETE THRESHOLD REGISTRY — Flat list for queries/audits
-# ═══════════════════════════════════════════════════════════════════════════
-
 THRESHOLD_REGISTRY: list[dict[str, Any]] = (
     SEVERITY_WEIGHT_CALIBRATIONS
     + SEVERITY_TIER_CALIBRATIONS
@@ -1097,14 +1037,12 @@ THRESHOLD_REGISTRY: list[dict[str, Any]] = (
 
 
 def get_threshold_registry() -> list[dict[str, Any]]:
-    """Return the complete threshold calibration registry."""
     return list(THRESHOLD_REGISTRY)
 
 
 def get_thresholds_by_class(
     calibration_class: str,
 ) -> list[dict[str, Any]]:
-    """Filter thresholds by calibration class."""
     return [
         t for t in THRESHOLD_REGISTRY
         if t["calibration_class"] == calibration_class
@@ -1112,12 +1050,10 @@ def get_thresholds_by_class(
 
 
 def get_thresholds_by_module(module: str) -> list[dict[str, Any]]:
-    """Filter thresholds by originating module."""
     return [t for t in THRESHOLD_REGISTRY if t["module"] == module]
 
 
 def get_calibration_summary() -> dict[str, Any]:
-    """Return summary statistics of calibration classes across all thresholds."""
     counts: dict[str, int] = {}
     for t in THRESHOLD_REGISTRY:
         cls = t["calibration_class"]
@@ -1143,11 +1079,6 @@ def get_calibration_summary() -> dict[str, Any]:
         ),
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 3: FALSIFIABILITY FRAMEWORK
-# ═══════════════════════════════════════════════════════════════════════════
-# Every governance mechanism has explicit falsification criteria.
 
 FALSIFIABILITY_REGISTRY: list[dict[str, Any]] = [
     {
@@ -1348,14 +1279,8 @@ FALSIFIABILITY_REGISTRY: list[dict[str, Any]] = [
 
 
 def get_falsifiability_registry() -> list[dict[str, Any]]:
-    """Return the complete falsifiability registry."""
     return list(FALSIFIABILITY_REGISTRY)
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 4: CIRCULARITY AUDIT
-# ═══════════════════════════════════════════════════════════════════════════
-# Documents the data flow and identifies circular dependencies.
 
 CIRCULARITY_AUDIT: dict[str, Any] = {
     "flow_description": (
@@ -1449,13 +1374,8 @@ CIRCULARITY_AUDIT: dict[str, Any] = {
 
 
 def get_circularity_audit() -> dict[str, Any]:
-    """Return the circularity audit documentation."""
     return dict(CIRCULARITY_AUDIT)
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 5: PER-AXIS CALIBRATION NOTES
-# ═══════════════════════════════════════════════════════════════════════════
 
 AXIS_CALIBRATION_NOTES: dict[int, dict[str, Any]] = {
     1: {
@@ -1672,50 +1592,19 @@ AXIS_CALIBRATION_NOTES: dict[int, dict[str, Any]] = {
 
 
 def get_axis_calibration_notes() -> dict[int, dict[str, Any]]:
-    """Return per-axis calibration notes."""
     return dict(AXIS_CALIBRATION_NOTES)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 6 + 7: COUNTRY ELIGIBILITY REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-# ⚠️ SUPPLEMENTARY METADATA ONLY — NOT authoritative for eligibility.
-#
-# AUTHORITY UNIFICATION (LAYER 4):
-#
-#   The SINGLE authoritative eligibility system is backend/eligibility.py.
-#   That module defines:
-#   - TheoreticalEligibility (6-level classification)
-#   - DecisionUsabilityClass (4-level structural decision classification)
-#   - EmpiricalAlignmentClass (5-level empirical grounding dimension)
-#   - PolicyUsabilityClass (6-level combined policy usability)
-#
-#   This module retains:
-#   - EligibilityClass: backward-compatible 4-level classification for
-#     hand-curated country metadata (data_strengths, data_weaknesses, etc.)
-#   - COUNTRY_ELIGIBILITY_REGISTRY: supplementary metadata per country
-#     (rationale, data architecture notes, upgrade conditions)
-#   - Query functions: backward-compatible API surface
-#
-#   This module does NOT determine eligibility. It provides supplementary
-#   metadata. For authoritative eligibility determination, use:
-#     backend.eligibility.classify_country()
-#     backend.eligibility.classify_decision_usability()
-#     backend.eligibility.classify_policy_usability()
-#
-#   See: docs/AUTHORITY_UNIFICATION.md for the full design rationale.
-# ═══════════════════════════════════════════════════════════════════════════
+# Supplementary metadata only. backend/eligibility.py decides eligibility
+# (classify_country, classify_decision_usability, classify_policy_usability);
+# see docs/AUTHORITY_UNIFICATION.md.
 
 class EligibilityClass:
-    """Country eligibility classifications (supplementary metadata level).
+    """Supplementary eligibility label, kept for backward compatibility.
 
-    NOTE: This is the calibration module's METADATA classification.
-    The AUTHORITATIVE eligibility system is in backend/eligibility.py
-    (TheoreticalEligibility + DecisionUsabilityClass).
-
-    This classification is retained for backward compatibility and
-    hand-curated per-country notes. It should be consistent with
-    but subordinate to eligibility.py's classifications.
+    The authoritative eligibility system is backend/eligibility.py
+    (TheoreticalEligibility + DecisionUsabilityClass). These labels and the
+    hand-curated per-country notes should agree with it and defer to it.
     """
     CONFIDENTLY_RATEABLE = "CONFIDENTLY_RATEABLE"
     RATEABLE_WITH_CAVEATS = "RATEABLE_WITH_CAVEATS"
@@ -1743,7 +1632,6 @@ def _eligibility_entry(
     axes_at_risk: list[int],
     upgrade_conditions: str,
 ) -> dict[str, Any]:
-    """Create a validated country eligibility entry."""
     assert eligibility_class in VALID_ELIGIBILITY_CLASSES, (
         f"Invalid eligibility_class '{eligibility_class}' for {country}"
     )
@@ -1760,9 +1648,6 @@ def _eligibility_entry(
     }
 
 
-# ---------------------------------------------------------------------------
-# EU-27 — Generally well-covered
-# ---------------------------------------------------------------------------
 # EU-27 countries have Comtrade (Eurostat mirror), BIS (most are reporters),
 # CPIS (most participate), and relatively good logistics coverage.
 
@@ -1779,9 +1664,7 @@ _EU27_COMMON_WEAKNESSES = [
     "Defense axis (SIPRI TIV) may be lumpy for smaller importers",
 ]
 
-# Large EU members: DE, FR, IT, ES, NL, PL — all CONFIDENTLY_RATEABLE
-# Medium EU members: AT, BE, CZ, DK, FI, GR, HU, IE, PT, RO, SE, SK
-# Small EU members: BG, CY, EE, HR, LT, LU, LV, MT, SI
+# Greece uses the Eurostat code EL, not ISO GR.
 
 _EU27_LARGE = ["DE", "FR", "IT", "ES", "NL", "PL"]
 _EU27_MEDIUM = ["AT", "BE", "CZ", "DK", "FI", "EL", "HU", "IE", "PT", "RO", "SE", "SK"]
@@ -1801,7 +1684,6 @@ _EU27_NAMES = {
 
 COUNTRY_ELIGIBILITY_REGISTRY: list[dict[str, Any]] = []
 
-# Generate EU-27 large member entries
 for _code in _EU27_LARGE:
     _extra_weakness: list[str] = list(_EU27_COMMON_WEAKNESSES)
     _axes_risk: list[int] = [6]  # Logistics is always a risk
@@ -1841,7 +1723,6 @@ for _code in _EU27_LARGE:
         ),
     ))
 
-# Generate EU-27 medium member entries
 for _code in _EU27_MEDIUM:
     COUNTRY_ELIGIBILITY_REGISTRY.append(_eligibility_entry(
         country=_code,
@@ -1861,7 +1742,6 @@ for _code in _EU27_MEDIUM:
         upgrade_conditions="Already at maximum for this data architecture.",
     ))
 
-# Generate EU-27 small member entries
 for _code in _EU27_SMALL:
     COUNTRY_ELIGIBILITY_REGISTRY.append(_eligibility_entry(
         country=_code,
@@ -1887,10 +1767,6 @@ for _code in _EU27_SMALL:
         ),
     ))
 
-
-# ---------------------------------------------------------------------------
-# Non-EU Reference Countries
-# ---------------------------------------------------------------------------
 
 COUNTRY_ELIGIBILITY_REGISTRY.extend([
     _eligibility_entry(
@@ -2205,14 +2081,12 @@ COUNTRY_ELIGIBILITY_REGISTRY.extend([
 
 
 def get_country_eligibility_registry() -> list[dict[str, Any]]:
-    """Return the complete country eligibility registry."""
     return list(COUNTRY_ELIGIBILITY_REGISTRY)
 
 
 def get_countries_by_eligibility(
     eligibility_class: str,
 ) -> list[dict[str, Any]]:
-    """Filter countries by eligibility class."""
     return [
         c for c in COUNTRY_ELIGIBILITY_REGISTRY
         if c["eligibility_class"] == eligibility_class
@@ -2220,7 +2094,6 @@ def get_countries_by_eligibility(
 
 
 def get_eligibility_summary() -> dict[str, Any]:
-    """Return summary of country eligibility classifications."""
     counts: dict[str, int] = {}
     countries_by_class: dict[str, list[str]] = {}
     for c in COUNTRY_ELIGIBILITY_REGISTRY:
@@ -2264,11 +2137,6 @@ def get_eligibility_summary() -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 8: SENSITIVITY ANALYSIS ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-# Perturb governance thresholds and measure impact on tier/eligibility.
-
 def run_sensitivity_analysis(
     country_governance_results: dict[str, dict[str, Any]],
     perturbation_pct: float = 0.15,
@@ -2278,12 +2146,11 @@ def run_sensitivity_analysis(
     Perturbs key thresholds by ±perturbation_pct and measures
     how many countries change governance tier or eligibility.
 
-    This is a STATIC analysis — it does not re-run the full pipeline.
-    It simulates threshold changes against the existing governance
-    results to identify which thresholds are consequential.
+    This is a static analysis: it replays threshold changes against the
+    existing governance results instead of re-running the pipeline.
 
     Args:
-        country_governance_results: Dict of country → governance assessment
+        country_governance_results: Governance assessment per country
             (output of assess_all_countries or assess_country_governance).
         perturbation_pct: Fraction to perturb thresholds (default 15%).
 
@@ -2303,7 +2170,6 @@ def run_sensitivity_analysis(
         "threshold_sensitivities": [],
     }
 
-    # Analyze key thresholds
     _analyze_confidence_threshold_sensitivity(
         country_governance_results, perturbation_pct, results
     )
@@ -2314,7 +2180,6 @@ def run_sensitivity_analysis(
         country_governance_results, results
     )
 
-    # Overall assessment
     total_changes = sum(
         s.get("countries_affected_up", 0) + s.get("countries_affected_down", 0)
         for s in results["threshold_sensitivities"]
@@ -2339,7 +2204,6 @@ def _analyze_confidence_threshold_sensitivity(
     perturbation_pct: float,
     output: dict[str, Any],
 ) -> None:
-    """Analyze sensitivity of confidence level thresholds."""
     from backend.governance import CONFIDENCE_THRESHOLDS
 
     for threshold_val, level_name in CONFIDENCE_THRESHOLDS:
@@ -2352,14 +2216,11 @@ def _analyze_confidence_threshold_sensitivity(
         for country, gov in gov_results.items():
             for ac in gov.get("axis_confidences", []):
                 score = ac.get("confidence_score", 0)
-                # Would this axis change level with perturbed threshold?
                 if perturbed_down <= score < threshold_val:
-                    # Score is below current threshold but above lowered one
-                    # → would gain this level with lowered threshold
+                    # Would reach this level if the threshold were lowered.
                     affected_down.append(f"{country}:axis{ac.get('axis_id')}")
                 elif threshold_val <= score < perturbed_up:
-                    # Score meets current threshold but not raised one
-                    # → would lose this level with raised threshold
+                    # Would drop below this level if the threshold were raised.
                     affected_up.append(f"{country}:axis{ac.get('axis_id')}")
 
         output["threshold_sensitivities"].append({
@@ -2369,7 +2230,7 @@ def _analyze_confidence_threshold_sensitivity(
             "perturbed_down": round(perturbed_down, 4),
             "countries_affected_up": len(affected_up),
             "countries_affected_down": len(affected_down),
-            "affected_up_detail": affected_up[:10],  # Cap detail
+            "affected_up_detail": affected_up[:10],
             "affected_down_detail": affected_down[:10],
             "interpretation": (
                 f"Raising {level_name} threshold to {perturbed_up:.3f}: "
@@ -2385,7 +2246,6 @@ def _analyze_mean_confidence_sensitivity(
     perturbation_pct: float,
     output: dict[str, Any],
 ) -> None:
-    """Analyze sensitivity of mean confidence ranking threshold."""
     from backend.governance import MIN_MEAN_CONFIDENCE_FOR_RANKING
 
     threshold = MIN_MEAN_CONFIDENCE_FOR_RANKING
@@ -2426,10 +2286,7 @@ def _analyze_inverted_axes_sensitivity(
     gov_results: dict[str, dict[str, Any]],
     output: dict[str, Any],
 ) -> None:
-    """Analyze sensitivity of inverted-axes thresholds.
-
-    This is a discrete threshold (integer), so we test ±1.
-    """
+    """The inverted-axes threshold is an integer, so it is perturbed by ±1."""
     from backend.governance import MAX_INVERTED_AXES_FOR_COMPARABLE
 
     current = MAX_INVERTED_AXES_FOR_COMPARABLE
@@ -2441,13 +2298,13 @@ def _analyze_inverted_axes_sensitivity(
         n_inv = gov.get("n_producer_inverted_axes", 0)
         tier = gov.get("governance_tier", "")
 
-        # If threshold goes from 2→1: countries with exactly 2 inversions
-        # that are currently LOW_CONFIDENCE would become NON_COMPARABLE
+        # Lowering the threshold by one would move LOW_CONFIDENCE countries
+        # with exactly `current` inversions to NON_COMPARABLE.
         if n_inv == current and tier == "LOW_CONFIDENCE":
             stricter_would_change.append(country)
 
-        # If threshold goes from 2→3: countries with exactly 3 inversions
-        # that are NON_COMPARABLE might become LOW_CONFIDENCE
+        # Raising it by one might move NON_COMPARABLE countries with
+        # `current + 1` inversions up to LOW_CONFIDENCE.
         if n_inv == current + 1 and tier == "NON_COMPARABLE":
             laxer_would_change.append(country)
 
@@ -2471,22 +2328,9 @@ def _analyze_inverted_axes_sensitivity(
     })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 9: EXTERNAL BENCHMARK HOOKS
-# ═══════════════════════════════════════════════════════════════════════════
-# ⚠️ DEPRECATED — Superseded by backend/benchmark_registry.py
-#
-# The benchmark_registry.py module defines 8 benchmarks with full metadata
-# (comparison types, alignment thresholds, integration status, coverage).
-# The external_validation.py module implements the alignment engine.
-#
-# This EXTERNAL_BENCHMARK_REGISTRY is retained ONLY for backward
-# compatibility with existing tests. It should NOT be extended or
-# modified. For all new benchmark work, use:
-#   backend.benchmark_registry.get_benchmark_registry()
-#   backend.benchmark_registry.get_benchmarks_for_axis()
-#   backend.external_validation.compare_to_benchmark()
-# ═══════════════════════════════════════════════════════════════════════════
+# Deprecated: superseded by backend/benchmark_registry.py, with the alignment
+# engine in backend/external_validation.py. Kept only for existing tests; do
+# not extend.
 
 EXTERNAL_BENCHMARK_REGISTRY: list[dict[str, Any]] = [
     {
@@ -2583,41 +2427,31 @@ EXTERNAL_BENCHMARK_REGISTRY: list[dict[str, Any]] = [
 
 
 def get_external_benchmarks() -> list[dict[str, Any]]:
-    """Return the external benchmark registry."""
+    """Deprecated. Use backend.benchmark_registry.get_benchmark_registry()."""
     return list(EXTERNAL_BENCHMARK_REGISTRY)
 
 
 def get_benchmark_integration_status() -> dict[str, str]:
-    """Return integration status for all benchmarks."""
     return {
         b["benchmark_id"]: b["status"]
         for b in EXTERNAL_BENCHMARK_REGISTRY
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 10: GOVERNANCE EXPLANATION OBJECT ENHANCEMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_governance_explanation(
     governance: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build an enhanced governance explanation object for a country.
-
-    This extends the basic governance assessment with calibration
-    metadata, falsifiability references, and explicit uncertainty
-    disclosure.
+    """Build a calibration-aware explanation of a country's governance tier.
 
     Args:
         governance: Output of assess_country_governance().
 
     Returns:
-        Enhanced explanation object with calibration context.
+        Explanation dict with calibration context.
     """
     country = governance.get("country", "UNKNOWN")
     tier = governance.get("governance_tier", "UNKNOWN")
 
-    # Classify each axis confidence by calibration quality
     axis_calibration_quality: list[dict[str, Any]] = []
     for ac in governance.get("axis_confidences", []):
         axis_id = ac.get("axis_id", 0)
@@ -2633,12 +2467,10 @@ def build_governance_explanation(
             "falsifiable_claim": notes.get("falsifiable_claim", ""),
         })
 
-    # Count calibration classes across thresholds that affect this country
     n_heuristic = len(get_thresholds_by_class(CalibrationClass.HEURISTIC))
     n_total = len(THRESHOLD_REGISTRY)
     heuristic_pct = round(n_heuristic / n_total * 100, 1) if n_total else 0
 
-    # Find matching eligibility entry
     eligibility = None
     for entry in COUNTRY_ELIGIBILITY_REGISTRY:
         if entry["country"] == country:
@@ -2680,7 +2512,6 @@ def build_governance_explanation(
 
 
 def _tier_meaning(tier: str) -> str:
-    """Return plain-language tier meaning."""
     meanings = {
         "FULLY_COMPARABLE": (
             "All structural requirements met. ISI output is suitable for "
@@ -2707,10 +2538,7 @@ def _tier_meaning(tier: str) -> str:
     return meanings.get(tier, "Unknown tier.")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 13: SELF-AUDIT FOR PSEUDO-RIGOR
-# ═══════════════════════════════════════════════════════════════════════════
-# Explicit inventory of where the system might create false confidence.
+# Places where the system might look more rigorous than it is.
 
 PSEUDO_RIGOR_AUDIT: list[dict[str, Any]] = [
     {
@@ -2819,12 +2647,10 @@ PSEUDO_RIGOR_AUDIT: list[dict[str, Any]] = [
 
 
 def get_pseudo_rigor_audit() -> list[dict[str, Any]]:
-    """Return the pseudo-rigor self-audit."""
     return list(PSEUDO_RIGOR_AUDIT)
 
 
 def get_pseudo_rigor_summary() -> dict[str, Any]:
-    """Return summary statistics of the pseudo-rigor audit."""
     risk_levels = {}
     for item in PSEUDO_RIGOR_AUDIT:
         level = item["residual_risk"].split(" — ")[0] if " — " in item["residual_risk"] else item["residual_risk"]

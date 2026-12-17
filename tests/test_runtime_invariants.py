@@ -1,14 +1,4 @@
-"""
-tests/test_runtime_invariants.py — Tests for Runtime Invariants
-
-Verifies:
-    1. INV-RUNTIME-001: No silent failures.
-    2. INV-RUNTIME-002: Degraded must propagate.
-    3. INV-VERSION-001: Versions must be present.
-    4. INV-EXPORT-002: Runtime status must be included.
-    5. Invariant registry includes all 4 new entries.
-    6. RUNTIME invariant type exists.
-"""
+"""Runtime invariants INV-RUNTIME-001, INV-RUNTIME-002, INV-VERSION-001 and INV-EXPORT-002."""
 
 from __future__ import annotations
 
@@ -24,8 +14,6 @@ from backend.invariants import (
 
 
 class TestRuntimeInvariantType(unittest.TestCase):
-    """RUNTIME invariant type exists."""
-
     def test_runtime_type_exists(self):
         self.assertEqual(InvariantType.RUNTIME, "RUNTIME")
 
@@ -34,8 +22,6 @@ class TestRuntimeInvariantType(unittest.TestCase):
 
 
 class TestRuntimeInvariantRegistryEntries(unittest.TestCase):
-    """Registry has all 4 runtime invariants."""
-
     def test_four_runtime_invariants_in_registry(self):
         runtime_invariants = [
             inv for inv in INVARIANT_REGISTRY
@@ -296,8 +282,6 @@ class TestINVExport002(unittest.TestCase):
 
 
 class TestRuntimeInvariantsNoCountryJson(unittest.TestCase):
-    """check_runtime_invariants with no country_json."""
-
     def test_no_violations_when_none(self):
         violations = check_runtime_invariants("DE")
         self.assertEqual(len(violations), 0)
@@ -308,8 +292,6 @@ class TestRuntimeInvariantsNoCountryJson(unittest.TestCase):
 
 
 class TestRuntimeInvariantsMultipleErrors(unittest.TestCase):
-    """Multiple silent failures detected."""
-
     def test_multiple_silent_failures(self):
         country_json = {
             "falsification": {"error": "failed1"},

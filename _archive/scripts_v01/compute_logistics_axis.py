@@ -1,37 +1,36 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Unified Computation Script
+"""ISI v0.1 Axis 6 (logistics / freight dependency).
 
-Reads raw Eurostat freight CSV files and computes the complete
-Axis 6 score from raw data through to final output.
+Computes the Axis 6 score end to end, from the raw Eurostat freight
+CSV files through both channels and the aggregation, in one script.
 
 Data availability (as downloaded from Eurostat APIs):
-  Road:     road_go_ia_lgtt.csv  — bilateral (geo × c_unload)
-            road_go_ia_ugtt.csv  — bilateral (geo × c_load)
-  Rail:     rail_go_intgong.csv  — bilateral (geo × c_unload)
-  IWW:      iww_go_atygo.csv     — AGGREGATE ONLY (geo, no partner)
-  Maritime: mar_go_am_{iso2}.csv — AGGREGATE ONLY (mar_sg_am_cw,
+  Road:     road_go_ia_lgtt.csv    bilateral (geo × c_unload)
+            road_go_ia_ugtt.csv    bilateral (geo × c_load)
+  Rail:     rail_go_intgong.csv    bilateral (geo × c_unload)
+  IWW:      iww_go_atygo.csv       aggregate only (geo, no partner)
+  Maritime: mar_go_am_{iso2}.csv   aggregate only (mar_sg_am_cw,
             coastline weight by seaship type, no par_mar partner)
 
 Structural constraints:
-  - IWW has no bilateral partner data in Eurostat
-    (§6.3 of methodology, documented exclusion from Channel B)
-  - Maritime bilateral data (mar_go_am) is discontinued in
-    Eurostat dissemination API. mar_go_am_pt (port-level) exists
-    but only serves one country per request. No API path to
-    country-level bilateral maritime data.
-  - Maritime is therefore treated identically to IWW:
-    aggregate tonnage contributes to Channel A (mode concentration),
-    but is EXCLUDED from Channel B (partner concentration).
+  - IWW has no bilateral partner data in Eurostat, so it is excluded
+    from Channel B (§6.3 of the methodology).
+  - Eurostat's dissemination API no longer serves bilateral maritime
+    data (mar_go_am). mar_go_am_pt is port-level and returns one
+    country per request, so there is no API path to country-level
+    bilateral maritime data.
+  - Maritime is therefore treated like IWW: aggregate tonnage counts
+    in Channel A (mode concentration) but not in Channel B (partner
+    concentration).
 
-Channel A — Transport Mode Concentration:
+Channel A, transport mode concentration:
   Uses TOTAL freight tonnage per reporter per mode (all 4 modes).
   Road+Rail: sum of bilateral flows from raw files.
   IWW: aggregate international freight from iww_go_atygo.csv.
   Maritime: aggregate total freight from mar_sg_am_cw files.
   HHI_A = SUM_m (s_m)^2 where s_m = T_m / T_total
 
-Channel B — Partner Concentration per Transport Mode:
+Channel B, partner concentration per transport mode:
   Uses bilateral flows for {road, rail} ONLY.
   IWW and maritime excluded (no bilateral partner data).
   Per-mode partner HHI, weighted by mode tonnage.
@@ -49,8 +48,6 @@ Outputs:
   data/processed/logistics/logistics_channel_b_concentration.csv
   data/processed/logistics/logistics_channel_b_volumes.csv
   data/processed/logistics/logistics_freight_axis_score.csv
-
-Task: ISI-LOGISTICS-COMPUTE
 """
 
 import csv
@@ -65,10 +62,6 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw" / "logistics"
 OUT_DIR = PROJECT_ROOT / "data" / "processed" / "logistics"
 AUDIT_DIR = PROJECT_ROOT / "data" / "audit"
 
-# ──────────────────────────────────────────────────────────────
-# EU-27 canonical set
-# ──────────────────────────────────────────────────────────────
-
 EU27 = sorted([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
     "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT",
@@ -77,7 +70,6 @@ EU27 = sorted([
 ])
 EU27_SET = frozenset(EU27)
 
-# Aggregate codes to reject
 REJECT_AGGREGATES = frozenset([
     "EU27_2020", "EU28", "EU27_2007", "EU25", "EU15",
     "EA19", "EA20", "EFTA", "TOTAL", "WORLD",
@@ -87,7 +79,7 @@ REJECT_AGGREGATES = frozenset([
 
 VALID_YEARS = frozenset(["2022", "2023", "2024"])
 
-# Maritime files (from mar_sg_am_cw — aggregate, no partner)
+# Maritime files come from mar_sg_am_cw: aggregate totals, no partner.
 MARITIME_ISO2 = {
     "BE": "be", "BG": "bg", "CY": "cy", "DE": "de", "DK": "dk",
     "EE": "ee", "EL": "el", "ES": "es", "FI": "fi", "FR": "fr",
@@ -131,10 +123,6 @@ def parse_value(val_str):
     return value if value >= 0 else None
 
 
-# ══════════════════════════════════════════════════════════════
-# STAGE 1: Parse raw files
-# ══════════════════════════════════════════════════════════════
-
 def parse_bilateral_file(filepath, mode_label, reporter_col_patterns,
                          partner_col_patterns, unit_filter_out=None):
     """Parse a bilateral freight CSV. Returns list of (reporter, partner, mode, year, tonnes)."""
@@ -144,7 +132,6 @@ def parse_bilateral_file(filepath, mode_label, reporter_col_patterns,
         reader = csv.DictReader(f)
         fields = reader.fieldnames
 
-        # Detect columns
         def detect(patterns):
             lower_map = {fld: fld.lower().strip() for fld in fields}
             for pat in patterns:
@@ -173,7 +160,6 @@ def parse_bilateral_file(filepath, mode_label, reporter_col_patterns,
             sys.exit(1)
 
         for row in reader:
-            # Reporter
             raw_r = row.get(col_reporter, "").strip()
             if not raw_r or is_aggregate(raw_r):
                 continue
@@ -181,26 +167,22 @@ def parse_bilateral_file(filepath, mode_label, reporter_col_patterns,
             if reporter not in EU27_SET:
                 continue
 
-            # Partner
             raw_p = row.get(col_partner, "").strip()
             if not raw_p or is_aggregate(raw_p):
                 continue
             partner = normalise_geo(raw_p)
 
-            # Time
             raw_t = row.get(col_time, "").strip()
             if len(raw_t) != 4 or not raw_t.isdigit():
                 continue
             if raw_t not in VALID_YEARS:
                 continue
 
-            # Unit filter
             if col_unit and unit_filter_out:
                 raw_u = row.get(col_unit, "").strip().upper()
                 if raw_u in unit_filter_out:
                     continue
 
-            # Value
             val = parse_value(row.get(col_value, ""))
             if val is None or val == 0.0:
                 continue
@@ -284,10 +266,6 @@ def parse_maritime_aggregate(raw_dir):
     return totals
 
 
-# ══════════════════════════════════════════════════════════════
-# MAIN
-# ══════════════════════════════════════════════════════════════
-
 def main():
     print("=" * 72)
     print("ISI v0.1 — Axis 6: Logistics / Freight Dependency")
@@ -302,11 +280,10 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # ── 1. Parse bilateral data (road, rail) ─────────────────
     print("STAGE 1: Parsing bilateral freight data")
     print("-" * 72)
 
-    # Road — unloaded goods (imports to reporter)
+    # Road, unloaded goods (imports to the reporter)
     road_ugtt_file = RAW_DIR / "road_go_ia_ugtt.csv"
     if not road_ugtt_file.exists():
         print(f"FATAL: missing {road_ugtt_file}", file=sys.stderr)
@@ -319,7 +296,7 @@ def main():
     )
     print(f"    Rows: {len(road_ugtt):,}")
 
-    # Road — loaded goods (exports from reporter)
+    # Road, loaded goods (exports from the reporter)
     road_lgtt_file = RAW_DIR / "road_go_ia_lgtt.csv"
     if not road_lgtt_file.exists():
         print(f"FATAL: missing {road_lgtt_file}", file=sys.stderr)
@@ -332,7 +309,7 @@ def main():
     )
     print(f"    Rows: {len(road_lgtt):,}")
 
-    # Rail — international goods
+    # Rail, international goods
     rail_file = RAW_DIR / "rail_go_intgong.csv"
     if not rail_file.exists():
         print(f"FATAL: missing {rail_file}", file=sys.stderr)
@@ -345,11 +322,9 @@ def main():
     )
     print(f"    Rows: {len(rail_rows):,}")
 
-    # Combine all bilateral rows
     bilateral_rows = road_ugtt + road_lgtt + rail_rows
     print(f"\n  Total bilateral rows: {len(bilateral_rows):,}")
 
-    # Check reporter coverage
     bilateral_reporters = set()
     for r, p, m, y, t in bilateral_rows:
         bilateral_reporters.add(r)
@@ -359,12 +334,10 @@ def main():
     if missing_bilateral:
         print(f"  WARNING: missing bilateral data for: {sorted(missing_bilateral)}")
 
-    # ── 2. Parse aggregate data (IWW, maritime) ──────────────
     print()
     print("STAGE 2: Parsing aggregate freight data")
     print("-" * 72)
 
-    # IWW aggregate
     iww_file = RAW_DIR / "iww_go_atygo.csv"
     if iww_file.exists():
         iww_totals = parse_iww_aggregate(iww_file)
@@ -375,13 +348,11 @@ def main():
         iww_totals = {}
         print(f"  IWW: MISSING (no file)")
 
-    # Maritime aggregate
     maritime_totals = parse_maritime_aggregate(RAW_DIR)
     print(f"  Maritime: {len(maritime_totals)} reporters with data")
     for geo in sorted(maritime_totals.keys()):
         print(f"    {geo}: {maritime_totals[geo]:,.1f} THS_T")
 
-    # ── 3. Build bilateral aggregates ────────────────────────
     print()
     print("STAGE 3: Computing bilateral aggregates")
     print("-" * 72)
@@ -391,12 +362,10 @@ def main():
     for reporter, partner, mode, year, tonnes in bilateral_rows:
         bilateral_triple[(reporter, mode, partner)] += tonnes
 
-    # Mode totals from bilateral data
     bilateral_mode_totals = defaultdict(float)  # (reporter, mode) → tonnes
     for (reporter, mode, partner), val in bilateral_triple.items():
         bilateral_mode_totals[(reporter, mode)] += val
 
-    # Reporter totals from bilateral data
     bilateral_reporter_totals = defaultdict(float)  # reporter → tonnes
     for (reporter, mode), val in bilateral_mode_totals.items():
         bilateral_reporter_totals[reporter] += val
@@ -404,7 +373,6 @@ def main():
     print(f"  Unique (reporter, mode, partner) triples: {len(bilateral_triple):,}")
     print(f"  Unique (reporter, mode) pairs: {len(bilateral_mode_totals)}")
 
-    # ── 4. Write bilateral flat file ─────────────────────────
     flat_file = OUT_DIR / "logistics_freight_bilateral_flat.csv"
     bilateral_rows.sort(key=lambda r: (r[0], r[2], r[1], r[3]))
     with open(flat_file, "w", encoding="utf-8", newline="") as f:
@@ -414,29 +382,23 @@ def main():
             w.writerow(row)
     print(f"  Flat file: {flat_file} ({len(bilateral_rows):,} rows)")
 
-    # ── 5. Channel A — Transport Mode Concentration ──────────
     print()
     print("STAGE 4: Channel A — Transport Mode Concentration")
     print("-" * 72)
 
-    # Build total tonnage per (reporter, mode) across ALL modes
-    # Road + Rail: from bilateral sums
-    # IWW + Maritime: from aggregate data
+    # Road and rail tonnage come from the bilateral sums, IWW and
+    # maritime from the aggregate files.
     mode_tonnes_all = defaultdict(lambda: defaultdict(float))
 
-    # Road and rail from bilateral
     for (reporter, mode), val in bilateral_mode_totals.items():
         mode_tonnes_all[reporter][mode] = val
 
-    # IWW from aggregate
     for reporter, val in iww_totals.items():
         mode_tonnes_all[reporter]["iww"] = val
 
-    # Maritime from aggregate
     for reporter, val in maritime_totals.items():
         mode_tonnes_all[reporter]["maritime"] = val
 
-    # Compute Channel A HHI
     ca_results = {}
     ca_file = OUT_DIR / "logistics_channel_a_mode_concentration.csv"
 
@@ -485,7 +447,6 @@ def main():
     print(f"  HHI range: [{min(hhi_vals):.6f}, {max(hhi_vals):.6f}]")
     print()
 
-    # Per-reporter Channel A detail
     for reporter in EU27:
         r = ca_results[reporter]
         modes = mode_tonnes_all.get(reporter, {})
@@ -493,13 +454,11 @@ def main():
         print(f"    {reporter}: HHI={r['hhi']:.6f}  modes={r['modes_used']}  "
               f"total={r['weight']:,.0f}  ({mode_str})")
 
-    # ── 6. Channel B — Partner Concentration ─────────────────
     print()
     print("STAGE 5: Channel B — Partner Concentration per Mode")
     print("-" * 72)
 
-    # Channel B modes: road, rail only
-    # (Maritime and IWW excluded — no bilateral partner data)
+    # Maritime and IWW have no bilateral partner data.
     CHANNEL_B_MODES = ["road", "rail"]
 
     shares_file = OUT_DIR / "logistics_channel_b_mode_shares.csv"
@@ -529,7 +488,6 @@ def main():
                 if mt == 0.0:
                     continue
 
-                # Collect partners
                 partners = sorted(
                     [(p, v) for (r, m, p), v in bilateral_triple.items()
                      if r == reporter and m == mode],
@@ -570,14 +528,12 @@ def main():
                 weighted_hhi = min(weighted_hhi, 1.0)
                 cb_results[reporter] = weighted_hhi
             else:
-                # Reporter has NO bilateral freight data at all
-                # This would be MT (island, road/rail impossible) or
-                # CY (island, rail impossible, road only to where?)
+                # No bilateral road or rail freight; expected for island
+                # states such as MT and CY.
                 print(f"  WARNING: {reporter} has zero bilateral "
                       f"tonnage in Channel B modes {CHANNEL_B_MODES}")
                 cb_results[reporter] = None
 
-    # Write concentration and volume files
     with open(conc_file, "w", encoding="utf-8", newline="") as fc, \
          open(vol_file, "w", encoding="utf-8", newline="") as fv:
 
@@ -611,7 +567,6 @@ def main():
         print(f"  Reporters WITHOUT Channel B: {reporters_no_cb}")
     print()
 
-    # Per-reporter Channel B detail
     for reporter in EU27:
         hhi = cb_results.get(reporter)
         bt = bilateral_reporter_totals.get(reporter, 0.0)
@@ -623,7 +578,6 @@ def main():
         hhi_str = f"{hhi:.6f}" if hhi is not None else "N/A"
         print(f"    {reporter}: HHI={hhi_str}  bilateral_t={bt:,.0f}  ({modes_str})")
 
-    # ── 7. Cross-Channel Aggregation ─────────────────────────
     print()
     print("STAGE 6: Cross-Channel Aggregation")
     print("-" * 72)
@@ -639,7 +593,6 @@ def main():
         c_b = cb_results.get(reporter)
         w_b = bilateral_reporter_totals.get(reporter, 0.0)
 
-        # Validate
         for label, val in [("C_A", c_a)]:
             if math.isnan(val) or math.isinf(val) or val < 0.0 or val > 1.0 + SHARE_TOLERANCE:
                 print(f"FATAL: {label} invalid for {reporter}: {val}", file=sys.stderr)
@@ -682,7 +635,6 @@ def main():
             "aggregation_case": case,
         })
 
-    # Write final scores
     with open(score_file, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=[
             "reporter", "axis6_logistics_score", "channel_a_mode_hhi",
@@ -702,26 +654,22 @@ def main():
                 "aggregation_case": r["aggregation_case"],
             })
 
-    # ── 8. Validation & Audit ────────────────────────────────
     print()
     print("=" * 72)
     print("VALIDATION")
     print("=" * 72)
     print()
 
-    # A. Row count
     if len(results) != 27:
         print(f"FATAL: expected 27 rows, got {len(results)}", file=sys.stderr)
         sys.exit(1)
     print(f"A. Row count: {len(results)} — PASS")
 
-    # B. Aggregation cases
     cases = defaultdict(int)
     for r in results:
         cases[r["aggregation_case"]] += 1
     print(f"B. Aggregation cases: {dict(cases)}")
 
-    # C. Score bounds
     scores = [r["axis6_logistics_score"] for r in results]
     s_min, s_max, s_mean = min(scores), max(scores), sum(scores) / len(scores)
     print(f"C. Score range: [{s_min:.6f}, {s_max:.6f}], mean={s_mean:.6f}")
@@ -732,7 +680,6 @@ def main():
             sys.exit(1)
     print(f"   All scores in [0, 1]: PASS")
 
-    # D. Data limitation documentation
     print()
     print("D. Data limitations")
     print("   - IWW bilateral data: NOT AVAILABLE (Eurostat iww_go_atygo")
@@ -748,7 +695,6 @@ def main():
         print(f"   - A_ONLY reporters (no bilateral data): {a_only}")
     print()
 
-    # E. Ranked table
     print("-" * 72)
     print(f"  {'#':>3s} {'Reporter':<8s} {'Axis6':>10s} "
           f"{'Ch.A':>10s} {'Ch.B':>10s} "
@@ -778,7 +724,6 @@ def main():
     print(f"  Mean:        {s_mean:.6f}")
     print()
 
-    # Write audit waterfall
     waterfall_file = AUDIT_DIR / "logistics_compute_waterfall.csv"
     with open(waterfall_file, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)

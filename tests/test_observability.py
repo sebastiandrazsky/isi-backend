@@ -1,13 +1,4 @@
-"""
-tests/test_observability.py — Tests for Pipeline Observability
-
-Verifies:
-    1. PipelineMetrics records executions correctly.
-    2. Anomaly detection works for various patterns.
-    3. Structured log entries have correct shape.
-    4. Execution summary is correct.
-    5. Metrics reset works.
-"""
+"""Tests for backend.observability: metrics, anomaly detection, log entries and summaries."""
 
 from __future__ import annotations
 
@@ -32,7 +23,6 @@ def _make_pipeline_state(
     skipped=None,
     worst_severity="INFO",
 ):
-    """Helper to build a mock pipeline state dict."""
     return {
         "_pipeline_status": status,
         "_pipeline_total_ms": total_ms,
@@ -45,8 +35,6 @@ def _make_pipeline_state(
 
 
 class TestPipelineMetricsRecording(unittest.TestCase):
-    """PipelineMetrics recording tests."""
-
     def test_initial_state(self):
         metrics = PipelineMetrics()
         summary = metrics.summary
@@ -82,7 +70,6 @@ class TestPipelineMetricsRecording(unittest.TestCase):
 
     def test_layer_success_rate(self):
         metrics = PipelineMetrics()
-        # 2 successes
         for _ in range(2):
             state = _make_pipeline_state(
                 results=[
@@ -91,7 +78,6 @@ class TestPipelineMetricsRecording(unittest.TestCase):
                 ],
             )
             metrics.record_execution(state)
-        # 1 degraded
         state = _make_pipeline_state(
             status="DEGRADED",
             degraded=["a"],
@@ -123,8 +109,6 @@ class TestPipelineMetricsRecording(unittest.TestCase):
 
 
 class TestAnomalyDetection(unittest.TestCase):
-    """Anomaly detection tests."""
-
     def test_no_anomalies_for_healthy_pipeline(self):
         state = _make_pipeline_state(
             results=[
@@ -197,8 +181,6 @@ class TestAnomalyDetection(unittest.TestCase):
 
 
 class TestStructuredLogEntries(unittest.TestCase):
-    """Structured log entry tests."""
-
     def test_log_entry_shape(self):
         entry = build_log_entry(
             country="DE",
@@ -228,8 +210,6 @@ class TestStructuredLogEntries(unittest.TestCase):
 
 
 class TestExecutionSummary(unittest.TestCase):
-    """Execution summary tests."""
-
     def test_healthy_summary(self):
         state = _make_pipeline_state(
             total_ms=150.5,
@@ -265,11 +245,8 @@ class TestExecutionSummary(unittest.TestCase):
 
 
 class TestRecentAnomalies(unittest.TestCase):
-    """Recent anomalies capping."""
-
     def test_recent_anomalies_capped_at_100(self):
         metrics = PipelineMetrics()
-        # Force anomalies by creating many degraded pipelines
         for i in range(50):
             state = _make_pipeline_state(
                 status="FAILED",
@@ -281,7 +258,6 @@ class TestRecentAnomalies(unittest.TestCase):
                 ],
             )
             metrics.record_execution(state)
-        # Should have at most 100 recent anomalies
         recent = metrics.recent_anomalies
         self.assertLessEqual(len(recent), 100)
 

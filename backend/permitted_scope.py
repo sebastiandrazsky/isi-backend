@@ -1,38 +1,9 @@
-"""
-backend.permitted_scope — Permitted Output Scope Engine
+"""Decide how much output a country's data can support.
 
-SECTION 4 of Ultimate Pass: Output Scope Enforcement.
-
-Problem addressed:
-    The system can produce outputs that are STRONGER than the data
-    supports. A country with LOW_CONFIDENCE governance tier should
-    not have a clean ranking position. A composite score computed
-    from 4/6 axes should not be treated identically to one from 6/6.
-
-Solution:
-    The permitted scope engine determines what the system is ALLOWED
-    to output for a given country, based on:
-    - Governance tier
-    - Truth resolution result
-    - Override results
-    - Data completeness
-    - External authority constraints
-
-Design contract:
-    - The system NEVER outputs more than the scope permits.
-    - Scope restrictions STACK (most restrictive wins).
-    - Every scope limitation is documented in output.
-    - If all scope checks pass, the system is permitted to output
-      the full range. Otherwise, specific outputs are suppressed.
-    - Rankings are the FIRST thing suppressed.
-    - Clean scores are the SECOND thing suppressed.
-    - Classifications are the LAST thing suppressed.
-
-Honesty note:
-    Permitted scope is the system's self-censorship mechanism. If
-    the system cannot defensibly produce a ranking, it MUST NOT
-    produce a ranking — even if the score is technically computable.
-    "Technically computable" ≠ "defensibly publishable."
+The truth resolver result, external overrides and data completeness can
+each restrict the scope, and the most restrictive level wins. As scope
+narrows, ranking goes first, then the composite, then axis scores and
+classifications.
 """
 
 from __future__ import annotations
@@ -40,21 +11,18 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SCOPE LEVELS — what the system is permitted to output
-# ═══════════════════════════════════════════════════════════════════════════
-
 class ScopeLevel:
-    """Classification of permitted output scope.
+    """Permitted output scope, from least to most restrictive.
 
-    FULL:       All outputs permitted — score, rank, classification,
-                comparison, composite.
-    RESTRICTED: Scores and classification permitted, ranking suppressed.
-    CONTEXT_ONLY: Scores available but MUST carry mandatory caveats.
-                  No ranking, no clean comparison.
-    SUPPRESSED: Only metadata and limitations available. No scores,
-                no ranking, no classification.
-    BLOCKED:    Nothing can be output. Export must fail for this country.
+    FULL:         score, rank, classification, comparison and composite.
+    RESTRICTED:   scores, composite and classification; no ranking or
+                  comparison.
+    CONTEXT_ONLY: scores and classification; no ranking, comparison or
+                  composite.
+    SUPPRESSED:   metadata and limitations only.
+    BLOCKED:      nothing. Export must fail for this country.
+
+    Every level below FULL requires caveats.
     """
     FULL = "FULL"
     RESTRICTED = "RESTRICTED"
@@ -71,7 +39,7 @@ VALID_SCOPE_LEVELS = frozenset({
     ScopeLevel.BLOCKED,
 })
 
-# Scope ordering — higher index = more restrictive
+# Higher value means more restrictive.
 SCOPE_ORDER: dict[str, int] = {
     ScopeLevel.FULL: 0,
     ScopeLevel.RESTRICTED: 1,
@@ -82,17 +50,13 @@ SCOPE_ORDER: dict[str, int] = {
 
 
 def _most_restrictive_scope(*scopes: str) -> str:
-    """Return the most restrictive scope from given scopes."""
+    """Return the most restrictive of scopes. Unknown values count as BLOCKED."""
     worst_idx = max(SCOPE_ORDER.get(s, 4) for s in scopes)
     for level, idx in SCOPE_ORDER.items():
         if idx == worst_idx:
             return level
     return ScopeLevel.BLOCKED
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SCOPE PERMISSIONS — what is allowed at each level
-# ═══════════════════════════════════════════════════════════════════════════
 
 SCOPE_PERMISSIONS: dict[str, dict[str, bool]] = {
     ScopeLevel.FULL: {
@@ -138,20 +102,12 @@ SCOPE_PERMISSIONS: dict[str, dict[str, bool]] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SCOPE DETERMINATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def determine_permitted_scope(
     truth_result: dict[str, Any] | None = None,
     override_summary: dict[str, Any] | None = None,
     data_completeness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Determine the permitted output scope for a country.
-
-    This function evaluates all available information and produces
-    the maximum scope of output that the system is defensibly
-    permitted to produce.
 
     Args:
         truth_result: Output of resolve_truth() for this country.
@@ -164,7 +120,6 @@ def determine_permitted_scope(
     scope_reasons: list[dict[str, Any]] = []
     current_scope = ScopeLevel.FULL
 
-    # ── Check 1: Truth resolution status ──
     if truth_result is not None:
         truth_status = truth_result.get("truth_status", "VALID")
         export_blocked = truth_result.get("export_blocked", False)
@@ -238,7 +193,6 @@ def determine_permitted_scope(
                 "reason": "Composite score is suppressed — context-only output.",
             })
 
-    # ── Check 2: Override results ──
     if override_summary is not None:
         if override_summary.get("has_blocking", False):
             current_scope = _most_restrictive_scope(
@@ -265,7 +219,6 @@ def determine_permitted_scope(
                 ),
             })
 
-    # ── Check 3: Data completeness ──
     if data_completeness is not None:
         axes_available = data_completeness.get("axes_available", 6)
         axes_required = data_completeness.get("axes_required", 6)
@@ -293,7 +246,6 @@ def determine_permitted_scope(
                 "reason": "No axis data available. All output suppressed.",
             })
 
-    # ── Build permissions from scope level ──
     permissions = dict(SCOPE_PERMISSIONS.get(current_scope, SCOPE_PERMISSIONS[ScopeLevel.BLOCKED]))
 
     return {
@@ -313,18 +265,15 @@ def enforce_scope(
     output: dict[str, Any],
     scope_result: dict[str, Any],
 ) -> dict[str, Any]:
-    """Apply scope restrictions to a country output dict.
+    """Return a copy of output with non-permitted fields set to None.
 
-    This function modifies the output to comply with the determined
-    scope. Fields that are not permitted are set to None with
-    an explanation.
+    Adds a "permitted_scope" block with the scope level and a warning for
+    each suppression. The copy is shallow, so the axis dicts inside
+    output["axes"] are updated in place.
 
     Args:
         output: The country JSON output dict.
         scope_result: Output of determine_permitted_scope().
-
-    Returns:
-        Modified output dict with scope enforcement applied.
     """
     permissions = scope_result.get("permissions", {})
     scope_level = scope_result.get("scope_level", ScopeLevel.BLOCKED)
@@ -359,7 +308,6 @@ def enforce_scope(
             f"level {scope_level}."
         )
 
-    # Attach scope enforcement metadata
     enforced["permitted_scope"] = {
         "scope_level": scope_level,
         "permissions": permissions,

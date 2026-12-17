@@ -1,28 +1,12 @@
 """
-backend.benchmark_registry — External Benchmark Definitions
+Registry of external datasets that ISI outputs can be checked against.
 
-Formal registry of external datasets against which ISI outputs can be
-validated. Each benchmark specifies:
-    - What it measures (construct)
-    - Which ISI axes it maps to
-    - What comparison is meaningful (rank correlation, structural check, etc.)
-    - Expected alignment range if construct is genuinely the same
-    - What divergence MEANS (construct difference vs measurement error)
-
-Design contract:
-    - Every benchmark has an explicit CONSTRUCT description.
-    - No benchmark is assumed to measure exactly the same thing as ISI.
-    - Alignment expectations include BOTH direction and magnitude bounds.
-    - STRUCTURAL_INCOMPARABILITY is a first-class outcome, not a fallback.
-    - Missing data produces NO_DATA, never silent omission.
-
-Honesty note:
-    External benchmarks validate CONSTRUCT OVERLAP, not "correctness."
-    ISI measures bilateral import concentration (HHI). External datasets
-    measure related but different things (energy security, supply risk,
-    financial exposure). Alignment confirms that ISI captures PART of what
-    the external dataset measures. Divergence may mean ISI is wrong, OR
-    that the constructs genuinely differ.
+Each benchmark records its construct, the ISI axes it maps to, the kind of
+comparison that makes sense, alignment thresholds and what divergence would
+mean. Benchmarks test construct overlap, not correctness: ISI measures
+bilateral import concentration (HHI), while most benchmarks measure related
+but different things such as energy security or supply risk. Divergence can
+mean an ISI error or a real difference between the constructs.
 """
 
 from __future__ import annotations
@@ -30,14 +14,11 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ALIGNMENT CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class AlignmentClass:
-    """Classification of ISI-benchmark alignment.
+    """How closely ISI tracks a benchmark.
 
-    NOT a quality judgment — alignment depends on construct overlap.
+    Not a quality judgment: alignment depends on how far the constructs
+    overlap.
     """
     STRONGLY_ALIGNED = "STRONGLY_ALIGNED"
     WEAKLY_ALIGNED = "WEAKLY_ALIGNED"
@@ -56,7 +37,6 @@ VALID_ALIGNMENT_CLASSES = frozenset({
 
 
 class ComparisonType:
-    """Type of comparison between ISI and external benchmark."""
     RANK_CORRELATION = "RANK_CORRELATION"
     STRUCTURAL_CONSISTENCY = "STRUCTURAL_CONSISTENCY"
     DIRECTIONAL_AGREEMENT = "DIRECTIONAL_AGREEMENT"
@@ -72,7 +52,11 @@ VALID_COMPARISON_TYPES = frozenset({
 
 
 class IntegrationStatus:
-    """Status of benchmark data integration."""
+    """Whether a benchmark's data is connected.
+
+    STRUCTURALLY_DEFINED means the comparison is specified but no data has
+    been loaded yet.
+    """
     INTEGRATED = "INTEGRATED"
     STRUCTURALLY_DEFINED = "STRUCTURALLY_DEFINED"
     NOT_INTEGRATED = "NOT_INTEGRATED"
@@ -86,15 +70,10 @@ VALID_INTEGRATION_STATUSES = frozenset({
 
 
 class BenchmarkAuthority:
-    """Authority hierarchy for benchmarks.
+    """How much a benchmark's evidence counts.
 
-    Not all benchmarks are equal. Some are close to ground truth
-    (structural constraints), some are high-confidence empirical
-    measures, and some are supporting/directional only.
-
-    This hierarchy determines:
-    - How much weight a benchmark gets in alignment scoring
-    - What happens when benchmarks at different tiers contradict
+    Sets the benchmark's weight in alignment scoring and how serious a
+    contradiction with a benchmark at another level is.
     """
     STRUCTURAL = "STRUCTURAL"           # Hard constraints, closest to ground truth
     HIGH_CONFIDENCE = "HIGH_CONFIDENCE"  # Strong empirical measures
@@ -114,10 +93,6 @@ AUTHORITY_WEIGHTS: dict[str, float] = {
     BenchmarkAuthority.SUPPORTING: 0.4,
 }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# BENCHMARK DEFINITIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _benchmark_entry(
     *,
@@ -152,7 +127,6 @@ def _benchmark_entry(
     )
     for ax in relevant_axes:
         assert 1 <= ax <= 6, f"Invalid axis {ax} for {benchmark_id}"
-    # Alignment thresholds must include strong and weak bounds
     assert "strong_alignment_min" in alignment_thresholds, (
         f"Missing strong_alignment_min for {benchmark_id}"
     )
@@ -177,8 +151,6 @@ def _benchmark_entry(
         "authority_justification": authority_justification,
     }
 
-
-# ── Axis 1: Financial ──
 
 BENCHMARK_BIS_CBS = _benchmark_entry(
     benchmark_id="EXT_BIS_CBS",
@@ -227,8 +199,6 @@ BENCHMARK_BIS_CBS = _benchmark_entry(
     ),
 )
 
-
-# ── Axis 2: Energy ──
 
 BENCHMARK_IEA_ENERGY = _benchmark_entry(
     benchmark_id="EXT_IEA_ENERGY",
@@ -325,8 +295,6 @@ BENCHMARK_EUROSTAT_ENERGY = _benchmark_entry(
 )
 
 
-# ── Axis 3: Technology ──
-
 BENCHMARK_WITS_TECH = _benchmark_entry(
     benchmark_id="EXT_WITS_TECH",
     name="World Bank WITS Technology Trade Concentration",
@@ -373,8 +341,6 @@ BENCHMARK_WITS_TECH = _benchmark_entry(
     ),
 )
 
-
-# ── Axis 4: Defense ──
 
 BENCHMARK_SIPRI_MILEX = _benchmark_entry(
     benchmark_id="EXT_SIPRI_MILEX",
@@ -469,8 +435,6 @@ BENCHMARK_SIPRI_TIV_COMPARE = _benchmark_entry(
     ),
 )
 
-
-# ── Axis 5: Critical Inputs ──
 
 BENCHMARK_EU_CRM = _benchmark_entry(
     benchmark_id="EXT_EU_CRM",
@@ -567,8 +531,6 @@ BENCHMARK_USGS_MINERALS = _benchmark_entry(
     ),
 )
 
-
-# ── Axis 6: Logistics ──
 
 BENCHMARK_UNCTAD_LSCI = _benchmark_entry(
     benchmark_id="EXT_UNCTAD_LSCI",
@@ -668,8 +630,6 @@ BENCHMARK_LPI = _benchmark_entry(
 )
 
 
-# ── Cross-Axis ──
-
 BENCHMARK_EIU_SUPPLY_CHAIN = _benchmark_entry(
     benchmark_id="EXT_EIU_SUPPLY_CHAIN",
     name="Economist Intelligence Unit Supply Chain Risk Index",
@@ -718,69 +678,48 @@ BENCHMARK_EIU_SUPPLY_CHAIN = _benchmark_entry(
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# BENCHMARK REGISTRY — Complete list
-# ═══════════════════════════════════════════════════════════════════════════
-
 EXTERNAL_BENCHMARK_REGISTRY: list[dict[str, Any]] = [
-    # Axis 1: Financial
     BENCHMARK_BIS_CBS,
-    # Axis 2: Energy
     BENCHMARK_IEA_ENERGY,
     BENCHMARK_EUROSTAT_ENERGY,
-    # Axis 3: Technology
     BENCHMARK_WITS_TECH,
-    # Axis 4: Defense
     BENCHMARK_SIPRI_MILEX,
     BENCHMARK_SIPRI_TIV_COMPARE,
-    # Axis 5: Critical Inputs
     BENCHMARK_EU_CRM,
     BENCHMARK_USGS_MINERALS,
-    # Axis 6: Logistics
     BENCHMARK_UNCTAD_LSCI,
     BENCHMARK_LPI,
-    # Cross-Axis
     BENCHMARK_EIU_SUPPLY_CHAIN,
 ]
 
-# Index by ID for fast lookup
 _BENCHMARK_BY_ID: dict[str, dict[str, Any]] = {
     b["benchmark_id"]: b for b in EXTERNAL_BENCHMARK_REGISTRY
 }
 
-# Index by axis
 _BENCHMARKS_BY_AXIS: dict[int, list[dict[str, Any]]] = {}
 for _b in EXTERNAL_BENCHMARK_REGISTRY:
     for _ax in _b["relevant_axes"]:
         _BENCHMARKS_BY_AXIS.setdefault(_ax, []).append(_b)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# QUERY API
-# ═══════════════════════════════════════════════════════════════════════════
-
 def get_benchmark_registry() -> list[dict[str, Any]]:
-    """Return the complete external benchmark registry."""
+    """Return a shallow copy of the external benchmark registry."""
     return list(EXTERNAL_BENCHMARK_REGISTRY)
 
 
 def get_benchmark_by_id(benchmark_id: str) -> dict[str, Any] | None:
-    """Look up a benchmark by its ID. Returns None if not found."""
     return _BENCHMARK_BY_ID.get(benchmark_id)
 
 
 def get_benchmarks_for_axis(axis_id: int) -> list[dict[str, Any]]:
-    """Return all benchmarks relevant to a given ISI axis."""
     return list(_BENCHMARKS_BY_AXIS.get(axis_id, []))
 
 
 def get_benchmarks_by_status(status: str) -> list[dict[str, Any]]:
-    """Filter benchmarks by integration status."""
     return [b for b in EXTERNAL_BENCHMARK_REGISTRY if b["status"] == status]
 
 
 def get_benchmark_coverage_summary() -> dict[str, Any]:
-    """Return a summary of benchmark coverage per axis."""
     coverage: dict[int, dict[str, Any]] = {}
     for ax in range(1, 7):
         benchmarks = _BENCHMARKS_BY_AXIS.get(ax, [])
@@ -836,20 +775,15 @@ def get_benchmark_coverage_summary() -> dict[str, Any]:
 
 
 def validate_benchmark_registry() -> list[str]:
-    """Run self-validation on the benchmark registry.
-
-    Returns a list of issues (empty if clean).
-    """
+    """Return a list of registry consistency issues; empty if clean."""
     issues: list[str] = []
     seen_ids: set[str] = set()
 
     for b in EXTERNAL_BENCHMARK_REGISTRY:
-        # Check for duplicate IDs
         if b["benchmark_id"] in seen_ids:
             issues.append(f"Duplicate benchmark_id: {b['benchmark_id']}")
         seen_ids.add(b["benchmark_id"])
 
-        # Check alignment thresholds are valid
         thresholds = b.get("alignment_thresholds", {})
         strong = thresholds.get("strong_alignment_min", 0)
         weak = thresholds.get("weak_alignment_min", 0)
@@ -859,12 +793,10 @@ def validate_benchmark_registry() -> list[str]:
                 f"< weak_alignment_min ({weak})"
             )
 
-        # Check all axes are 1-6
         for ax in b.get("relevant_axes", []):
             if ax < 1 or ax > 6:
                 issues.append(f"{b['benchmark_id']}: invalid axis {ax}")
 
-    # Check axis coverage — all axes should have at least one benchmark
     for ax in range(1, 7):
         if ax not in _BENCHMARKS_BY_AXIS or len(_BENCHMARKS_BY_AXIS[ax]) == 0:
             issues.append(f"Axis {ax} has no benchmarks defined")

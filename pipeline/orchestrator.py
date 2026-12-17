@@ -1,12 +1,5 @@
-"""
-pipeline.orchestrator — Main pipeline runner for ISI data ingestion.
-
-Orchestrates:
-    1. Directory structure creation (RAW → STAGING → VALIDATED → META)
-    2. Source-specific ingestion per reporter × axis
-    3. Normalization → Validation → Export
-    4. Provenance manifests and audit logs
-    5. Summary reporting
+"""Pipeline runner: ingests, validates and exports each reporter and axis,
+then writes a provenance manifest for the run.
 
 Usage:
     from pipeline.orchestrator import run_pipeline
@@ -46,11 +39,6 @@ from pipeline.ingest.logistics import ingest_logistics
 
 logger = logging.getLogger("pipeline.orchestrator")
 
-# ---------------------------------------------------------------------------
-# Axis → ingestion function mapping
-# ---------------------------------------------------------------------------
-
-# Each axis maps to one or more (source, ingest_fn) pairs
 AXIS_INGEST_MAP: dict[int, list[tuple[str, Any]]] = {
     1: [
         ("bis_lbs", ingest_bis_lbs),
@@ -74,14 +62,10 @@ AXIS_INGEST_MAP: dict[int, list[tuple[str, Any]]] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Directory structure management
-# ---------------------------------------------------------------------------
-
 def ensure_directories(reporter: str) -> dict[str, Path]:
-    """Create the full directory structure for a reporter.
+    """Create the staging, validated, meta and audit directories for a reporter.
 
-    Returns dict of {layer: path}.
+    Returns {"<layer>/<reporter>/<axis>": path}, plus "audit/<reporter>".
     """
     dirs = {}
     for axis_id, axis_info in AXIS_REGISTRY.items():
@@ -95,7 +79,6 @@ def ensure_directories(reporter: str) -> dict[str, Path]:
             d.mkdir(parents=True, exist_ok=True)
             dirs[f"{layer_name}/{reporter}/{slug}"] = d
 
-    # Audit directory
     audit_dir = AUDIT_DIR / reporter
     audit_dir.mkdir(parents=True, exist_ok=True)
     dirs[f"audit/{reporter}"] = audit_dir
@@ -103,17 +86,14 @@ def ensure_directories(reporter: str) -> dict[str, Path]:
     return dirs
 
 
-# ---------------------------------------------------------------------------
-# Single reporter × axis ingestion
-# ---------------------------------------------------------------------------
-
 def ingest_one(
     reporter: str,
     axis_id: int,
 ) -> list[tuple[BilateralDataset | None, dict]]:
-    """Ingest all data sources for one reporter × axis.
+    """Run every ingest function registered for one reporter and axis.
 
-    Returns list of (dataset, stats) tuples (one per source).
+    Returns one (dataset, stats) pair per source. A source that raises is
+    logged and returned as (None, stats) with status EXCEPTION.
     """
     if axis_id not in AXIS_INGEST_MAP:
         logger.warning("No ingestion functions registered for axis %d", axis_id)
@@ -142,17 +122,14 @@ def ingest_one(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Export stage
-# ---------------------------------------------------------------------------
-
 def export_dataset(
     dataset: BilateralDataset,
     validation_report: dict,
 ) -> dict[str, str]:
-    """Export a validated dataset to staging/validated/meta layers.
+    """Write a dataset's CSVs, metadata and validation report.
 
-    Returns dict of output paths.
+    The staging CSV and both JSON files are always written. The validated
+    CSV is written only if validation passed or warned. Returns the paths.
     """
     reporter = dataset.reporter
     axis = dataset.axis
@@ -160,23 +137,19 @@ def export_dataset(
 
     paths: dict[str, str] = {}
 
-    # Staging CSV (always written)
     staging_path = STAGING_DIR / reporter / axis / f"{source}.csv"
     dataset.to_csv(staging_path)
     paths["staging_csv"] = str(staging_path)
 
-    # Validated CSV (only if validation passed)
     if dataset.validation_status in (ValidationStatus.PASS, ValidationStatus.WARNING):
         validated_path = VALIDATED_DIR / reporter / axis / f"{source}.csv"
         dataset.to_csv(validated_path)
         paths["validated_csv"] = str(validated_path)
 
-    # Metadata JSON (always written)
     meta_path = META_DIR / reporter / axis / f"{source}_meta.json"
     dataset.to_metadata_json(meta_path)
     paths["meta_json"] = str(meta_path)
 
-    # Validation report JSON
     report_path = META_DIR / reporter / axis / f"{source}_validation.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
@@ -187,29 +160,22 @@ def export_dataset(
     return paths
 
 
-# ---------------------------------------------------------------------------
-# Main pipeline runner
-# ---------------------------------------------------------------------------
-
 def run_pipeline(
     reporters: str | list[str] | None = None,
     axes: list[int] | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Run the full ISI data ingestion pipeline.
+    """Run ingestion, validation and export.
 
     Args:
-        reporters: Single ISO-2 code, list of codes, or None for all.
-        axes: List of axis IDs to process, or None for all.
-        dry_run: If True, ingest and validate but don't export.
+        reporters: One ISO-2 code, a list of codes, or None for all countries.
+        axes: Axis IDs to process, or None for all.
+        dry_run: If True, ingest and validate but write no exports or manifest.
 
     Returns:
-        Comprehensive results dict with:
-        - manifest: full provenance record
-        - results: per-reporter per-axis results
-        - summary: aggregate statistics
+        Dict with "manifest" (IngestionManifest), "results" (per reporter,
+        per axis), "summary" (counts) and "run_id".
     """
-    # Resolve reporters
     if reporters is None:
         reporter_list = sorted(ALL_ISI_COUNTRIES)
     elif isinstance(reporters, str):
@@ -217,13 +183,11 @@ def run_pipeline(
     else:
         reporter_list = list(reporters)
 
-    # Resolve axes
     if axes is None:
         axis_list = sorted(AXIS_REGISTRY.keys())
     else:
         axis_list = list(axes)
 
-    # Initialize manifest
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     manifest = IngestionManifest(
         run_id=run_id,
@@ -264,7 +228,6 @@ def run_pipeline(
             axis_slug = AXIS_SLUGS.get(axis_id, f"axis_{axis_id}")
             logger.info("  Axis %d (%s):", axis_id, axis_slug)
 
-            # Ingest all sources for this axis
             ingestion_results = ingest_one(reporter, axis_id)
 
             axis_results: list[dict] = []
@@ -289,7 +252,6 @@ def run_pipeline(
                 summary["datasets_ingested"] += 1
                 summary["total_records"] += len(dataset.records)
 
-                # Validate
                 validation_report = validate_and_report(dataset)
                 val_status = dataset.validation_status
                 summary["datasets_validated"] += 1
@@ -317,7 +279,6 @@ def run_pipeline(
                     warnings=dataset.validation_warnings,
                 )
 
-                # Export
                 export_paths = {}
                 if not dry_run:
                     export_paths = export_dataset(dataset, validation_report)
@@ -338,18 +299,15 @@ def run_pipeline(
         all_results[reporter] = reporter_results
         summary["reporters_processed"] += 1
 
-    # Finalize manifest
     manifest.end_time = datetime.now(timezone.utc).isoformat()
     manifest.status = "COMPLETED"
 
-    # Write manifest
     if not dry_run:
         AUDIT_DIR.mkdir(parents=True, exist_ok=True)
         manifest_path = AUDIT_DIR / f"manifest_{run_id}.json"
         manifest.to_json(manifest_path)
         logger.info("Manifest: %s", manifest_path)
 
-    # Summary
     logger.info("")
     logger.info("=" * 70)
     logger.info("PIPELINE SUMMARY")
@@ -366,12 +324,7 @@ def run_pipeline(
     }
 
 
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
-
 def main() -> None:
-    """CLI entry point for the pipeline."""
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -401,7 +354,6 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Configure logging
     level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(
         level=level,
@@ -416,7 +368,6 @@ def main() -> None:
         dry_run=args.dry_run,
     )
 
-    # Exit code based on results
     if results["summary"]["datasets_failed"] > 0:
         sys.exit(1)
     sys.exit(0)

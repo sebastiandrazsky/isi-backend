@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Defense Channel A: Aggregate Supplier Concentration (2019-2024)
+"""ISI v0.1 defense Channel A: aggregate supplier concentration (2019-2024).
 
 Input:
   data/processed/defense/sipri_bilateral_2019_2024_flat.csv
@@ -26,8 +26,6 @@ Constraints:
   - Hard-fail if any share < 0 or > 1
   - Hard-fail if any HHI not in [0, 1]
   - EU-27 only in output
-
-Task: ISI-DEFENSE-CHANNEL-A
 """
 
 import csv
@@ -82,7 +80,6 @@ def main():
     print(f"  Rows read: {rows_read}")
     print(f"  EU-27 recipients: {len(rec_totals)}")
 
-    # Check zero-volume recipients
     zero_vol = [r for r, t in rec_totals.items() if t == 0.0]
     if zero_vol:
         print(f"  WARNING: zero-volume recipients: {sorted(zero_vol)}")
@@ -111,7 +108,6 @@ def main():
             if total == 0.0:
                 continue
 
-            # Collect suppliers for this recipient
             sup_pairs = sorted(
                 [(sup, val) for (r, sup), val in pair_values.items() if r == rec],
                 key=lambda x: x[0],
@@ -135,19 +131,16 @@ def main():
                 share_sum += share
                 hhi += share ** 2
 
-            # Verify shares sum
             if abs(share_sum - 1.0) > SHARE_SUM_TOLERANCE:
                 print(f"FATAL: shares sum to {share_sum} for {rec}", file=sys.stderr)
                 sys.exit(1)
 
-            # Verify HHI bounds
             if hhi < 0.0 or hhi > 1.0 + SHARE_SUM_TOLERANCE:
                 print(f"FATAL: HHI out of bounds ({hhi}) for {rec}", file=sys.stderr)
                 sys.exit(1)
 
             cw.writerow([rec, hhi])
 
-    # EU-27 coverage
     present = sorted(EU27 & set(rec_totals.keys()))
     missing = sorted(EU27 - set(rec_totals.keys()))
 

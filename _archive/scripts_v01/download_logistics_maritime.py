@@ -65,7 +65,7 @@ def try_download(dataset_code, params=None):
 
 
 def split_maritime_by_country(csv_text, geo_col="geo"):
-    """Split a maritime CSV by country code, write per-country files."""
+    """Write one CSV per maritime reporter; return the number of files written."""
     reader = csv.DictReader(io.StringIO(csv_text))
     fieldnames = reader.fieldnames
     
@@ -73,7 +73,6 @@ def split_maritime_by_country(csv_text, geo_col="geo"):
         print("  ERROR: no header in maritime CSV")
         return 0
     
-    # Find the geo column
     geo_column = None
     for col in fieldnames:
         if col.lower().strip() in ("geo", "rep_mar", "reporter"):
@@ -84,7 +83,6 @@ def split_maritime_by_country(csv_text, geo_col="geo"):
         print(f"  ERROR: no geo column found. Headers: {fieldnames}")
         return 0
     
-    # Group rows by country
     by_country = {}
     for row in reader:
         geo = row[geo_column].strip().upper()
@@ -96,7 +94,6 @@ def split_maritime_by_country(csv_text, geo_col="geo"):
             by_country[geo] = []
         by_country[geo].append(row)
     
-    # Write per-country files
     count = 0
     for geo, rows in sorted(by_country.items()):
         iso_lower = MARITIME_ISO2[geo]
@@ -131,7 +128,6 @@ def main():
         print("\nWARNING: No maritime dataset could be downloaded.")
         print("The parser will proceed without maritime data (with warnings).")
     
-    # List final state
     print("\n" + "=" * 64)
     print("Files in data/raw/logistics/:")
     for f in sorted(RAW_DIR.glob("*.csv")):

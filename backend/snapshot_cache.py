@@ -1,31 +1,8 @@
-"""
-backend.snapshot_cache — Thread-safe, bounded, keyed snapshot cache.
+"""Thread-safe, bounded LRU cache of snapshot artifacts.
 
-Replaces the flat ``_cache: dict[str, Any]`` in isi_api_v01.py with a
-structured cache keyed by ``(methodology_version, year, artifact)``.
-
-Design contract:
-    - All snapshot data is loaded from disk exactly once per key.
-    - Cache is bounded by MAX_CACHED_SNAPSHOTS (default 3) at the
-      snapshot level (methodology, year). Individual artifacts within
-      a cached snapshot do not count separately toward the bound.
-    - LRU eviction: least-recently-used snapshot is evicted when
-      a new snapshot exceeds the bound.
-    - Thread-safe via threading.Lock.
-    - No mutation of cached data. Read-only after load.
-    - Backward-compatible: existing endpoints can use get_artifact()
-      with the latest snapshot transparently.
-
-Cache key design:
-    Level 1: (methodology_version, year)  → SnapshotSlot
-    Level 2: artifact string              → parsed JSON data
-
-    Artifact naming convention:
-        "isi"           → isi.json
-        "country:SE"    → country/SE.json
-        "axis:1"        → axis/1.json
-        "hash_summary"  → HASH_SUMMARY.json
-        "manifest"      → MANIFEST.json
+Entries are keyed by (methodology_version, year), then by artifact name.
+MAX_CACHED_SNAPSHOTS bounds the number of snapshots, not artifacts. Each
+artifact is read from disk once and is read-only after that.
 """
 
 from __future__ import annotations
@@ -40,10 +17,6 @@ from typing import Any
 
 logger = logging.getLogger("isi.cache")
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-
 MAX_CACHED_SNAPSHOTS: int = int(os.getenv("MAX_CACHED_SNAPSHOTS", "3"))
 """Maximum number of (methodology, year) snapshot slots held in memory.
 Controlled by MAX_CACHED_SNAPSHOTS env var. Default: 3."""
@@ -53,17 +26,12 @@ MAX_ARTIFACTS_PER_SNAPSHOT: int = 50
 hash_summary + 6 axes + 27 countries) — 50 gives safe headroom.
 Prevents unbounded memory growth from malformed artifact keys."""
 
-# Canonical regexes — imported from constants (single source of truth)
 from backend.constants import (  # noqa: E402
     METHODOLOGY_RE,
     COUNTRY_CODE_RE,
     AXIS_ID_RE,
 )
 
-
-# ---------------------------------------------------------------------------
-# Artifact path resolution
-# ---------------------------------------------------------------------------
 
 def _artifact_to_path(snapshot_dir: Path, artifact: str) -> Path:
     """Map an artifact key to its filesystem path within a snapshot directory.
@@ -76,11 +44,9 @@ def _artifact_to_path(snapshot_dir: Path, artifact: str) -> Path:
         "manifest"      → MANIFEST.json
         "signature"     → SIGNATURE.json
 
-    Raises ValueError for unrecognised artifact keys.
-    Raises ValueError if resolved path escapes the snapshot directory
-    (path traversal guard).
+    Raises ValueError for keys that are too long, unknown, or that resolve
+    outside the snapshot directory.
     """
-    # Reject overlong artifact keys (max 64 chars)
     if len(artifact) > 64:
         raise ValueError(f"Artifact key too long: {len(artifact)} chars (max 64)")
 
@@ -123,35 +89,15 @@ def _artifact_to_path(snapshot_dir: Path, artifact: str) -> Path:
     return resolved
 
 
-# ---------------------------------------------------------------------------
-# SnapshotCache
-# ---------------------------------------------------------------------------
-
 class SnapshotCache:
-    """Thread-safe, bounded, LRU cache for snapshot artifacts.
-
-    Usage::
-
-        cache = SnapshotCache()
-
-        # Load an artifact from a resolved snapshot path
-        data = cache.get_artifact(
-            methodology_version="v1.0",
-            year=2024,
-            artifact="isi",
-            snapshot_dir=Path("backend/snapshots/v1.0/2024"),
-        )
-
-        # data is the parsed JSON, cached for subsequent calls
-    """
+    """Thread-safe, bounded, LRU cache for snapshot artifacts."""
 
     def __init__(self, max_snapshots: int | None = None) -> None:
         self._max: int = max_snapshots if max_snapshots is not None else MAX_CACHED_SNAPSHOTS
         self._lock: threading.Lock = threading.Lock()
-        # OrderedDict keyed by (methodology_version, year)
-        # Values are dicts mapping artifact → parsed JSON
+        # (methodology_version, year) -> {artifact: parsed JSON}, in LRU order.
         self._slots: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
-        # Pinned mtimes for tamper detection — {slot_key: {artifact: mtime}}
+        # Pinned mtimes for tamper detection: {slot_key: {artifact: mtime}}.
         self._mtimes: dict[tuple[str, int], dict[str, float]] = {}
 
     def get_artifact(
@@ -172,18 +118,15 @@ class SnapshotCache:
         Returns:
             Parsed JSON data (dict or list). None if file does not exist.
 
-        Thread-safety:
-            Lock is held only during dict operations, not during disk I/O.
-            This means two threads may both attempt to load the same file
-            concurrently. The last writer wins, but since snapshot data is
-            immutable and deterministic, both will produce identical results.
+        Raises:
+            ValueError: on a malformed methodology_version, a non-positive
+                year, or an artifact key _artifact_to_path rejects.
 
-        Defensive checks:
-            - methodology_version and year must be non-empty / positive.
-            - Artifact path must stay within snapshot_dir (no traversal).
-            - Eviction is atomic at snapshot-level (entire slot removed).
+        Thread-safety:
+            The lock covers dict operations, not disk I/O, so two threads
+            may load the same file at once. Snapshot data is immutable, so
+            both loads give the same result and either write can win.
         """
-        # --- Defensive assertions ---
         if not methodology_version or not isinstance(methodology_version, str):
             raise ValueError(
                 f"methodology_version must be a non-empty string, "
@@ -208,21 +151,21 @@ class SnapshotCache:
             else:
                 slot = None
 
-        # Load from disk (outside lock)
-        # _artifact_to_path includes path traversal guard + allowlist checks
+        # Read outside the lock. _artifact_to_path enforces the allowlist
+        # and the traversal guard.
         filepath = _artifact_to_path(snapshot_dir, artifact)
 
-        # Mtime pinning — record file mtime on first load, detect changes
+        # Pin the mtime at first load so check_tamper can detect changes.
         file_mtime = filepath.stat().st_mtime if filepath.is_file() else None
         data = self._load_json(filepath)
 
         with self._lock:
             if slot_key not in self._slots:
-                # New snapshot slot — atomic eviction of entire oldest slot
+                # Evict whole slots, oldest first, never single artifacts.
                 while len(self._slots) >= self._max:
                     evicted_key, evicted_slot = self._slots.popitem(last=False)
                     artifact_count = len(evicted_slot)
-                    evicted_slot.clear()  # Explicit clear — no partial retention
+                    evicted_slot.clear()
                     logger.info(
                         "Cache eviction: %s/%s (%d artifacts, max_snapshots=%d)",
                         evicted_key[0], evicted_key[1], artifact_count, self._max,
@@ -230,7 +173,6 @@ class SnapshotCache:
                 self._slots[slot_key] = {}
                 self._mtimes[slot_key] = {}
 
-            # Artifact count cap — refuse to cache beyond MAX_ARTIFACTS_PER_SNAPSHOT
             if len(self._slots[slot_key]) >= MAX_ARTIFACTS_PER_SNAPSHOT:
                 logger.warning(
                     "Artifact count cap reached for %s/%s (%d). "
@@ -243,7 +185,6 @@ class SnapshotCache:
             self._slots.move_to_end(slot_key)
             self._slots[slot_key][artifact] = data
 
-            # Pin mtime for tamper detection
             if slot_key not in self._mtimes:
                 self._mtimes[slot_key] = {}
             if file_mtime is not None:
@@ -288,7 +229,6 @@ class SnapshotCache:
                 tampered.append(artifact)
 
         if tampered:
-            # Atomic invalidation — drop entire slot
             with self._lock:
                 self._slots.pop(slot_key, None)
                 self._mtimes.pop(slot_key, None)
@@ -331,13 +271,11 @@ class SnapshotCache:
 
     @property
     def snapshot_count(self) -> int:
-        """Number of snapshot slots currently cached."""
         with self._lock:
             return len(self._slots)
 
     @property
     def stats(self) -> dict[str, Any]:
-        """Cache statistics for diagnostics."""
         with self._lock:
             slots_info = []
             for (mv, yr), artifacts in self._slots.items():
@@ -354,7 +292,7 @@ class SnapshotCache:
 
     @staticmethod
     def _load_json(filepath: Path) -> Any:
-        """Load and parse a JSON file. Returns None if file does not exist."""
+        """Return the parsed JSON, or None if the file does not exist."""
         if not filepath.is_file():
             return None
         with open(filepath, encoding="utf-8") as fh:

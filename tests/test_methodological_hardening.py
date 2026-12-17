@@ -1,17 +1,4 @@
-"""
-tests.test_methodological_hardening — Post–real-data integration hardening tests.
-
-Covers all 9 tasks from the Methodological Hardening Pass:
-    Task 1: Defense Axis Interpretation Hardening
-    Task 2: Time Window Discipline
-    Task 3: Non-State Entity Classification
-    Task 4: Cross-Axis Comparability Hardening
-    Task 5: Output Interpretation Safeguards
-    Task 6: Defense Axis Validation Sanity Check
-    Task 7: SIPRI Ingestion Final Hardening
-    Task 8: Document True Limitations (docs — verified by existence)
-    Task 9: DO NOT OVERBUILD (constraint — no new sources)
-"""
+"""Tests for axis metadata, SIPRI entity classification and defense plausibility checks."""
 
 from __future__ import annotations
 
@@ -24,15 +11,10 @@ from typing import Any
 import pytest
 
 
-# ===========================================================================
-# TASK 1 — DEFENSE AXIS INTERPRETATION HARDENING
-# ===========================================================================
-
 class TestDefenseAxisInterpretation:
     """Every defense output must carry scope/TIV/exclusion metadata."""
 
     def test_axis_registry_defense_has_value_type(self):
-        """Defense axis must declare value_type = TIV_MN."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         assert defense["value_type"] == "TIV_MN", (
@@ -40,7 +22,7 @@ class TestDefenseAxisInterpretation:
         )
 
     def test_axis_registry_defense_has_interpretation_note(self):
-        """Defense axis must have explicit interpretation_note about TIV != monetary."""
+        """interpretation_note must say TIV is not a monetary value."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         note = defense["interpretation_note"]
@@ -49,7 +31,6 @@ class TestDefenseAxisInterpretation:
         assert "monetary" in note.lower() or "usd" in note.upper()
 
     def test_axis_registry_defense_has_exclusions(self):
-        """Defense axis must list what SIPRI does NOT cover."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         exclusions = defense["exclusions"]
@@ -62,14 +43,12 @@ class TestDefenseAxisInterpretation:
         assert "cyber" in exclusion_text or "electronic warfare" in exclusion_text
 
     def test_axis_registry_defense_has_scope(self):
-        """Defense axis must have a scope description."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         assert "scope" in defense
         assert "major conventional weapons" in defense["scope"].lower()
 
     def test_axis_registry_defense_confidence_baseline(self):
-        """Defense axis confidence_baseline must be lower than trade axes."""
         from pipeline.config import AXIS_REGISTRY
         defense_cb = AXIS_REGISTRY[4]["confidence_baseline"]
         energy_cb = AXIS_REGISTRY[2]["confidence_baseline"]
@@ -82,7 +61,6 @@ class TestDefenseAxisInterpretation:
         )
 
     def test_axis_result_to_dict_includes_axis_constraints(self):
-        """AxisResult.to_dict() must include axis_constraints field."""
         from backend.axis_result import AxisResult
         ar = AxisResult(
             country="JP", axis_id=4, axis_slug="defense",
@@ -98,7 +76,6 @@ class TestDefenseAxisInterpretation:
         assert len(c["exclusions"]) >= 5
 
     def test_defense_axis_constraints_tiv_warning(self):
-        """Defense axis_constraints must warn that TIV != monetary value."""
         from backend.axis_result import AxisResult
         ar = AxisResult(
             country="JP", axis_id=4, axis_slug="defense",
@@ -111,27 +88,18 @@ class TestDefenseAxisInterpretation:
         assert "incommensurable" in note.lower() or "cannot be compared" in note.lower()
 
 
-# ===========================================================================
-# TASK 2 — TIME WINDOW DISCIPLINE
-# ===========================================================================
-
 class TestTimeWindowDiscipline:
-    """Window semantics, procurement lumpiness, temporal sensitivity encoded."""
-
     def test_defense_window_type_is_rolling(self):
-        """Defense axis must declare rolling_delivery_window, not annual_flow."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         assert defense["window_type"] == "rolling_delivery_window"
 
     def test_defense_temporal_sensitivity_is_high(self):
-        """Defense axis temporal_sensitivity must be 'high'."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         assert defense["temporal_sensitivity"] == "high"
 
     def test_defense_window_semantics_mentions_lumpiness(self):
-        """Defense window_semantics must explain procurement lumpiness."""
         from pipeline.config import AXIS_REGISTRY
         defense = AXIS_REGISTRY[4]
         ws = defense["window_semantics"]
@@ -152,7 +120,6 @@ class TestTimeWindowDiscipline:
         assert AXIS_REGISTRY[1]["window_type"] == "snapshot"
 
     def test_all_axes_have_window_semantics(self):
-        """Every axis must declare window_type and window_semantics."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             assert "window_type" in info, f"Axis {info['slug']} missing window_type"
@@ -160,34 +127,27 @@ class TestTimeWindowDiscipline:
             assert info["window_semantics"], f"Axis {info['slug']} has empty window_semantics"
 
 
-# ===========================================================================
-# TASK 3 — NON-STATE ENTITY CLASSIFICATION
-# ===========================================================================
-
 class TestNonStateEntityClassification:
-    """STATE / MULTINATIONAL / NONSTATE / UNKNOWN — no blanket drop."""
+    """SIPRI parties that are not states are all dropped, but each one is classified
+    as MULTINATIONAL, NONSTATE or UNKNOWN so the ingestion stats can count them."""
 
     def test_multinational_orgs_classified_correctly(self):
-        """NATO, AU, UN must map to __MULTINATIONAL__, not __NONSTATE__."""
         from pipeline.config import SIPRI_TO_ISO2
         assert SIPRI_TO_ISO2["NATO**"] == "__MULTINATIONAL__"
         assert SIPRI_TO_ISO2["African Union**"] == "__MULTINATIONAL__"
         assert SIPRI_TO_ISO2["United Nations**"] == "__MULTINATIONAL__"
 
     def test_armed_groups_classified_correctly(self):
-        """Hezbollah, Houthis, RSF must remain __NONSTATE__."""
         from pipeline.config import SIPRI_TO_ISO2
         assert SIPRI_TO_ISO2["Hezbollah (Lebanon)*"] == "__NONSTATE__"
         assert SIPRI_TO_ISO2["Houthi rebels (Yemen)*"] == "__NONSTATE__"
         assert SIPRI_TO_ISO2["RSF (Sudan)*"] == "__NONSTATE__"
 
     def test_unknown_entities_classified_correctly(self):
-        """Unknown recipients/suppliers must map to __UNKNOWN__."""
         from pipeline.config import SIPRI_TO_ISO2
         assert SIPRI_TO_ISO2["Unknown recipient(s)"] == "__UNKNOWN__"
 
     def test_classify_sipri_entity_function(self):
-        """_classify_sipri_entity returns correct category."""
         from pipeline.ingest.sipri import _classify_sipri_entity
         assert _classify_sipri_entity("NATO**") == "MULTINATIONAL"
         assert _classify_sipri_entity("Hezbollah (Lebanon)*") == "NONSTATE"
@@ -197,7 +157,6 @@ class TestNonStateEntityClassification:
         assert _classify_sipri_entity("") == "UNMAPPED"
 
     def test_resolve_sipri_country_drops_all_sentinel_codes(self):
-        """All sentinel codes (__NONSTATE__, __MULTINATIONAL__, __UNKNOWN__) resolve to None."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("NATO**") is None
         assert _resolve_sipri_country("Hezbollah (Lebanon)*") is None
@@ -205,7 +164,6 @@ class TestNonStateEntityClassification:
         assert _resolve_sipri_country("African Union**") is None
 
     def test_entity_classification_in_stats(self):
-        """Ingestion stats must include entity_classification breakdown."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = _make_test_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -235,22 +193,14 @@ class TestNonStateEntityClassification:
             assert "suppliers_multinational" in ec
 
     def test_aggregate_partner_iso2_includes_multinational(self):
-        """AGGREGATE_PARTNER_ISO2 must include __MULTINATIONAL__ sentinel."""
         from pipeline.config import AGGREGATE_PARTNER_ISO2
         assert "__MULTINATIONAL__" in AGGREGATE_PARTNER_ISO2
         assert "__NONSTATE__" in AGGREGATE_PARTNER_ISO2
         assert "__UNKNOWN__" in AGGREGATE_PARTNER_ISO2
 
 
-# ===========================================================================
-# TASK 4 — CROSS-AXIS COMPARABILITY HARDENING
-# ===========================================================================
-
 class TestCrossAxisComparability:
-    """Axis-level metadata: value_type, confidence score, scope limitations."""
-
     def test_all_axes_have_value_type(self):
-        """Every axis must declare its value_type."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             assert "value_type" in info, f"Axis {info['slug']} missing value_type"
@@ -259,7 +209,6 @@ class TestCrossAxisComparability:
             )
 
     def test_all_axes_have_confidence_baseline(self):
-        """Every axis must declare a confidence_baseline ∈ (0, 1]."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             cb = info["confidence_baseline"]
@@ -268,13 +217,11 @@ class TestCrossAxisComparability:
             )
 
     def test_all_axes_have_scope(self):
-        """Every axis must have a non-empty scope description."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             assert info.get("scope"), f"Axis {info['slug']} has empty/missing scope"
 
     def test_all_axes_have_interpretation_note(self):
-        """Every axis must have a non-empty interpretation_note."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             assert info.get("interpretation_note"), (
@@ -282,7 +229,6 @@ class TestCrossAxisComparability:
             )
 
     def test_all_axes_have_exclusions(self):
-        """Every axis must list at least 2 exclusions."""
         from pipeline.config import AXIS_REGISTRY
         for axis_id, info in AXIS_REGISTRY.items():
             excl = info.get("exclusions", [])
@@ -291,7 +237,6 @@ class TestCrossAxisComparability:
             )
 
     def test_axis_constraints_in_axis_result_all_axes(self):
-        """AxisResult.to_dict() includes axis_constraints for every axis."""
         from backend.axis_result import AxisResult, AXIS_ID_TO_SLUG
         for axis_id in range(1, 7):
             ar = AxisResult(
@@ -312,7 +257,6 @@ class TestCrossAxisComparability:
             )
 
     def test_defense_value_type_differs_from_trade_axes(self):
-        """Defense (TIV_MN) must have different value_type from trade axes (USD_MN)."""
         from pipeline.config import AXIS_REGISTRY
         assert AXIS_REGISTRY[4]["value_type"] == "TIV_MN"
         assert AXIS_REGISTRY[2]["value_type"] == "USD_MN"
@@ -320,15 +264,8 @@ class TestCrossAxisComparability:
         assert AXIS_REGISTRY[5]["value_type"] == "USD_MN"
 
 
-# ===========================================================================
-# TASK 5 — OUTPUT INTERPRETATION SAFEGUARDS
-# ===========================================================================
-
 class TestOutputInterpretationSafeguards:
-    """Every output must include caveats/limitations."""
-
     def test_bilateral_dataset_metadata_has_caveats(self):
-        """BilateralDataset.to_metadata_json() must include interpretation_caveats."""
         from pipeline.schema import BilateralDataset, BilateralRecord
         ds = BilateralDataset(
             reporter="JP", axis="defense", source="sipri",
@@ -348,12 +285,10 @@ class TestOutputInterpretationSafeguards:
             assert "axis_constraints" in meta
             caveats = meta["interpretation_caveats"]
             assert len(caveats) >= 1, "Defense axis should have caveats"
-            # TIV caveat must be present for defense axis
             caveat_text = " ".join(caveats).lower()
             assert "tiv" in caveat_text
 
     def test_energy_axis_metadata_has_caveats(self):
-        """Energy axis metadata must also include interpretation_caveats."""
         from pipeline.schema import BilateralDataset, BilateralRecord
         ds = BilateralDataset(
             reporter="JP", axis="energy", source="un_comtrade",
@@ -375,7 +310,6 @@ class TestOutputInterpretationSafeguards:
             assert c["value_type"] == "USD_MN"
 
     def test_axis_result_to_dict_constraints_always_present(self):
-        """axis_constraints must be present even for INVALID results."""
         from backend.axis_result import make_invalid_axis
         ar = make_invalid_axis("JP", 4, "sipri", warnings=("D-5",))
         d = ar.to_dict()
@@ -383,20 +317,12 @@ class TestOutputInterpretationSafeguards:
         assert d["axis_constraints"]["value_type"] == "TIV_MN"
 
 
-# ===========================================================================
-# TASK 6 — DEFENSE AXIS VALIDATION SANITY CHECK
-# ===========================================================================
-
 class TestDefenseValidationSanityCheck:
-    """Extreme concentration detection, plausibility warnings for defense."""
-
     def test_defense_plausibility_check_exists(self):
-        """check_defense_plausibility must be in ALL_CHECKS."""
         from pipeline.validate import ALL_CHECKS, check_defense_plausibility
         assert check_defense_plausibility in ALL_CHECKS
 
     def test_defense_plausibility_skips_non_defense(self):
-        """check_defense_plausibility returns PASS for non-defense datasets."""
         from pipeline.validate import check_defense_plausibility
         from pipeline.schema import BilateralDataset, BilateralRecord
         ds = BilateralDataset(
@@ -431,7 +357,7 @@ class TestDefenseValidationSanityCheck:
         ))
         ds.compute_metadata()
         result = check_defense_plausibility(ds)
-        # WARNING, not FAIL — defense concentration is structurally normal
+        # Concentrated defense supply is structurally normal, so this must not fail.
         assert result.passed, "Defense concentration should be WARNING, not FAIL"
         assert any("W-DEFENSE-CONCENTRATION" in w for w in result.warnings)
         # Warning must explain SIPRI scope
@@ -458,7 +384,6 @@ class TestDefenseValidationSanityCheck:
         assert any("W-DEFENSE-SPARSE" in w for w in result.warnings)
 
     def test_defense_plausibility_flags_wrong_unit(self):
-        """Defense records with unit=USD_MN must be flagged."""
         from pipeline.validate import check_defense_plausibility
         from pipeline.schema import BilateralDataset, BilateralRecord
         ds = BilateralDataset(
@@ -474,15 +399,8 @@ class TestDefenseValidationSanityCheck:
         assert any("W-DEFENSE-UNIT-MISMATCH" in w for w in result.warnings)
 
 
-# ===========================================================================
-# TASK 7 — SIPRI INGESTION FINAL HARDENING
-# ===========================================================================
-
 class TestSIPRIIngestionHardening:
-    """Strict schema, deterministic parsing, full lineage tracking."""
-
     def test_sipri_records_use_tiv_unit(self):
-        """SIPRI ingestion must produce records with unit='TIV_MN'."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = _make_test_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -503,7 +421,6 @@ class TestSIPRIIngestionHardening:
                 )
 
     def test_sipri_stats_include_entity_classification(self):
-        """Stats must include entity_classification breakdown."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = _make_test_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -526,7 +443,6 @@ class TestSIPRIIngestionHardening:
             assert "suppliers_state" in ec
 
     def test_sipri_stats_include_multinational_counters(self):
-        """Stats must include separate rows_multinational_* counters."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = _make_test_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -546,7 +462,6 @@ class TestSIPRIIngestionHardening:
             assert "rows_unknown_supplier" in stats
 
     def test_sipri_all_records_axis_defense(self):
-        """Every SIPRI record must have axis='defense'."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = _make_test_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -566,58 +481,36 @@ class TestSIPRIIngestionHardening:
                 assert r.source == "sipri"
 
 
-# ===========================================================================
-# TASK 8 — DOCUMENT TRUE LIMITATIONS (structural tests)
-# ===========================================================================
-
 class TestDocumentationExists:
-    """Verify documentation completeness."""
-
     def test_pipeline_architecture_doc_exists(self):
-        """PIPELINE_ARCHITECTURE.md must exist."""
         doc_path = Path(__file__).parent.parent / "docs" / "PIPELINE_ARCHITECTURE.md"
         assert doc_path.is_file(), f"Missing: {doc_path}"
 
     def test_agent_rules_doc_exists(self):
-        """AGENT_RULES.md must exist."""
         doc_path = Path(__file__).parent.parent / "docs" / "AGENT_RULES.md"
         assert doc_path.is_file(), f"Missing: {doc_path}"
 
 
-# ===========================================================================
-# TASK 9 — DO NOT OVERBUILD (constraint verification)
-# ===========================================================================
-
 class TestNoOverbuild:
-    """Verify no new data sources or axes were added."""
+    """Guards the fixed set of six axes and eight data sources."""
 
     def test_axis_count_unchanged(self):
-        """Must still be exactly 6 axes."""
         from pipeline.config import AXIS_REGISTRY
         assert len(AXIS_REGISTRY) == 6
 
     def test_source_count_unchanged(self):
-        """SOURCES tuple must not have new entries."""
         from pipeline.config import SOURCES
-        assert len(SOURCES) == 8  # 8 canonical sources
+        assert len(SOURCES) == 8
 
     def test_no_new_axis_slugs(self):
-        """Axis slugs must be the canonical 6."""
         from pipeline.config import AXIS_SLUGS
         expected = {1: "financial", 2: "energy", 3: "technology",
                     4: "defense", 5: "critical_inputs", 6: "logistics"}
         assert AXIS_SLUGS == expected
 
 
-# ===========================================================================
-# INTEGRATION — AXIS CONSTRAINTS PROPAGATION
-# ===========================================================================
-
 class TestAxisConstraintsPropagation:
-    """Verify axis_constraints propagate through the full output chain."""
-
     def test_composite_result_axes_have_constraints(self):
-        """CompositeResult.to_dict()['axes'] must each include axis_constraints."""
         from backend.axis_result import (
             AxisResult, CompositeResult, compute_composite_v11,
             AXIS_ID_TO_SLUG,
@@ -644,7 +537,6 @@ class TestAxisConstraintsPropagation:
             assert "exclusions" in c
 
     def test_defense_axis_in_composite_has_tiv_warning(self):
-        """Defense axis within composite must carry TIV interpretation warning."""
         from backend.axis_result import (
             AxisResult, compute_composite_v11, AXIS_ID_TO_SLUG,
         )
@@ -664,10 +556,6 @@ class TestAxisConstraintsPropagation:
         assert defense_ax["axis_constraints"]["value_type"] == "TIV_MN"
         assert "TIV" in defense_ax["axis_constraints"]["interpretation_note"]
 
-
-# ===========================================================================
-# Helpers
-# ===========================================================================
 
 def _make_test_sipri_csv(path: Path, rows: list[list[str]]) -> Path:
     """Create a synthetic SIPRI CSV with 11-line preamble and 17-column header.
@@ -693,6 +581,5 @@ def _make_test_sipri_csv(path: Path, rows: list[list[str]]) -> Path:
             "TIV delivery values", "Local production",
         ])
         for row in rows:
-            # Caller provides 17 values matching the header above
             writer.writerow(row)
     return path

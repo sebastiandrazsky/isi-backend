@@ -1,14 +1,6 @@
 """
-tests/test_institutional_upgrade.py — Tests for the 4-Layer Institutional Upgrade
-
-Tests cover:
-    LAYER 1: Threshold Justification Registry (backend/threshold_registry.py)
-    LAYER 2: External Contradiction Testing (backend/falsification.py)
-    LAYER 3: Decision-Grade Country Usability (backend/eligibility.py:DecisionUsabilityClass)
-    LAYER 4: Authority Unification (calibration.py ↔ eligibility.py consistency)
-
-Every test class is documented with the layer it validates and the specific
-invariant being checked. Test count: 120+
+Tests for the threshold registry, falsification checks, decision usability
+classes, and consistency between calibration.py and eligibility.py.
 """
 
 from __future__ import annotations
@@ -17,13 +9,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER 1: THRESHOLD JUSTIFICATION REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestThresholdRegistryStructure:
-    """The threshold registry must be well-formed and complete."""
-
     def test_registry_nonempty(self) -> None:
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         assert len(THRESHOLD_JUSTIFICATION_REGISTRY) >= 20, (
@@ -81,7 +67,6 @@ class TestThresholdRegistryStructure:
                 f"Threshold '{entry['threshold_id']}' sensitivity_band "
                 f"missing 'low' or 'high'"
             )
-            # low should be <= current_value <= high for numeric thresholds
             if isinstance(entry["current_value"], (int, float)):
                 assert band["low"] <= entry["current_value"] <= band["high"], (
                     f"Threshold '{entry['threshold_id']}': current_value "
@@ -121,10 +106,7 @@ class TestThresholdRegistryStructure:
 
 
 class TestThresholdRegistryCompleteness:
-    """Registry must cover all critical thresholds from source modules."""
-
     def test_governance_baselines_covered(self) -> None:
-        """All 6 axis confidence baselines must be registered."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         baseline_ids = {
             e["threshold_id"] for e in THRESHOLD_JUSTIFICATION_REGISTRY
@@ -135,13 +117,12 @@ class TestThresholdRegistryCompleteness:
         )
 
     def test_governance_penalties_covered(self) -> None:
-        """All confidence penalties must be registered."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         penalty_ids = {
             e["threshold_id"] for e in THRESHOLD_JUSTIFICATION_REGISTRY
             if e["threshold_id"].startswith("GOV_PENALTY_")
         }
-        # At least 7 penalties: SINGLE_CHANNEL_A, SINGLE_CHANNEL_B,
+        # Registered penalties: SINGLE_CHANNEL_A, SINGLE_CHANNEL_B,
         # CPIS, GRANULARITY, ZERO_BILATERAL, PRODUCER_INVERSION,
         # SANCTIONS, LOGISTICS_ABSENT
         assert len(penalty_ids) >= 7, (
@@ -149,7 +130,6 @@ class TestThresholdRegistryCompleteness:
         )
 
     def test_confidence_levels_covered(self) -> None:
-        """All 3 confidence level thresholds must be registered."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         conf_ids = {
             e["threshold_id"] for e in THRESHOLD_JUSTIFICATION_REGISTRY
@@ -160,7 +140,6 @@ class TestThresholdRegistryCompleteness:
         )
 
     def test_composite_thresholds_covered(self) -> None:
-        """Composite/ranking thresholds must be registered."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         ids = {e["threshold_id"] for e in THRESHOLD_JUSTIFICATION_REGISTRY}
         assert "GOV_MIN_AXES_COMPOSITE" in ids
@@ -170,7 +149,6 @@ class TestThresholdRegistryCompleteness:
         assert "GOV_MAX_INVERTED_COMPARABLE" in ids
 
     def test_severity_weights_covered(self) -> None:
-        """All severity weights must be registered."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         sev_ids = {
             e["threshold_id"] for e in THRESHOLD_JUSTIFICATION_REGISTRY
@@ -181,7 +159,6 @@ class TestThresholdRegistryCompleteness:
         )
 
     def test_critical_thresholds_identified(self) -> None:
-        """At least 2 thresholds must be flagged as CRITICAL risk."""
         from backend.threshold_registry import (
             get_thresholds_by_risk,
             RiskLevel,
@@ -196,7 +173,6 @@ class TestThresholdRegistryConsistency:
     """Registry values must match actual values in source modules."""
 
     def test_governance_baselines_match(self) -> None:
-        """Registry baseline values must match governance.py."""
         from backend.threshold_registry import get_threshold_by_id
         from backend.governance import AXIS_CONFIDENCE_BASELINES
         for axis_id, expected in AXIS_CONFIDENCE_BASELINES.items():
@@ -208,7 +184,6 @@ class TestThresholdRegistryConsistency:
             )
 
     def test_governance_penalties_match(self) -> None:
-        """Registry penalty values must match governance.py."""
         from backend.threshold_registry import get_threshold_by_id
         from backend.governance import CONFIDENCE_PENALTIES
         penalty_map = {
@@ -232,7 +207,6 @@ class TestThresholdRegistryConsistency:
                 )
 
     def test_composite_thresholds_match(self) -> None:
-        """Registry composite values must match governance.py."""
         from backend.threshold_registry import get_threshold_by_id
         from backend.governance import (
             MIN_AXES_FOR_COMPOSITE,
@@ -259,7 +233,6 @@ class TestThresholdRegistryConsistency:
             )
 
     def test_severity_weights_match(self) -> None:
-        """Registry severity values must match severity.py."""
         from backend.threshold_registry import get_threshold_by_id
         from backend.severity import SEVERITY_WEIGHTS
         weight_map = {
@@ -284,8 +257,6 @@ class TestThresholdRegistryConsistency:
 
 
 class TestThresholdRegistryQueries:
-    """Query functions must work correctly."""
-
     def test_get_by_id_existing(self) -> None:
         from backend.threshold_registry import get_threshold_by_id
         entry = get_threshold_by_id("GOV_BASELINE_AX1")
@@ -341,10 +312,8 @@ class TestThresholdRegistryQueries:
 
 
 class TestThresholdRegistryContent:
-    """Content quality checks."""
-
     def test_no_empirical_thresholds(self) -> None:
-        """ISI currently has NO purely empirical thresholds — verify honesty."""
+        """ISI has no externally calibrated thresholds, so none may be EMPIRICAL."""
         from backend.threshold_registry import get_thresholds_by_rationale, RationaleType
         empirical = get_thresholds_by_rationale(RationaleType.EMPIRICAL)
         assert len(empirical) == 0, (
@@ -354,7 +323,6 @@ class TestThresholdRegistryContent:
         )
 
     def test_alternative_values_provided(self) -> None:
-        """Every threshold should have at least one alternative value."""
         from backend.threshold_registry import THRESHOLD_JUSTIFICATION_REGISTRY
         for entry in THRESHOLD_JUSTIFICATION_REGISTRY:
             assert len(entry["alternative_plausible_values"]) >= 1, (
@@ -369,13 +337,7 @@ class TestThresholdRegistryContent:
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER 2: EXTERNAL CONTRADICTION TESTING (FALSIFICATION)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestFalsificationFrameworkStructure:
-    """Falsification module must be well-structured."""
-
     def test_benchmark_registry_nonempty(self) -> None:
         from backend.falsification import BENCHMARK_REGISTRY
         assert len(BENCHMARK_REGISTRY) >= 5
@@ -407,8 +369,6 @@ class TestFalsificationFrameworkStructure:
 
 
 class TestFalsificationAssessment:
-    """Falsification assessments must produce correct results for known countries."""
-
     def _make_governance(
         self,
         country: str,
@@ -416,7 +376,7 @@ class TestFalsificationAssessment:
         n_inverted: int = 0,
         n_valid: int = 6,
     ) -> dict[str, Any]:
-        """Build a minimal governance result dict for testing."""
+        """Minimal governance result with MODERATE confidence on all six axes."""
         return {
             "country": country,
             "governance_tier": tier,
@@ -432,7 +392,6 @@ class TestFalsificationAssessment:
         }
 
     def test_us_non_comparable_consistent(self) -> None:
-        """US at NON_COMPARABLE should be structurally consistent."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("US", "NON_COMPARABLE", n_inverted=3)
         result = assess_country_falsification("US", gov)
@@ -440,7 +399,6 @@ class TestFalsificationAssessment:
         assert result["n_contradictions"] == 0
 
     def test_us_fully_comparable_contradiction(self) -> None:
-        """US at FULLY_COMPARABLE should trigger contradiction."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("US", "FULLY_COMPARABLE", n_inverted=0)
         result = assess_country_falsification("US", gov)
@@ -454,7 +412,7 @@ class TestFalsificationAssessment:
         assert result["overall_flag"] == FalsificationFlag.CONSISTENT
 
     def test_russia_partially_comparable_contradiction(self) -> None:
-        """Sanctioned Russia at PARTIALLY should trigger contradiction."""
+        """RU is under sanctions, so PARTIALLY_COMPARABLE contradicts its structural facts."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("RU", "PARTIALLY_COMPARABLE", n_inverted=1)
         result = assess_country_falsification("RU", gov)
@@ -464,25 +422,22 @@ class TestFalsificationAssessment:
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("CN", "LOW_CONFIDENCE", n_inverted=2)
         result = assess_country_falsification("CN", gov)
-        # CN at LOW_CONFIDENCE is consistent with expected LOW_CONFIDENCE
+        # CN's expected minimum tier is LOW_CONFIDENCE.
         assert result["overall_flag"] in (FalsificationFlag.CONSISTENT, FalsificationFlag.TENSION)
 
     def test_eu27_clean_country_consistent(self) -> None:
-        """Clean EU-27 country at FULLY_COMPARABLE should be consistent."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("IT", "FULLY_COMPARABLE", n_inverted=0)
         result = assess_country_falsification("IT", gov)
         assert result["overall_flag"] == FalsificationFlag.CONSISTENT
 
     def test_eu27_clean_country_low_confidence_tension(self) -> None:
-        """Clean EU-27 at LOW_CONFIDENCE should show tension."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("IT", "LOW_CONFIDENCE", n_inverted=0)
         result = assess_country_falsification("IT", gov)
         assert result["overall_flag"] == FalsificationFlag.TENSION
 
     def test_unknown_country_not_assessed(self) -> None:
-        """Country without structural facts should be NOT_ASSESSED or minimal."""
         from backend.falsification import assess_country_falsification, FalsificationFlag
         gov = self._make_governance("XX", "FULLY_COMPARABLE")
         result = assess_country_falsification("XX", gov)
@@ -504,8 +459,6 @@ class TestFalsificationAssessment:
 
 
 class TestFalsificationSummary:
-    """Falsification summary must aggregate correctly."""
-
     def test_summary_structure(self) -> None:
         from backend.falsification import get_falsification_summary, FalsificationFlag
         mock_results = {
@@ -547,13 +500,7 @@ class TestFalsificationSummary:
         assert pending >= 4  # 4 external benchmarks not yet integrated
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER 3: DECISION-GRADE COUNTRY USABILITY CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDecisionUsabilityClassStructure:
-    """DecisionUsabilityClass must be well-formed."""
-
     def test_all_classes_exist(self) -> None:
         from backend.eligibility import DecisionUsabilityClass
         assert DecisionUsabilityClass.TRUSTED_COMPARABLE == "TRUSTED_COMPARABLE"
@@ -577,10 +524,7 @@ class TestDecisionUsabilityClassStructure:
 
 
 class TestDecisionUsabilityClassification:
-    """Decision usability classification must produce correct results."""
-
     def test_clean_eu_country_trusted(self) -> None:
-        """EU-27 country with clean governance should be TRUSTED."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "IT",
@@ -599,7 +543,6 @@ class TestDecisionUsabilityClassification:
         assert result["decision_usability_class"] == DecisionUsabilityClass.TRUSTED_COMPARABLE
 
     def test_non_comparable_country_invalid(self) -> None:
-        """NON_COMPARABLE country should be INVALID_FOR_COMPARISON."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "US",
@@ -618,7 +561,6 @@ class TestDecisionUsabilityClassification:
         assert result["decision_usability_class"] == DecisionUsabilityClass.INVALID_FOR_COMPARISON
 
     def test_low_confidence_structurally_limited(self) -> None:
-        """LOW_CONFIDENCE country should be STRUCTURALLY_LIMITED."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "AU",
@@ -637,7 +579,6 @@ class TestDecisionUsabilityClassification:
         assert result["decision_usability_class"] == DecisionUsabilityClass.STRUCTURALLY_LIMITED
 
     def test_partially_comparable_conditionally_usable(self) -> None:
-        """PARTIALLY_COMPARABLE should be CONDITIONALLY_USABLE."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "FR",
@@ -656,7 +597,6 @@ class TestDecisionUsabilityClassification:
         assert result["decision_usability_class"] == DecisionUsabilityClass.CONDITIONALLY_USABLE
 
     def test_falsification_contradiction_forces_invalid(self) -> None:
-        """Falsification contradiction should force INVALID."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "XX",
@@ -739,7 +679,7 @@ class TestDecisionUsabilityClassification:
         assert "NOT" in caveat or "not" in caveat
 
     def test_simulation_fallback_works(self) -> None:
-        """When no governance_result passed, the function should simulate."""
+        """With no governance_result, classify_decision_usability simulates one."""
         from backend.eligibility import classify_decision_usability
         # IT is in ALL_ASSESSABLE_COUNTRIES and can compile
         result = classify_decision_usability("IT")
@@ -750,7 +690,6 @@ class TestDecisionUsabilityClassification:
         }
 
     def test_fully_but_low_high_not_trusted(self) -> None:
-        """FULLY_COMPARABLE but only 2 HIGH axes should not be TRUSTED."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         gov = {
             "country": "XX",
@@ -775,10 +714,7 @@ class TestDecisionUsabilityClassification:
 
 
 class TestDecisionUsabilityForRealCountries:
-    """Test usability classification against real country profiles."""
-
     def test_eu27_large_members_usable(self) -> None:
-        """Large EU members without inversions should be at least CONDITIONALLY."""
         from backend.eligibility import (
             classify_decision_usability,
             DecisionUsabilityClass,
@@ -793,7 +729,7 @@ class TestDecisionUsabilityForRealCountries:
             )
 
     def test_us_invalid_for_comparison(self) -> None:
-        """US with 3 inversions should be INVALID or STRUCTURALLY_LIMITED."""
+        """US has 3 producer-inverted axes, so expect STRUCTURALLY_LIMITED or worse."""
         from backend.eligibility import (
             classify_decision_usability,
             DecisionUsabilityClass,
@@ -807,47 +743,37 @@ class TestDecisionUsabilityForRealCountries:
         )
 
     def test_russia_invalid(self) -> None:
-        """Russia with sanctions should be INVALID_FOR_COMPARISON."""
+        """Sanctions distort RU's data, so it cannot be compared with other countries."""
         from backend.eligibility import classify_decision_usability, DecisionUsabilityClass
         result = classify_decision_usability("RU")
         assert result["decision_usability_class"] == DecisionUsabilityClass.INVALID_FOR_COMPARISON
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# LAYER 4: AUTHORITY UNIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAuthorityUnification:
-    """Eligibility authority must be unified — no contradictions between modules."""
+    """calibration.py and eligibility.py must agree; eligibility.py is authoritative."""
 
     def test_calibration_eligibility_class_exists(self) -> None:
-        """calibration.py EligibilityClass must still exist (backward compat)."""
+        """calibration.EligibilityClass is kept for backward compatibility."""
         from backend.calibration import EligibilityClass
         assert EligibilityClass.CONFIDENTLY_RATEABLE == "CONFIDENTLY_RATEABLE"
 
     def test_eligibility_theoretical_eligibility_exists(self) -> None:
-        """eligibility.py TheoreticalEligibility must exist."""
         from backend.eligibility import TheoreticalEligibility
         assert TheoreticalEligibility.COMPARABLE_WITHIN_MODEL == "COMPARABLE_WITHIN_MODEL"
 
     def test_eligibility_decision_usability_exists(self) -> None:
-        """eligibility.py DecisionUsabilityClass must exist."""
         from backend.eligibility import DecisionUsabilityClass
         assert DecisionUsabilityClass.TRUSTED_COMPARABLE == "TRUSTED_COMPARABLE"
 
     def test_calibration_registry_still_populated(self) -> None:
-        """Calibration's registry must still have entries (supplementary metadata)."""
+        """The calibration registry is kept as supplementary metadata."""
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY
         assert len(COUNTRY_ELIGIBILITY_REGISTRY) >= 27
 
     def test_eligibility_module_covers_all_calibration_countries(self) -> None:
-        """eligibility.py must cover at least all countries in calibration.py.
-
-        Known alias: calibration uses 'UK' while eligibility uses 'GB' (ISO 3166).
-        """
+        """calibration.py uses 'UK' where eligibility.py uses the ISO 3166 code 'GB'."""
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY
         from backend.eligibility import ALL_ASSESSABLE_COUNTRIES
-        # Known code aliases: calibration may use non-ISO codes
         KNOWN_ALIASES = {"UK": "GB"}
         calibration_countries = set()
         for e in COUNTRY_ELIGIBILITY_REGISTRY:
@@ -860,18 +786,11 @@ class TestAuthorityUnification:
         )
 
     def test_no_eligibility_class_divergence_direction(self) -> None:
-        """Calibration and eligibility classifications must not contradict.
-
-        Mapping:
-        - CONFIDENTLY_RATEABLE → should map to COMPARABLE or RANKABLE
-        - RATEABLE_WITH_CAVEATS → should map to RATEABLE or RANKABLE
-        - PARTIALLY_RATEABLE → should map to COMPUTABLE or COMPILE_READY
-        - NOT_CURRENTLY_RATEABLE → should map to NOT_READY or COMPILE_READY
-        """
+        """Calibration and eligibility classifications must not contradict."""
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY, EligibilityClass as CalibElig
         from backend.eligibility import classify_country, TheoreticalEligibility as TE
 
-        # Define compatible mappings (calibration class → allowed eligibility classes)
+        # Calibration class -> eligibility classes it may map to.
         compatible = {
             CalibElig.CONFIDENTLY_RATEABLE: {
                 TE.COMPARABLE_WITHIN_MODEL, TE.RANKABLE_WITHIN_MODEL,
@@ -904,12 +823,10 @@ class TestAuthorityUnification:
                     f"eligibility says {elig_class}. These are inconsistent."
                 )
             except Exception:
-                # Country may not be assessable in eligibility — that's OK
-                # for countries outside the assessable set
+                # Skip countries that eligibility.py cannot assess.
                 pass
 
     def test_authority_note_in_calibration_summary(self) -> None:
-        """Calibration eligibility summary must include authority note."""
         from backend.calibration import get_eligibility_summary
         summary = get_eligibility_summary()
         assert "authority_note" in summary, (
@@ -924,18 +841,13 @@ class TestAuthorityUnification:
         assert "eligibility.py" in note or "eligibility" in note.lower()
 
     def test_calibration_class_docstring_mentions_authority(self) -> None:
-        """Calibration's EligibilityClass docstring must mention authority."""
         from backend.calibration import EligibilityClass
         doc = EligibilityClass.__doc__ or ""
         assert "authoritative" in doc.lower() or "eligibility.py" in doc
 
 
 class TestAuthorityUnificationCrossModule:
-    """Cross-module consistency between eligibility and calibration."""
-
     def test_eu27_confidently_rateable_are_at_least_rateable(self) -> None:
-        """Countries that calibration marks CONFIDENTLY_RATEABLE must be
-        at least RATEABLE in eligibility."""
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY, EligibilityClass as CE
         from backend.eligibility import classify_country, _ELIGIBILITY_RANK, TheoreticalEligibility as TE
 
@@ -955,8 +867,6 @@ class TestAuthorityUnificationCrossModule:
                 pass  # Country may not be assessable
 
     def test_not_currently_rateable_are_not_comparable(self) -> None:
-        """Countries that calibration marks NOT_CURRENTLY_RATEABLE should
-        NOT be COMPARABLE or RANKABLE in eligibility."""
         from backend.calibration import COUNTRY_ELIGIBILITY_REGISTRY, EligibilityClass as CE
         from backend.eligibility import classify_country, TheoreticalEligibility as TE
 
@@ -977,17 +887,11 @@ class TestAuthorityUnificationCrossModule:
                 pass
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestExportIntegration:
-    """New fields must propagate correctly through the export layer."""
+    """Falsification and decision usability fields must reach the export JSON."""
 
     def test_build_country_json_has_falsification(self) -> None:
-        """build_country_json must include falsification field."""
         from backend.export_snapshot import build_country_json
-        # This requires actual score data — create minimal test scores
         scores = {
             i: {"IT": 0.5} for i in range(1, 7)
         }
@@ -996,7 +900,6 @@ class TestExportIntegration:
         assert "overall_flag" in result["falsification"]
 
     def test_build_country_json_has_decision_usability(self) -> None:
-        """build_country_json must include decision_usability field."""
         from backend.export_snapshot import build_country_json
         scores = {
             i: {"IT": 0.5} for i in range(1, 7)
@@ -1006,7 +909,6 @@ class TestExportIntegration:
         assert "decision_usability_class" in result["decision_usability"]
 
     def test_build_isi_json_has_decision_usability_class(self) -> None:
-        """isi.json ranking rows must include decision_usability_class."""
         from backend.export_snapshot import build_isi_json
         from backend.constants import EU27_SORTED
         scores = {
@@ -1021,10 +923,7 @@ class TestExportIntegration:
 
 
 class TestSystemAnswersFourQuestions:
-    """The system must now answer all 4 critical review questions."""
-
     def test_question_1_why_this_threshold(self) -> None:
-        """System must answer: 'Why this threshold?'"""
         from backend.threshold_registry import get_threshold_by_id
         entry = get_threshold_by_id("GOV_MIN_MEAN_CONF_RANKING")
         assert entry is not None
@@ -1032,7 +931,6 @@ class TestSystemAnswersFourQuestions:
         assert len(entry["alternative_plausible_values"]) > 0
 
     def test_question_2_what_if_wrong(self) -> None:
-        """System must answer: 'What happens if it's wrong?'"""
         from backend.threshold_registry import get_threshold_by_id
         entry = get_threshold_by_id("GOV_MAX_INVERTED_COMPARABLE")
         assert entry is not None
@@ -1041,9 +939,7 @@ class TestSystemAnswersFourQuestions:
         assert entry["risk_level"] in ("HIGH", "CRITICAL")
 
     def test_question_3_where_contradicts_reality(self) -> None:
-        """System must answer: 'Where does the system contradict reality?'"""
         from backend.falsification import assess_country_falsification, FalsificationFlag
-        # US at FULLY_COMPARABLE would be a contradiction
         gov = {
             "country": "US",
             "governance_tier": "FULLY_COMPARABLE",
@@ -1059,17 +955,14 @@ class TestSystemAnswersFourQuestions:
         assert result["n_contradictions"] >= 1
 
     def test_question_4_which_countries_trustable(self) -> None:
-        """System must answer: 'Which countries can actually be trusted?'"""
         from backend.eligibility import (
             classify_decision_usability,
             DecisionUsabilityClass,
         )
-        # IT should be trustable
         it_result = classify_decision_usability("IT")
         assert it_result["decision_usability_class"] in (
             DecisionUsabilityClass.TRUSTED_COMPARABLE,
             DecisionUsabilityClass.CONDITIONALLY_USABLE,
         )
-        # RU should not
         ru_result = classify_decision_usability("RU")
         assert ru_result["decision_usability_class"] == DecisionUsabilityClass.INVALID_FOR_COMPARISON

@@ -1,18 +1,4 @@
-"""
-tests/test_systems_hardening.py — Tests for the final 3-system hardening layer
-
-SYSTEM 1: Structural Invariants Engine (backend.invariants)
-SYSTEM 2: Full Provenance Trace System (backend.provenance)
-SYSTEM 3: Snapshot Differential Analysis (backend.snapshot_diff)
-
-Coverage:
-    - All invariant types (CROSS_AXIS, GOVERNANCE, TEMPORAL)
-    - All severity levels (WARNING, ERROR, CRITICAL)
-    - Provenance record construction and validation
-    - Snapshot diff computation and root cause analysis
-    - Edge cases, boundary conditions, adversarial inputs
-    - Integration between systems (critical invariant → usability downgrade)
-"""
+"""Tests for backend.invariants, backend.provenance and backend.snapshot_diff."""
 
 from __future__ import annotations
 
@@ -20,13 +6,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SYSTEM 1: INVARIANTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestInvariantRegistry:
-    """Verify the invariant registry is structurally sound."""
-
     def test_registry_not_empty(self):
         from backend.invariants import INVARIANT_REGISTRY
         assert len(INVARIANT_REGISTRY) > 0
@@ -54,7 +34,7 @@ class TestInvariantRegistry:
         reg1 = get_invariant_registry()
         reg2 = get_invariant_registry()
         assert reg1 == reg2
-        assert reg1 is not reg2  # Must be a copy
+        assert reg1 is not reg2
 
     def test_registry_has_all_three_types(self):
         from backend.invariants import INVARIANT_REGISTRY, InvariantType
@@ -65,8 +45,6 @@ class TestInvariantRegistry:
 
 
 class TestCrossAxisInvariants:
-    """Test cross-axis structural invariant checks."""
-
     def test_no_violation_normal_data(self):
         from backend.invariants import check_cross_axis_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
@@ -102,7 +80,7 @@ class TestCrossAxisInvariants:
         gov = {"producer_inverted_axes": [2, 4]}
         violations = check_cross_axis_invariants("US", scores, gov)
         ca002 = [v for v in violations if v["invariant_id"] == "CA-002"]
-        assert len(ca002) == 1  # axis 2 > 0.60
+        assert len(ca002) == 1  # only axis 2 exceeds 0.60; axis 4 is exactly 0.60
         assert ca002[0]["severity"] == "ERROR"
         assert ca002[0]["evidence"]["axis_id"] == 2
 
@@ -163,10 +141,7 @@ class TestCrossAxisInvariants:
 
 
 class TestGovernanceInvariants:
-    """Test governance consistency invariant checks."""
-
     def _make_gov(self, **kwargs) -> dict[str, Any]:
-        """Build a governance result with sane defaults."""
         base = {
             "governance_tier": "FULLY_COMPARABLE",
             "ranking_eligible": True,
@@ -293,8 +268,6 @@ class TestGovernanceInvariants:
 
 
 class TestTemporalInvariants:
-    """Test temporal/snapshot invariant checks."""
-
     def _make_snapshot(
         self,
         composite: float = 0.5,
@@ -394,8 +367,6 @@ class TestTemporalInvariants:
 
 
 class TestUnifiedInvariantAssessment:
-    """Test the unified invariant assessment function."""
-
     def test_assess_country_invariants_clean(self):
         from backend.invariants import assess_country_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
@@ -419,7 +390,7 @@ class TestUnifiedInvariantAssessment:
         scores = {1: 0.05, 2: 0.10, 3: 0.02, 4: 0.03, 5: 0.01, 6: 0.90}
         gov = {
             "governance_tier": "LOW_CONFIDENCE",
-            "ranking_eligible": True,  # Inconsistent!
+            "ranking_eligible": True,  # inconsistent with LOW_CONFIDENCE
             "cross_country_comparable": False,
             "composite_defensible": False,
             "n_producer_inverted_axes": 0,
@@ -489,13 +460,7 @@ class TestUnifiedInvariantAssessment:
         assert should_downgrade_usability(result_clean) is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SYSTEM 2: PROVENANCE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestTransformationTypes:
-    """Verify transformation type constants."""
-
     def test_all_types_are_strings(self):
         from backend.provenance import VALID_TRANSFORMATION_TYPES
         for t in VALID_TRANSFORMATION_TYPES:
@@ -510,8 +475,6 @@ class TestTransformationTypes:
 
 
 class TestAxisProvenance:
-    """Test axis-level provenance trace construction."""
-
     def test_basic_axis_provenance(self):
         from backend.provenance import build_axis_provenance
         prov = build_axis_provenance(
@@ -596,8 +559,6 @@ class TestAxisProvenance:
 
 
 class TestCompositeProvenance:
-    """Test composite-level provenance trace construction."""
-
     def test_basic_composite_provenance(self):
         from backend.provenance import build_composite_provenance
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
@@ -666,8 +627,6 @@ class TestCompositeProvenance:
 
 
 class TestGovernanceProvenance:
-    """Test governance provenance trace construction."""
-
     def test_governance_provenance(self):
         from backend.provenance import build_governance_provenance
         gov = {
@@ -686,8 +645,6 @@ class TestGovernanceProvenance:
 
 
 class TestUsabilityProvenance:
-    """Test usability class provenance."""
-
     def test_usability_provenance_basic(self):
         from backend.provenance import build_usability_provenance
         prov = build_usability_provenance(
@@ -709,8 +666,6 @@ class TestUsabilityProvenance:
 
 
 class TestCountryProvenance:
-    """Test full country provenance bundle."""
-
     def test_full_provenance_bundle(self):
         from backend.provenance import build_country_provenance
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
@@ -758,8 +713,6 @@ class TestCountryProvenance:
 
 
 class TestProvenanceValidation:
-    """Test provenance validation."""
-
     def test_valid_provenance(self):
         from backend.provenance import build_country_provenance, validate_provenance
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
@@ -799,13 +752,7 @@ class TestProvenanceValidation:
         assert "composite" in validation["missing_fields"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SYSTEM 3: SNAPSHOT DIFF
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestChangeType:
-    """Verify change type constants."""
-
     def test_all_types_are_strings(self):
         from backend.snapshot_diff import VALID_CHANGE_TYPES
         for t in VALID_CHANGE_TYPES:
@@ -820,8 +767,6 @@ class TestChangeType:
 
 
 class TestDiffCountry:
-    """Test per-country diff computation."""
-
     def _make_entry(
         self,
         country: str = "DE",
@@ -930,8 +875,6 @@ class TestDiffCountry:
 
 
 class TestCompareSnapshots:
-    """Test full snapshot comparison."""
-
     def _make_isi(
         self,
         methodology: str = "v1.0",
@@ -1055,8 +998,6 @@ class TestCompareSnapshots:
 
 
 class TestDiffSummaryText:
-    """Test human-readable diff summary."""
-
     def test_summary_text_format(self):
         from backend.snapshot_diff import compare_snapshots, get_diff_summary_text
         snap_a = {
@@ -1087,8 +1028,6 @@ class TestDiffSummaryText:
 
 
 class TestIsiCountryMap:
-    """Test the _isi_country_map helper."""
-
     def test_ranking_format(self):
         from backend.snapshot_diff import _isi_country_map
         isi = {"ranking": [
@@ -1125,12 +1064,8 @@ class TestIsiCountryMap:
         assert result == {}
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CROSS-SYSTEM INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestInvariantUsabilityIntegration:
-    """Test that critical invariant violations trigger usability downgrade."""
+    """Critical invariant violations trigger a usability downgrade."""
 
     def test_critical_invariant_triggers_downgrade(self):
         from backend.invariants import (
@@ -1171,7 +1106,7 @@ class TestInvariantUsabilityIntegration:
 
 
 class TestProvenanceInvariantIntegration:
-    """Test provenance traces for invariant-triggered downgrades."""
+    """Provenance records invariant-triggered usability downgrades."""
 
     def test_provenance_records_invariant_downgrade(self):
         from backend.provenance import build_usability_provenance
@@ -1190,7 +1125,7 @@ class TestProvenanceInvariantIntegration:
 
 
 class TestDiffWithInvariants:
-    """Test that diff can detect governance-level changes."""
+    """The snapshot diff detects governance tier changes."""
 
     def test_diff_governance_tier_change_detected(self):
         from backend.snapshot_diff import compare_snapshots
@@ -1221,13 +1156,7 @@ class TestDiffWithInvariants:
         assert ru_diff["governance_change"]["to"] == "NON_COMPARABLE"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# ADVERSARIAL / EDGE CASE TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAdversarialInputs:
-    """Test with unusual or edge-case inputs."""
-
     def test_invariants_all_none_scores(self):
         from backend.invariants import check_cross_axis_invariants
         scores = {1: None, 2: None, 3: None, 4: None, 5: None, 6: None}
@@ -1238,14 +1167,12 @@ class TestAdversarialInputs:
         from backend.invariants import check_cross_axis_invariants
         scores = {1: 0.5, 2: 0.4, 3: 0.3, 4: None, 5: None, 6: None}
         violations = check_cross_axis_invariants("DE", scores)
-        # Should not crash
         assert isinstance(violations, list)
 
     def test_governance_invariants_empty_gov(self):
         from backend.invariants import check_governance_invariants
         gov = {}
         violations = check_governance_invariants("DE", gov)
-        # Should not crash, just no violations
         assert isinstance(violations, list)
 
     def test_temporal_invariants_missing_fields(self):
@@ -1266,14 +1193,13 @@ class TestAdversarialInputs:
             year=2024,
             data_window="2022–2024",
         )
-        assert prov["governance"] is None  # No governance result provided
+        assert prov["governance"] is None
         assert prov["completeness"]["is_fully_traced"] is True
 
     def test_diff_country_both_none(self):
-        """When both entries are None, isi_entry_a is None triggers ADDED path."""
+        """diff_country checks isi_entry_a first, so two None entries give ADDED."""
         from backend.snapshot_diff import diff_country
         result = diff_country("DE", None, None)
-        # isi_entry_a is None → returns ADDED (first branch)
         assert result["status"] == "ADDED"
 
     def test_diff_empty_snapshots(self):
@@ -1285,7 +1211,6 @@ class TestAdversarialInputs:
 
     def test_score_exactly_at_boundaries(self):
         from backend.invariants import check_cross_axis_invariants
-        # All scores exactly 0
         scores = {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0, 6: 0.0}
         violations = check_cross_axis_invariants("DE", scores)
         # Should trigger CA-004 (uniform) since range is 0
@@ -1301,8 +1226,6 @@ class TestAdversarialInputs:
 
 
 class TestDeterminism:
-    """Verify that all functions are deterministic."""
-
     def test_invariant_determinism(self):
         from backend.invariants import assess_country_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}

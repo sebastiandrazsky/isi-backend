@@ -1,20 +1,6 @@
-"""
-tests.test_fault_isolation — Fault Isolation Test Suite
+"""Tests for epistemic fault isolation.
 
-TRUE FINAL PASS v3, SECTION 8: Tests for epistemic fault isolation,
-localized conservatism, and non-collapsing truth system.
-
-Coverage:
-    1. Single-axis failure isolation
-    2. Authority conflict locality
-    3. Runtime containment
-    4. Composite degradation vs suppression
-    5. Multi-failure merging without explosion
-    6. Justified global escalation
-    7. Epistemic dependency graph correctness
-    8. Scoped publishability
-    9. Counterfactual fault resolution
-    10. Snapshot diff fault scope tracking
+An axis failure should degrade only the outputs that depend on that axis.
 """
 
 from __future__ import annotations
@@ -53,13 +39,7 @@ from backend.snapshot_diff import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: EPISTEMIC DEPENDENCY GRAPH
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOutputType:
-    """Tests for OutputType constants."""
-
     def test_valid_output_types_is_frozenset(self) -> None:
         assert isinstance(VALID_OUTPUT_TYPES, frozenset)
 
@@ -96,8 +76,6 @@ class TestOutputType:
 
 
 class TestOutputDependencies:
-    """Tests for dependency graph correctness."""
-
     def test_output_dependencies_is_dict(self) -> None:
         assert isinstance(OUTPUT_DEPENDENCIES, dict)
 
@@ -156,8 +134,6 @@ class TestOutputDependencies:
 
 
 class TestIsOutputAffected:
-    """Tests for output-failure overlap detection."""
-
     def test_ranking_affected_by_any_single_axis(self) -> None:
         for ax in range(1, 7):
             assert is_output_affected(OutputType.RANKING, {ax}) is True
@@ -177,8 +153,6 @@ class TestIsOutputAffected:
 
 
 class TestComputeAffectedOutputs:
-    """Tests for bulk output impact computation."""
-
     def test_no_failures_no_affected(self) -> None:
         result = compute_affected_outputs(set())
         assert result["affected_outputs"] == []
@@ -191,7 +165,6 @@ class TestComputeAffectedOutputs:
 
     def test_single_axis_failure_spares_other_axis_insights(self) -> None:
         result = compute_affected_outputs({1})
-        # Axis 2 insight should NOT be affected
         affected_set = set(result["affected_outputs"])
         for ax in range(2, 7):
             assert f"axis_insight_{ax}" not in affected_set
@@ -206,8 +179,6 @@ class TestComputeAffectedOutputs:
 
 
 class TestCompositeSuppression:
-    """Tests for composite threshold logic."""
-
     def test_threshold_is_50_percent(self) -> None:
         assert get_composite_weight_threshold() == 0.50
 
@@ -238,13 +209,7 @@ class TestCompositeSuppression:
         assert result["suppress"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: FAULT ISOLATION ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestContainmentLevel:
-    """Tests for containment level constants."""
-
     def test_valid_levels_count(self) -> None:
         assert len(VALID_CONTAINMENT_LEVELS) == 3
 
@@ -255,8 +220,6 @@ class TestContainmentLevel:
 
 
 class TestEpistemicFaultScope:
-    """Tests for EpistemicFaultScope dataclass."""
-
     def test_create_fault_scope(self) -> None:
         scope = EpistemicFaultScope(
             affected_axes=frozenset({1}),
@@ -306,8 +269,6 @@ class TestEpistemicFaultScope:
 
 
 class TestComputeFaultIsolation:
-    """Tests for the main fault isolation engine."""
-
     def test_no_failures_local_scope(self) -> None:
         scope = compute_fault_isolation(
             country="DE",
@@ -335,7 +296,6 @@ class TestComputeFaultIsolation:
         )
         assert scope.containment_level == ContainmentLevel.LOCAL
         assert 3 in scope.affected_axes
-        # Axis 3 insight affected, but axis 1 insight NOT
         assert f"axis_insight_1" not in scope.affected_outputs
 
     def test_two_axis_failure_regional(self) -> None:
@@ -380,7 +340,6 @@ class TestComputeFaultIsolation:
             axis_failures=set(),
         )
         assert 2 in scope.affected_axes
-        # Should NOT escalate to global
         assert scope.containment_level != ContainmentLevel.GLOBAL
 
     def test_runtime_pipeline_failure_global(self) -> None:
@@ -464,7 +423,7 @@ class TestComputeFaultIsolation:
         assert len(scope.unaffected_outputs) > 0
 
     def test_axis_weights_affect_composite(self) -> None:
-        """Heavy weight on failed axis → SUPPRESS."""
+        """Axis 1 carries 70% of the weight, over the 50% threshold."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -478,13 +437,7 @@ class TestComputeFaultIsolation:
         assert scope.composite_action == "SUPPRESS"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: SCOPED PUBLISHABILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestComputeScopedPublishability:
-    """Tests for per-output publishability from fault scope."""
-
     def test_no_faults_all_publishable(self) -> None:
         scope = EpistemicFaultScope(
             affected_axes=frozenset(),
@@ -573,7 +526,6 @@ class TestComputeScopedPublishability:
         assert "publishability_axis_6" in result
 
     def test_affected_axis_gets_caveats_others_publishable(self) -> None:
-        """Core test: axis failure isolates to that axis only."""
         scope = EpistemicFaultScope(
             affected_axes=frozenset({2}),
             affected_countries=frozenset({"DE"}),
@@ -586,7 +538,6 @@ class TestComputeScopedPublishability:
         )
         result = compute_scoped_publishability(scope)
         assert result["publishability_axis_2"] == "PUBLISHABLE_WITH_CAVEATS"
-        # Other axes should be unaffected
         for ax in [1, 3, 4, 5, 6]:
             assert result[f"publishability_axis_{ax}"] == "PUBLISHABLE"
 
@@ -605,13 +556,7 @@ class TestComputeScopedPublishability:
         assert "honesty_note" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: ASSESS SCOPED PUBLISHABILITY (publishability.py wrapper)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAssessScopedPublishability:
-    """Tests for the high-level scoped publishability wrapper."""
-
     def test_no_fault_scope_legacy_mode(self) -> None:
         result = assess_scoped_publishability(
             country="DE",
@@ -718,13 +663,7 @@ class TestAssessScopedPublishability:
         assert "n_outputs_blocked" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: COUNTERFACTUAL FAULT RESOLUTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCounterfactualFaultResolution:
-    """Tests for counterfactual fault resolution in audit replay."""
-
     def test_no_fault_scope(self) -> None:
         result = counterfactual_fault_resolution(
             country="DE",
@@ -832,13 +771,7 @@ class TestCounterfactualFaultResolution:
         assert "SMALLEST" in result["honesty_note"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: SNAPSHOT DIFF FAULT SCOPE TRACKING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestDiffFaultScope:
-    """Tests for fault scope diff in snapshot_diff."""
-
     def test_no_scopes(self) -> None:
         result = diff_fault_scope("DE", None, None)
         assert result["fault_scope_status"] == "NO_SCOPE"
@@ -867,7 +800,7 @@ class TestDiffFaultScope:
         assert result["fault_scope_status"] == "RESOLVED"
         assert result["has_change"] is True
         assert result["scope_direction"] == "CONTRACTION"
-        # Resolution is non-material (improvement)
+        # A resolved fault is an improvement, so it is not material.
         assert result["is_material"] is False
 
     def test_scope_unchanged(self) -> None:
@@ -881,7 +814,6 @@ class TestDiffFaultScope:
         assert result["has_change"] is False
 
     def test_scope_expansion_is_material(self) -> None:
-        """Rule: Any scope expansion = MATERIAL CHANGE."""
         scope_a = {
             "containment_level": ContainmentLevel.LOCAL,
             "affected_axes": [1],
@@ -949,13 +881,7 @@ class TestDiffFaultScope:
         assert "MATERIAL" in result["honesty_note"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: MULTI-FAILURE MERGING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestMultiFailureMerging:
-    """Tests that multiple failures merge without explosion."""
-
     def test_two_axis_failures_merge_not_explode(self) -> None:
         """Two independent axis failures should not escalate to GLOBAL."""
         scope = compute_fault_isolation(
@@ -967,7 +893,6 @@ class TestMultiFailureMerging:
             governance={},
             axis_failures={1, 3},
         )
-        # 2 axes should not be GLOBAL
         assert scope.containment_level != ContainmentLevel.GLOBAL
         assert len(scope.affected_axes) == 2
 
@@ -984,7 +909,6 @@ class TestMultiFailureMerging:
         assert scope.containment_level != ContainmentLevel.GLOBAL
 
     def test_axis_failure_plus_authority_conflict_merge(self) -> None:
-        """Axis failure + authority conflict on different axis → merge, not explode."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -998,11 +922,9 @@ class TestMultiFailureMerging:
         )
         assert 1 in scope.affected_axes
         assert 4 in scope.affected_axes
-        # 2 affected axes should not be GLOBAL
         assert scope.containment_level != ContainmentLevel.GLOBAL
 
     def test_multiple_fault_sources_total_axes_count_for_escalation(self) -> None:
-        """Combined faults reach ≥4 axes → GLOBAL."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[
@@ -1017,17 +939,11 @@ class TestMultiFailureMerging:
             governance={},
             axis_failures={1},
         )
-        # 4 total affected axes (1, 3, 5, 6) → should escalate
+        # Axes 1, 3, 5 and 6 together reach the 4-axis GLOBAL threshold.
         assert scope.containment_level == ContainmentLevel.GLOBAL
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: INTEGRATION / ARBITER FAULT SCOPE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArbiterFaultScopeIntegration:
-    """Tests that arbiter correctly passes fault scope through."""
-
     def test_arbiter_returns_fault_scope(self) -> None:
         from backend.epistemic_arbiter import adjudicate
 
@@ -1078,15 +994,10 @@ class TestArbiterFaultScopeIntegration:
         assert 2 in result["fault_scope"]["affected_axes"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 9: CORE ISOLATION INVARIANT TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCoreIsolationInvariants:
-    """Tests for the core invariant: axis failure must not suppress unrelated outputs."""
+    """Core invariant: an axis failure must not suppress unrelated outputs."""
 
     def test_axis_1_failure_does_not_suppress_axis_2_insight(self) -> None:
-        """THE CORE INVARIANT: unrelated outputs survive."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -1097,13 +1008,10 @@ class TestCoreIsolationInvariants:
             axis_failures={1},
         )
         pub = compute_scoped_publishability(scope)
-        # Axis 2 should remain publishable
         assert pub["publishability_axis_2"] == "PUBLISHABLE"
-        # Axis 1 should have caveats
         assert pub["publishability_axis_1"] == "PUBLISHABLE_WITH_CAVEATS"
 
     def test_axis_failure_does_not_suppress_unrelated_insights(self) -> None:
-        """Verify ALL unrelated axes remain publishable."""
         for failed_ax in range(1, 7):
             scope = compute_fault_isolation(
                 country="DE",
@@ -1122,7 +1030,7 @@ class TestCoreIsolationInvariants:
                     )
 
     def test_global_does_suppress_everything(self) -> None:
-        """When escalation is justified, suppression IS correct."""
+        """Pipeline failure justifies GLOBAL escalation, so suppression is expected."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -1134,7 +1042,6 @@ class TestCoreIsolationInvariants:
         )
         assert scope.containment_level == ContainmentLevel.GLOBAL
         pub = compute_scoped_publishability(scope)
-        # At least some outputs should be NOT_PUBLISHABLE
         not_pub_count = sum(
             1 for k, v in pub.items()
             if k.startswith("publishability_") and v == "NOT_PUBLISHABLE"
@@ -1142,7 +1049,6 @@ class TestCoreIsolationInvariants:
         assert not_pub_count > 0
 
     def test_no_false_suppression_with_clean_state(self) -> None:
-        """Zero failures → zero suppression."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -1171,7 +1077,6 @@ class TestCoreIsolationInvariants:
         assert len(scope.reasoning) > 0
 
     def test_all_output_types_accounted_for(self) -> None:
-        """affected + unaffected should cover all output types (approximately)."""
         scope = compute_fault_isolation(
             country="DE",
             invariant_violations=[],
@@ -1182,5 +1087,4 @@ class TestCoreIsolationInvariants:
             axis_failures={1},
         )
         total = len(scope.affected_outputs) + len(scope.unaffected_outputs)
-        # Should have at least the global output types + some per-axis
         assert total >= len(VALID_OUTPUT_TYPES) - 2  # minus AXIS_INSIGHT and AXIS_SCORE base types

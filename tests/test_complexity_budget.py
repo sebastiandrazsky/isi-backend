@@ -1,6 +1,4 @@
-"""
-tests/test_complexity_budget.py — Tests for Complexity Budget Engine (Section 13)
-"""
+"""Tests for backend/complexity_budget.py."""
 
 from __future__ import annotations
 
@@ -27,8 +25,6 @@ TESTS_DIR = PROJECT_ROOT / "tests"
 
 
 class TestBudgetStatus(unittest.TestCase):
-    """Budget statuses must be formally defined."""
-
     def test_three_statuses(self):
         self.assertEqual(len(VALID_BUDGET_STATUSES), 3)
 
@@ -38,8 +34,6 @@ class TestBudgetStatus(unittest.TestCase):
 
 
 class TestBudgetLimits(unittest.TestCase):
-    """Budget limits must be reasonable."""
-
     def test_module_budget_reasonable(self):
         self.assertGreaterEqual(MAX_BACKEND_MODULES, 40)
         self.assertLessEqual(MAX_BACKEND_MODULES, 100)
@@ -58,8 +52,6 @@ class TestBudgetLimits(unittest.TestCase):
 
 
 class TestAuditComplexity(unittest.TestCase):
-    """Complexity audit must check all budgets."""
-
     def test_audit_with_no_inputs(self):
         result = audit_complexity()
         self.assertIn("overall_status", result)
@@ -67,7 +59,6 @@ class TestAuditComplexity(unittest.TestCase):
         self.assertGreater(result["n_budgets_checked"], 0)
 
     def test_audit_with_real_dirs(self):
-        """Audit against the actual project directories."""
         result = audit_complexity(
             backend_dir=BACKEND_DIR,
             tests_dir=TESTS_DIR,
@@ -76,33 +67,29 @@ class TestAuditComplexity(unittest.TestCase):
             n_enforcement_rules=8,
         )
         self.assertIn(result["overall_status"], VALID_BUDGET_STATUSES)
-        # Summary should reflect real counts
         summary = result["summary"]
         self.assertGreater(summary["n_backend_modules"], 30)
         self.assertGreater(summary["n_test_files"], 20)
 
     def test_exceeded_budget_detected(self):
-        """Exceeding a budget should be flagged."""
         result = audit_complexity(
-            n_invariants=MAX_INVARIANTS + 10,  # Over budget
+            n_invariants=MAX_INVARIANTS + 10,
         )
         self.assertGreater(result["n_exceeded"], 0)
 
     def test_within_budget_clean(self):
-        """Under-budget should be clean."""
         result = audit_complexity(
             n_invariants=5,
             n_pipeline_layers=5,
             n_enforcement_rules=3,
         )
-        # These specific budgets should be within
         for budget in result["budgets"]:
             if budget["name"] in ("invariants", "pipeline_layers", "enforcement_rules"):
                 self.assertEqual(budget["status"], BudgetStatus.WITHIN)
 
     def test_warning_threshold(self):
         """80%+ utilization should trigger warning."""
-        # 80% of MAX_INVARIANTS
+        # 0.81, not 0.80, so int() rounding down still lands at or above 80%.
         threshold = int(MAX_INVARIANTS * 0.81)
         result = audit_complexity(n_invariants=threshold)
         inv_budget = next(
@@ -127,8 +114,6 @@ class TestAuditComplexity(unittest.TestCase):
 
 
 class TestActualProjectComplexity(unittest.TestCase):
-    """The actual project must be within complexity budgets."""
-
     def test_backend_modules_within_budget(self):
         n_modules = sum(
             1 for f in BACKEND_DIR.glob("*.py")

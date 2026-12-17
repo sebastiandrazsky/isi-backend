@@ -1,11 +1,8 @@
-"""
-pipeline.ingest — Source-specific ingestion modules for the ISI pipeline.
+"""Source-specific ingestion modules.
 
-Each module:
-    1. Reads ONE raw data source
-    2. Produces BilateralDataset(s) in the canonical schema
-    3. Applies source-specific normalization
-    4. Returns provenance metadata
+Each module reads one raw source, applies source-specific normalization and
+returns BilateralDataset objects in the canonical schema with provenance
+metadata.
 
 Modules:
     - bis_lbs:   BIS Locational Banking Statistics (CSV, SDMX format)

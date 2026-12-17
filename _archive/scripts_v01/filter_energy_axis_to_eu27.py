@@ -1,4 +1,4 @@
-"""ISI v0.1 — Energy Axis Scope Enforcement (EU-27, 2024)"""
+"""ISI v0.1: restrict the 2024 energy axis to EU-27 and write a scope audit."""
 
 import csv
 from pathlib import Path

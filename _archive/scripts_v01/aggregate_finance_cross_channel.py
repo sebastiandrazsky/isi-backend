@@ -1,15 +1,15 @@
-"""ISI v0.1 — Financial Dependency Axis Cross-Channel Aggregation (2024)
+"""ISI v0.1 financial dependency axis: cross-channel aggregation (2024).
 
 Implements methodology Section 8:
 
   F_i = (C_i^(A) * W_i^(A) + C_i^(B) * W_i^(B))
         / (W_i^(A) + W_i^(B))
 
-Inputs (Channel A — BIS LBS, ISO-2 country codes):
+Inputs, Channel A (BIS LBS, ISO-2 country codes):
   data/processed/finance/bis_lbs_inward_2024_concentration.csv
   data/processed/finance/bis_lbs_inward_2024_volumes.csv
 
-Inputs (Channel B — IMF CPIS, ISO-3 country codes):
+Inputs, Channel B (IMF CPIS, ISO-3 country codes):
   data/processed/finance/cpis_debt_inward_2024_concentration.csv
   data/processed/finance/cpis_debt_inward_2024_volumes.csv
 
@@ -25,8 +25,6 @@ energy axis convention.
 import csv
 from pathlib import Path
 
-# ── paths ────────────────────────────────────────────────
-
 INPUT_DIR = Path("data/processed/finance")
 
 CHA_CONC = INPUT_DIR / "bis_lbs_inward_2024_concentration.csv"
@@ -38,10 +36,8 @@ OUTPUT_DIR = INPUT_DIR
 OUTPUT_FILE = OUTPUT_DIR / "finance_dependency_2024_eu27.csv"
 OUTPUT_AUDIT = OUTPUT_DIR / "finance_dependency_2024_eu27_audit.csv"
 
-# ── EU-27 mappings ───────────────────────────────────────
-# Canonical key: Eurostat geo code (ISO-2, EL for Greece)
-# BIS uses standard ISO-2 (GR for Greece)
-# CPIS uses ISO-3
+# The canonical country key is the Eurostat geo code (ISO-2, but EL for
+# Greece). BIS uses plain ISO-2 (GR for Greece) and CPIS uses ISO-3.
 
 EU27_EUROSTAT = [
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
@@ -50,7 +46,6 @@ EU27_EUROSTAT = [
     "SE", "SI", "SK",
 ]
 
-# BIS ISO-2 → Eurostat geo
 BIS_TO_EUROSTAT = {
     "AT": "AT", "BE": "BE", "BG": "BG", "CY": "CY",
     "CZ": "CZ", "DE": "DE", "DK": "DK", "EE": "EE",
@@ -62,7 +57,6 @@ BIS_TO_EUROSTAT = {
 }
 EUROSTAT_TO_BIS = {v: k for k, v in BIS_TO_EUROSTAT.items()}
 
-# CPIS ISO-3 → Eurostat geo
 CPIS_TO_EUROSTAT = {
     "AUT": "AT", "BEL": "BE", "BGR": "BG", "CYP": "CY",
     "CZE": "CZ", "DEU": "DE", "DNK": "DK", "EST": "EE",
@@ -73,8 +67,6 @@ CPIS_TO_EUROSTAT = {
     "SWE": "SE", "SVN": "SI", "SVK": "SK",
 }
 EUROSTAT_TO_CPIS = {v: k for k, v in CPIS_TO_EUROSTAT.items()}
-
-# ── loaders ──────────────────────────────────────────────
 
 
 def load_bis_dict(path, value_col):
@@ -105,13 +97,9 @@ def load_cpis_dict(path, value_col):
     return out
 
 
-# ── main ─────────────────────────────────────────────────
-
-
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Load all four inputs (EU-27 only)
     c_a = load_bis_dict(CHA_CONC, "concentration")
     w_a = load_bis_dict(CHA_VOL, "total_value_usd_mn")
     c_b = load_cpis_dict(CHB_CONC, "concentration")
@@ -120,7 +108,6 @@ def main():
     print(f"Channel A: {len(c_a)} EU-27 countries loaded")
     print(f"Channel B: {len(c_b)} EU-27 countries loaded")
 
-    # Aggregate per Section 8
     results = []
     audit_rows = []
 
@@ -143,7 +130,6 @@ def main():
             f_i = cb
             source = "B_ONLY"
         else:
-            # Both missing or zero volume
             f_i = None
             source = "OMITTED"
 
@@ -158,13 +144,11 @@ def main():
         })
 
         if f_i is not None:
-            # Sanity check
             assert 0.0 <= f_i <= 1.0, (
                 f"F_i out of range for {geo}: {f_i}"
             )
             results.append({"geo": geo, "finance_dependency": f_i})
 
-    # Write main output
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(
             f, fieldnames=["geo", "finance_dependency"]
@@ -175,7 +159,6 @@ def main():
 
     print(f"\nFinance dependency: {len(results)} EU-27 rows → {OUTPUT_FILE}")
 
-    # Write audit
     audit_fields = [
         "geo", "channel_a_concentration", "channel_a_volume_usd_mn",
         "channel_b_concentration", "channel_b_volume_usd_mn",
@@ -189,7 +172,6 @@ def main():
 
     print(f"Audit: {len(audit_rows)} rows → {OUTPUT_AUDIT}")
 
-    # Summary
     both = sum(1 for r in audit_rows if r["source"] == "BOTH")
     a_only = sum(1 for r in audit_rows if r["source"] == "A_ONLY")
     b_only = sum(1 for r in audit_rows if r["source"] == "B_ONLY")
@@ -202,7 +184,6 @@ def main():
         scores = [r["finance_dependency"] for r in results]
         print(f"Score range: [{min(scores):.6f}, {max(scores):.6f}]")
 
-    # Print full table
     print(f"\n{'Geo':>4}  {'Ch.A HHI':>10}  {'Ch.A Vol':>14}  "
           f"{'Ch.B HHI':>10}  {'Ch.B Vol':>14}  "
           f"{'F_i':>10}  {'Source':>8}")

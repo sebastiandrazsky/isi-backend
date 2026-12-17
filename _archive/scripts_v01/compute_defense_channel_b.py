@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Defense Channel B: Capability-Weighted Supplier Concentration (2019-2024)
+"""ISI v0.1 defense Channel B: capability-weighted supplier concentration (2019-2024).
 
 Input:
   data/processed/defense/sipri_bilateral_2019_2024_flat.csv
@@ -31,12 +31,10 @@ Methodology (locked):
   Blocks with zero TIV are excluded from the weighted average.
 
 Constraints:
-  - Shares sum to 1.0 per (recipient, block) — tolerance 1e-9
+  - Shares sum to 1.0 per (recipient, block), tolerance 1e-9
   - Hard-fail if share < 0 or > 1
   - Hard-fail if block HHI not in [0, 1]
   - Hard-fail if weighted HHI not in [0, 1]
-
-Task: ISI-DEFENSE-CHANNEL-B
 """
 
 import csv
@@ -79,8 +77,7 @@ def main():
 
     print(f"Input:   {INPUT_FILE}")
 
-    # Accumulate TIV per (recipient, block, supplier)
-    # triple_tiv[(rec, block, sup)] = total TIV
+    # triple_tiv[(rec, block, sup)] = TIV summed over all years
     triple_tiv = defaultdict(float)
     rows_read = 0
 
@@ -117,7 +114,6 @@ def main():
     block_share_rows = 0
     block_conc_rows = 0
 
-    # Per-recipient weighted concentration
     rec_weighted_conc = {}  # rec -> C_i^{B}
 
     with open(BLOCK_SHARES_FILE, "w", newline="") as fbs, \
@@ -138,7 +134,6 @@ def main():
                 if bt == 0.0:
                     continue
 
-                # Collect suppliers for this (rec, blk)
                 sup_list = sorted(
                     [(sup, val) for (r, b, sup), val in triple_tiv.items()
                      if r == rec and b == blk],
@@ -186,7 +181,6 @@ def main():
 
                 rec_weighted_conc[rec] = weighted_hhi
 
-    # Write aggregated concentration and volumes
     with open(CONC_FILE, "w", newline="") as fc, \
          open(VOL_FILE, "w", newline="") as fv:
 
@@ -202,11 +196,9 @@ def main():
             if rec in rec_weighted_conc:
                 cw.writerow([rec, rec_weighted_conc[rec]])
 
-    # Coverage
     present = sorted(EU27 & set(rec_totals.keys()))
     missing = sorted(EU27 - set(rec_totals.keys()))
 
-    # Block coverage per country
     print()
     print(f"Channel B results:")
     print(f"  Block shares:        {BLOCK_SHARES_FILE} ({block_share_rows} rows)")
@@ -217,7 +209,6 @@ def main():
     if missing:
         print(f"  EU-27 missing: {missing}")
 
-    # Report block coverage per recipient
     print()
     print("  Block coverage per recipient:")
     for rec in sorted(rec_totals.keys()):

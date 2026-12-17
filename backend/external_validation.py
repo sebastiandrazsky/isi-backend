@@ -1,26 +1,8 @@
-"""
-backend.external_validation — External Validation Engine
+"""Compare ISI axis scores against external benchmark datasets.
 
-Alignment engine that compares ISI outputs against external benchmarks.
-This is the system that answers: "Does this align with reality?"
-
-Core functions:
-    compare_to_benchmark() — compare ISI axis to one external benchmark
-    assess_country_alignment() — full alignment profile for a country
-    assess_construct_validity() — whether ISI axes measure what they claim
-
-Design contract:
-    - NEVER fake alignment. Missing data → NO_DATA, not silent skip.
-    - NEVER assume correlation means correctness.
-    - HANDLE structural incomparability explicitly.
-    - FLAG divergence as potentially meaningful, not automatically wrong.
-    - NO silent fallbacks.
-
-Honesty note:
-    External validation tests CONSTRUCT OVERLAP between ISI and external
-    datasets. Alignment confirms that ISI captures part of reality.
-    Divergence may mean ISI is wrong, OR that the external dataset measures
-    something genuinely different. Both interpretations are reported.
+Missing data is reported as NO_DATA, never skipped. Divergence can mean ISI
+is wrong or that the benchmark measures a different construct, so both
+readings are reported.
 """
 
 from __future__ import annotations
@@ -39,10 +21,6 @@ from backend.benchmark_registry import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EMPIRICAL ALIGNMENT ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def compare_to_benchmark(
     benchmark_id: str,
     isi_values: dict[str, float] | None,
@@ -50,9 +28,7 @@ def compare_to_benchmark(
 ) -> dict[str, Any]:
     """Compare ISI axis values to an external benchmark dataset.
 
-    This is the core alignment function. It computes alignment
-    metrics between ISI axis scores and external benchmark values
-    for overlapping countries.
+    Fewer than 5 overlapping countries gives STRUCTURALLY_INCOMPARABLE.
 
     Args:
         benchmark_id: ID of the benchmark to compare against.
@@ -72,7 +48,6 @@ def compare_to_benchmark(
             "error": f"Unknown benchmark_id: {benchmark_id}",
         }
 
-    # ── Handle missing data explicitly ──
     if isi_values is None or external_values is None:
         return _no_data_result(
             benchmark_id=benchmark_id,
@@ -91,7 +66,6 @@ def compare_to_benchmark(
             reason="Empty dataset provided",
         )
 
-    # ── Find overlapping countries ──
     overlap_countries = sorted(
         set(isi_values.keys()) & set(external_values.keys())
     )
@@ -110,7 +84,6 @@ def compare_to_benchmark(
             "n_external_countries": len(external_values),
         }
 
-    # ── Compute alignment metrics based on comparison type ──
     comparison_type = benchmark["comparison_type"]
 
     if comparison_type == ComparisonType.RANK_CORRELATION:
@@ -136,7 +109,6 @@ def compare_to_benchmark(
             "detail": f"Unsupported comparison type: {comparison_type}",
         }
 
-    # ── Classify alignment ──
     thresholds = benchmark["alignment_thresholds"]
     alignment_class = _classify_alignment(
         metric_value=result.get("metric"),
@@ -170,10 +142,6 @@ def compare_to_benchmark(
         ),
     }
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# COUNTRY-LEVEL ALIGNMENT ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
 
 def assess_country_alignment(
     country: str,
@@ -215,9 +183,7 @@ def assess_country_alignment(
         for benchmark in benchmarks:
             bid = benchmark["benchmark_id"]
 
-            # Check if external data is available for this benchmark
             if external_data is None or bid not in external_data:
-                # Benchmark defined but no data loaded
                 if benchmark["status"] == IntegrationStatus.INTEGRATED:
                     axis_result["benchmark_results"].append({
                         "benchmark_id": bid,
@@ -232,7 +198,6 @@ def assess_country_alignment(
                     })
                 continue
 
-            # We have external data — run comparison
             ext_vals = external_data[bid]
             if country not in ext_vals:
                 axis_result["benchmark_results"].append({
@@ -244,8 +209,8 @@ def assess_country_alignment(
 
             has_any_comparison = True
 
-            # For country-level, we still run the full comparison
-            # but focus on this country's position
+            # Only this country's score is known here, so the overlap with
+            # the benchmark is one country (see _collect_all_isi_scores_for_axis).
             isi_axis_values = {
                 c: s for c, s in _collect_all_isi_scores_for_axis(
                     axis_id, axis_scores, country
@@ -261,7 +226,6 @@ def assess_country_alignment(
 
             axis_result["benchmark_results"].append(comparison)
 
-            # Track alignment flags for overall assessment
             ac = comparison.get("alignment_class", AlignmentClass.NO_DATA)
             if ac == AlignmentClass.DIVERGENT:
                 overall_flags.append(f"DIVERGENT_AXIS_{axis_id}_{bid}")
@@ -275,12 +239,10 @@ def assess_country_alignment(
 
         axis_alignments.append(axis_result)
 
-    # ── Overall alignment classification ──
     n_divergent = sum(1 for f in overall_flags if f.startswith("DIVERGENT"))
     n_aligned = sum(1 for f in overall_flags if f.startswith("ALIGNED"))
     n_compared = n_divergent + n_aligned
 
-    # ── Weighted alignment score using benchmark authority ──
     weighted_alignment_score, authority_conflicts, alignment_confidence = (
         _compute_weighted_alignment(axis_alignments)
     )
@@ -335,10 +297,6 @@ def assess_country_alignment(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CONSTRUCT VALIDITY ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def assess_construct_validity(
     all_scores: dict[int, dict[str, float]],
     external_data: dict[str, dict[str, float]] | None = None,
@@ -373,7 +331,6 @@ def assess_construct_validity(
             )
             results.append(comparison)
 
-        # Aggregate validity assessment for this axis
         n_compared = sum(
             1 for r in results
             if r.get("alignment_class") not in (
@@ -432,7 +389,6 @@ def assess_construct_validity(
             "benchmark_results": results,
         }
 
-    # Overall system validity
     all_statuses = [av["validity_status"] for av in axis_validity.values()]
     n_supported = all_statuses.count("SUPPORTED")
     n_partial = all_statuses.count("PARTIAL")
@@ -463,19 +419,12 @@ def assess_construct_validity(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# EXTERNAL VALIDATION STATUS FOR EXPORT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_external_validation_block(
     country: str,
     axis_scores: dict[int, float | None],
     external_data: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Build the external_validation block for country JSON export.
-
-    This is the function that integrates into build_country_json()
-    in export_snapshot.py.
 
     Args:
         country: ISO-2 code.
@@ -491,7 +440,6 @@ def build_external_validation_block(
         external_data=external_data,
     )
 
-    # Compute benchmark coverage status
     from backend.benchmark_registry import get_benchmark_coverage_summary
     coverage = get_benchmark_coverage_summary()
 
@@ -524,10 +472,7 @@ def build_external_validation_block(
 
 
 def _empirical_grounding_answer(alignment: dict[str, Any]) -> str:
-    """Generate the explicit YES/NO answer to 'Does this align with reality?'
-
-    This is the critical deliverable from SECTION 1.
-    """
+    """Return a YES, PARTIALLY, NO or CANNOT ANSWER verdict on alignment."""
     overall = alignment.get("overall_alignment", AlignmentClass.NO_DATA)
     n_compared = alignment.get("n_axes_compared", 0)
 
@@ -588,7 +533,6 @@ def _compute_weighted_alignment(
     total_weight = 0.0
     conflicts: list[dict[str, Any]] = []
 
-    # Collect all benchmark results with their authority levels
     tier_results: dict[str, list[dict[str, Any]]] = {
         BenchmarkAuthority.STRUCTURAL: [],
         BenchmarkAuthority.HIGH_CONFIDENCE: [],
@@ -600,9 +544,8 @@ def _compute_weighted_alignment(
             ac = br.get("alignment_class", AlignmentClass.NO_DATA)
             val = alignment_values.get(ac)
             if val is None:
-                continue  # skip NO_DATA and STRUCTURALLY_INCOMPARABLE
+                continue
 
-            # Look up authority level from registry
             benchmark = get_benchmark_by_id(br.get("benchmark_id", ""))
             if benchmark is None:
                 authority = BenchmarkAuthority.SUPPORTING
@@ -623,12 +566,10 @@ def _compute_weighted_alignment(
                 "authority": authority,
             })
 
-    # Compute weighted score
     weighted_score = (
         round(weighted_sum / total_weight, 6) if total_weight > 0 else None
     )
 
-    # Detect cross-tier contradictions
     structural_classes = {
         r["alignment_class"] for r in tier_results[BenchmarkAuthority.STRUCTURAL]
     }
@@ -639,7 +580,6 @@ def _compute_weighted_alignment(
         r["alignment_class"] for r in tier_results[BenchmarkAuthority.SUPPORTING]
     }
 
-    # STRUCTURAL vs HIGH_CONFIDENCE contradiction → CRITICAL
     if (structural_classes & {AlignmentClass.STRONGLY_ALIGNED}
             and high_conf_classes & {AlignmentClass.DIVERGENT}):
         conflicts.append({
@@ -668,7 +608,6 @@ def _compute_weighted_alignment(
             "high_confidence_classes": sorted(high_conf_classes),
         })
 
-    # HIGH_CONFIDENCE vs SUPPORTING contradiction → WARNING
     if (high_conf_classes & {AlignmentClass.STRONGLY_ALIGNED}
             and supporting_classes & {AlignmentClass.DIVERGENT}):
         conflicts.append({
@@ -697,7 +636,7 @@ def _compute_weighted_alignment(
             "supporting_classes": sorted(supporting_classes),
         })
 
-    # Alignment confidence: higher when more high-authority benchmarks compared
+    # Confidence rises with the share of high-authority benchmarks compared.
     n_structural = len(tier_results[BenchmarkAuthority.STRUCTURAL])
     n_high = len(tier_results[BenchmarkAuthority.HIGH_CONFIDENCE])
     n_supporting = len(tier_results[BenchmarkAuthority.SUPPORTING])
@@ -706,10 +645,9 @@ def _compute_weighted_alignment(
     if n_total == 0:
         alignment_confidence = 0.0
     else:
-        # Weighted count: structural counts most
         conf_score = (
             n_structural * 1.0 + n_high * 0.7 + n_supporting * 0.4
-        ) / (n_total * 1.0)  # normalize
+        ) / (n_total * 1.0)
         alignment_confidence = round(min(1.0, conf_score), 4)
 
     weighted_info: dict[str, Any] = {
@@ -730,17 +668,12 @@ def _compute_weighted_alignment(
     return weighted_info, conflicts, alignment_confidence
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# METRIC COMPUTATION FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════
-
 def _compute_rank_correlation(
     isi_values: dict[str, float],
     external_values: dict[str, float],
     overlap_countries: list[str],
 ) -> dict[str, Any]:
     """Compute Spearman rank correlation between ISI and external values."""
-    # Extract paired values
     isi_list = [isi_values[c] for c in overlap_countries]
     ext_list = [external_values[c] for c in overlap_countries]
 
@@ -752,7 +685,6 @@ def _compute_rank_correlation(
             "detail": f"Insufficient overlap ({n} < 3) for rank correlation",
         }
 
-    # Compute ranks (handling ties with average ranks)
     isi_ranks = _compute_ranks(isi_list)
     ext_ranks = _compute_ranks(ext_list)
 
@@ -769,7 +701,6 @@ def _compute_rank_correlation(
     # Cap at [-1, 1] for numerical safety
     rho = max(-1.0, min(1.0, rho))
 
-    # Per-country detail: rank difference
     per_country = []
     for i, c in enumerate(overlap_countries):
         per_country.append({
@@ -809,8 +740,8 @@ def _compute_structural_consistency(
         isi_v = isi_values[c]
         ext_v = external_values[c]
 
-        # High external (e.g., MILEX > 0.5 normalized) + low ISI (< 0.2)
-        # suggests producer inversion
+        # A high normalized external value (such as MILEX) with a low ISI
+        # score suggests an unregistered producer inversion.
         if ext_v > 0.5 and isi_v < 0.2:
             inconsistencies.append({
                 "country": c,
@@ -846,10 +777,8 @@ def _compute_directional_agreement(
     external_values: dict[str, float],
     overlap_countries: list[str],
 ) -> dict[str, Any]:
-    """Check directional agreement: do ISI and external values agree on
-    which countries are high vs low?
-
-    Splits countries into quartiles and checks agreement.
+    """Return the share of ISI top-half countries that are also in the
+    external top half. Needs at least 4 overlapping countries.
     """
     n = len(overlap_countries)
     if n < 4:
@@ -859,7 +788,6 @@ def _compute_directional_agreement(
             "detail": f"Insufficient overlap ({n} < 4) for quartile analysis",
         }
 
-    # Sort by ISI value, split into top and bottom halves
     isi_sorted = sorted(overlap_countries, key=lambda c: isi_values[c], reverse=True)
     ext_sorted = sorted(overlap_countries, key=lambda c: external_values[c], reverse=True)
 
@@ -910,7 +838,6 @@ def _compute_level_comparison(
     mean_diff = sum(diffs) / len(diffs) if diffs else 0.0
     max_diff = max(diffs) if diffs else 0.0
 
-    # Metric: 1 - mean absolute difference (higher = better alignment)
     metric = 1.0 - mean_diff
 
     return {
@@ -935,10 +862,6 @@ def _compute_level_comparison(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# UTILITY FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _compute_ranks(values: list[float]) -> list[float]:
     """Compute ranks with average rank for ties."""
     n = len(values)
@@ -947,11 +870,9 @@ def _compute_ranks(values: list[float]) -> list[float]:
 
     i = 0
     while i < n:
-        # Find group of tied values
         j = i
         while j < n and indexed[j][1] == indexed[i][1]:
             j += 1
-        # Average rank for this group
         avg_rank = sum(range(i + 1, j + 1)) / (j - i)
         for k in range(i, j):
             ranks[indexed[k][0]] = avg_rank
@@ -970,11 +891,9 @@ def _classify_alignment(
     if metric_value is None:
         return AlignmentClass.NO_DATA
 
-    # For structural consistency, metric is consistency rate
-    # For rank correlation, use absolute value (direction is handled separately)
     if comparison_type == ComparisonType.RANK_CORRELATION:
-        # Use absolute value — negative correlation is still alignment
-        # (some benchmarks have inverse relationship)
+        # Some benchmarks are inversely related to ISI, so a strong negative
+        # correlation also counts as alignment.
         effective_metric = abs(metric_value)
     else:
         effective_metric = metric_value
@@ -1009,12 +928,10 @@ def _collect_all_isi_scores_for_axis(
     axis_scores: dict[int, float | None],
     country: str,
 ) -> dict[str, float | None]:
-    """Collect ISI scores for an axis across known countries.
+    """Return {country: score} for the axis, or {} if the score is missing.
 
-    In the country-level assessment, we only have the scores for
-    the specific country being assessed. For a proper rank
-    correlation, we would need all countries' scores. Since we
-    may only have single-country context, return what we have.
+    Only the assessed country's scores are available at this level. A real
+    rank correlation needs every country's score.
     """
     score = axis_scores.get(axis_id)
     if score is not None:
@@ -1022,15 +939,8 @@ def _collect_all_isi_scores_for_axis(
     return {}
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# VALIDATION STATUS FOR API
-# ═══════════════════════════════════════════════════════════════════════════
-
 def get_external_validation_status() -> dict[str, Any]:
-    """Return the current status of external validation integration.
-
-    This provides a truthful answer to 'Is ISI externally validated?'
-    """
+    """Return the current status of external validation integration."""
     from backend.benchmark_registry import get_benchmark_coverage_summary
 
     coverage = get_benchmark_coverage_summary()

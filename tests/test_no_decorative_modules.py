@@ -1,20 +1,8 @@
-"""
-tests/test_no_decorative_modules.py — Anti-Decoration Guarantee (Section 6)
+"""Guard against backend modules that exist but are never wired into the export.
 
-Verifies:
-    1. Every backend module that defines detection/enforcement functions
-       is imported somewhere in the production pipeline.
-    2. Every module imported by export_snapshot.py is actually used.
-    3. The three new modules (layer_pipeline, enforcement_matrix,
-       truth_resolver) are imported and their outputs appear in
-       country JSON.
-    4. No module exists solely as documentation — if it has functions,
-       those functions must be callable from the export pipeline.
-
-Design:
-    This test does NOT run the pipeline (that's for test_layer_pipeline).
-    It inspects the import graph and module structure to detect
-    decorative modules — modules that EXIST but are never WIRED.
+Each module must be imported by export_snapshot or listed as infrastructure.
+These tests inspect imports and module structure without running the pipeline,
+which test_layer_pipeline covers.
 """
 
 from __future__ import annotations
@@ -29,18 +17,18 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 
-# Modules that are legitimately not called from export_snapshot
-# (infrastructure, utilities, CLI, API, etc.)
+# Modules export_snapshot does not import directly: the API, CLI tools,
+# utilities, data types and helpers that core modules use.
 INFRASTRUCTURE_MODULES = frozenset({
     "__init__",
-    "isi_api_v01",          # FastAPI app — separate entry point
+    "isi_api_v01",          # FastAPI app, separate entry point
     "reproduce_snapshot",   # CLI tool for snapshot reproduction
     "verify_snapshot",      # CLI tool for verification
     "snapshot_resolver",    # Used by API, not by export
     "snapshot_cache",       # Used by API, not by export
     "snapshot_integrity",   # Used by API, not by export
-    "snapshot_diff",        # Used by API — snapshot comparison tool
-    "export_snapshot",      # THE export entry point (imports others)
+    "snapshot_diff",        # Used by API for snapshot comparison
+    "export_snapshot",      # The export entry point (imports the others)
     "log_sanitizer",        # Security utility
     "security",             # Security utility
     "immutability",         # Used by export internals
@@ -54,12 +42,11 @@ INFRASTRUCTURE_MODULES = frozenset({
     "axis_result",          # Data structure module
     "threshold_registry",   # Used by eligibility/governance
     "benchmark_registry",   # Used by external_validation
-    "layer_pipeline",       # New — used indirectly (defines pipeline registry)
+    "layer_pipeline",       # Used indirectly (defines the pipeline registry)
     "layer_result",         # Data structure module (used by layer_pipeline)
     "failure_severity",     # Severity model (used by layer_pipeline)
     "cache",                # Caching infrastructure (used by API)
     "observability",        # Metrics/logging (infrastructure module)
-    # ── Ultimate Pass: epistemic/authority infrastructure modules ──
     "epistemic_hierarchy",          # Epistemic level definitions (used by override engine)
     "external_authority_registry",  # Authority registry (used by override engine)
     "epistemic_override",           # Override engine (used by export pipeline)
@@ -67,14 +54,11 @@ INFRASTRUCTURE_MODULES = frozenset({
     "audit_replay",                 # Audit replay (diagnostic tool)
     "authority_conflicts",          # Conflict detection (used by export pipeline)
     "complexity_budget",            # Complexity budget (meta-governance tool)
-    # ── Endgame Pass v2: epistemic monotonicity/arbiter infrastructure ──
     "epistemic_bounds",             # Bounds propagation (used by arbiter)
     "epistemic_invariants",         # Monotonicity invariants (enforcement tool)
     "authority_precedence",         # Precedence resolution (used by arbiter)
-    # ── True Final Pass v3: fault isolation infrastructure ──
     "epistemic_dependencies",       # Dependency graph (used by fault isolation)
     "epistemic_fault_isolation",    # Fault isolation engine (used by arbiter)
-    # ── Extension Pass: calibration/causal infrastructure ──
     "calibration_config",           # Calibration data artifact (used by arbiter)
     "causal_graph",                 # Causal DAG (used by arbiter)
 })
@@ -107,7 +91,6 @@ class TestNoDecorativeModules(unittest.TestCase):
     """Every core computation module must be imported by export_snapshot."""
 
     def test_all_core_modules_imported_by_export(self):
-        """Every core module must be imported by export_snapshot.py."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         tree = ast.parse(source)
@@ -116,7 +99,6 @@ class TestNoDecorativeModules(unittest.TestCase):
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 if node.module:
-                    # Extract module name from "backend.xxx" → "xxx"
                     parts = node.module.split(".")
                     if parts[0] == "backend" and len(parts) > 1:
                         imported_modules.add(parts[1])
@@ -134,55 +116,45 @@ class TestNoDecorativeModules(unittest.TestCase):
         )
 
     def test_enforcement_matrix_imported(self):
-        """enforcement_matrix MUST be imported by export_snapshot."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn("enforcement_matrix", source)
 
     def test_truth_resolver_imported(self):
-        """truth_resolver MUST be imported by export_snapshot."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn("truth_resolver", source)
 
     def test_enforcement_output_in_country_json(self):
-        """enforcement_actions must appear in build_country_json return."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn('"enforcement_actions"', source)
 
     def test_truth_resolution_output_in_country_json(self):
-        """truth_resolution must appear in build_country_json return."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn('"truth_resolution"', source)
 
     def test_arbiter_verdict_output_in_country_json(self):
-        """arbiter_verdict must appear in build_country_json return."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn('"arbiter_verdict"', source)
 
     def test_publishability_output_in_country_json(self):
-        """publishability must appear in build_country_json return."""
         export_path = BACKEND_DIR / "export_snapshot.py"
         source = export_path.read_text()
         self.assertIn('"publishability"', source)
 
     def test_arbiter_is_core_not_infrastructure(self):
-        """epistemic_arbiter must be in CORE_COMPUTATION_MODULES, not infrastructure."""
         self.assertIn("epistemic_arbiter", CORE_COMPUTATION_MODULES)
         self.assertNotIn("epistemic_arbiter", INFRASTRUCTURE_MODULES)
 
     def test_publishability_is_core_not_infrastructure(self):
-        """publishability must be in CORE_COMPUTATION_MODULES, not infrastructure."""
         self.assertIn("publishability", CORE_COMPUTATION_MODULES)
         self.assertNotIn("publishability", INFRASTRUCTURE_MODULES)
 
 
 class TestModulesAreImportable(unittest.TestCase):
-    """Every .py file in backend/ must be importable without error."""
-
     def test_all_modules_importable(self):
         for py_file in BACKEND_DIR.glob("*.py"):
             if py_file.name.startswith("_"):
@@ -198,7 +170,7 @@ class TestModulesAreImportable(unittest.TestCase):
 
 
 class TestNewModulesHaveProperStructure(unittest.TestCase):
-    """New closure-pass modules must have proper public API."""
+    """Public API of layer_pipeline, enforcement_matrix and truth_resolver."""
 
     def test_layer_pipeline_has_public_api(self):
         from backend.layer_pipeline import (
@@ -237,7 +209,7 @@ class TestNewModulesHaveProperStructure(unittest.TestCase):
 
 
 class TestNoOrphanedBackendModules(unittest.TestCase):
-    """Every backend .py file must be either infrastructure or imported."""
+    """Every backend module must be listed as core or infrastructure."""
 
     def test_no_orphans(self):
         all_modules = set()
@@ -257,7 +229,7 @@ class TestNoOrphanedBackendModules(unittest.TestCase):
 
 
 class TestInvariantRegistryHasPipelineIntegrity(unittest.TestCase):
-    """The 5 new pipeline integrity invariants must exist."""
+    """The registry defines exactly five pipeline integrity invariants."""
 
     def test_pipeline_integrity_invariants_exist(self):
         from backend.invariants import INVARIANT_REGISTRY, InvariantType
@@ -280,8 +252,6 @@ class TestInvariantRegistryHasPipelineIntegrity(unittest.TestCase):
 
 
 class TestPipelineIntegrityCheckerExists(unittest.TestCase):
-    """The check_pipeline_integrity_invariants function must exist."""
-
     def test_checker_callable(self):
         from backend.invariants import check_pipeline_integrity_invariants
         self.assertTrue(callable(check_pipeline_integrity_invariants))
@@ -299,7 +269,7 @@ class TestPipelineIntegrityCheckerExists(unittest.TestCase):
             "construct_enforcement": {},
             "external_validation": {},
             "failure_visibility": {},
-            "reality_conflicts": None,  # Missing!
+            "reality_conflicts": None,  # Missing layer
             "invariant_assessment": {},
         }
         violations = check_pipeline_integrity_invariants(
@@ -351,7 +321,7 @@ class TestPipelineIntegrityCheckerExists(unittest.TestCase):
             "failure_visibility": {},
             "reality_conflicts": {},
             "invariant_assessment": {},
-            # truth_resolution missing!
+            # No truth_resolution key
         }
         truth_result = {
             "final_governance_tier": "FULLY_COMPARABLE",

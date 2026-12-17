@@ -1,35 +1,11 @@
 """
-backend.authority_precedence — Authority Precedence Resolution Engine
+Pick one winning authority per field when external authorities disagree.
 
-ENDGAME PASS v2, SECTION 4: Deterministic Authority Precedence.
-
-Problem addressed:
-    When multiple external authorities disagree on the same field,
-    the system needs a DETERMINISTIC rule for which authority wins.
-    The current authority_conflicts.py detects conflicts but does not
-    produce a single binding precedence decision with full reasoning.
-
-Solution:
-    The authority precedence engine takes all authority claims for a
-    field and produces a single winning authority with:
-    - The winning_authority and why it won
-    - All losing_authorities with reasons
-    - Whether any residual conflict remains
-    - The conservative bound to apply if conflict is unresolved
-
-Design contract:
-    - Precedence is deterministic: same inputs → same winner.
-    - Precedence dimensions: tier > recency > domain specificity >
-      construct validity > data coverage.
-    - If precedence cannot resolve → enforce conservative bound.
-    - Every precedence decision is fully documented.
-    - NO authority wins by default — it must win on dimensions.
-
-Honesty note:
-    "If two authorities disagree and we cannot determine which is
-    more reliable, we must not pretend the conflict is resolved.
-    We enforce the most conservative interpretation and flag the
-    residual conflict."
+authority_conflicts detects disagreements; this module makes a single,
+deterministic decision with reasons for the winner and each loser. Claims
+are ranked on tier, recency, domain specificity, construct validity and
+data coverage. If the top two are too close to call, no authority wins:
+the most conservative value is used and the residual conflict is flagged.
 """
 
 from __future__ import annotations
@@ -43,11 +19,8 @@ from backend.external_authority_registry import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PRECEDENCE DIMENSIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Tier precedence — lower AUTHORITY_TIER_ORDER = higher precedence
+# Precedence dimensions scored for each claim:
+# Tier: scored by _tier_to_score, higher tiers score higher
 # Recency: 0.0 (oldest) to 1.0 (most recent)
 # Domain specificity: 0.0 (general) to 1.0 (highly specific)
 # Construct validity: 0.0 (weak) to 1.0 (strong)
@@ -55,9 +28,8 @@ from backend.external_authority_registry import (
 
 
 class PrecedenceOutcome:
-    """Outcome of a precedence resolution."""
     RESOLVED = "RESOLVED"           # Clear winner determined
-    CONSERVATIVE_BOUND = "CONSERVATIVE_BOUND"  # Tie → conservative
+    CONSERVATIVE_BOUND = "CONSERVATIVE_BOUND"  # Near tie, conservative value
     UNRESOLVABLE = "UNRESOLVABLE"   # Cannot determine precedence
 
 
@@ -68,39 +40,25 @@ VALID_PRECEDENCE_OUTCOMES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PRECEDENCE ENGINE
-# ═══════════════════════════════════════════════════════════════════════════
-
 def resolve_authority_precedence(
     claims: list[dict[str, Any]],
     field: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve which authority wins when multiple authorities disagree.
+    """Pick the winning authority for one field.
 
-    Each claim should contain:
-        authority_id: str
-        value: Any (the value the authority reports)
-        recency: float (0.0–1.0, optional, default 0.5)
-        domain_specificity: float (0.0–1.0, optional, default 0.5)
-        construct_validity: float (0.0–1.0, optional, default 0.5)
-        data_coverage: float (0.0–1.0, optional, default 0.5)
-
-    Precedence order:
-        1. Authority tier (Tier 1 > Tier 2 > Tier 3)
-        2. Recency (more recent > older)
-        3. Domain specificity (more specific > general)
-        4. Construct validity (stronger validity > weaker)
-        5. Data coverage (more comprehensive > sparse)
-
-    If all dimensions are tied → enforce conservative bound.
+    Each claim has authority_id and value, plus optional recency,
+    domain_specificity, construct_validity and data_coverage scores in
+    [0, 1] (default 0.5). Claims are ranked by a weighted composite of
+    tier (40%) and those four scores. If the top two are within 0.05,
+    no authority wins and the most conservative value is used.
 
     Args:
-        claims: List of authority claims with metadata.
-        field: The field being disputed (for documentation).
+        claims: Authority claims with metadata.
+        field: Name of the disputed field, used only in the output.
 
     Returns:
-        Precedence resolution with winner, losers, and reasoning.
+        Resolution dict with the winner, losers, reasoning and any
+        residual conflict.
     """
     if not claims:
         return {
@@ -147,7 +105,6 @@ def resolve_authority_precedence(
             ),
         }
 
-    # ── Score each claim on precedence dimensions ──
     scored_claims = []
     for claim in claims:
         authority_id = claim.get("authority_id", "unknown")
@@ -160,7 +117,6 @@ def resolve_authority_precedence(
         construct_validity = claim.get("construct_validity", 0.5)
         data_coverage = claim.get("data_coverage", 0.5)
 
-        # Composite precedence score (tier-weighted)
         composite = (
             tier_score * 0.40
             + recency * 0.20
@@ -181,17 +137,14 @@ def resolve_authority_precedence(
             "composite_score": round(composite, 4),
         })
 
-    # ── Sort by composite score (descending) ──
     scored_claims.sort(key=lambda c: c["composite_score"], reverse=True)
 
     winner = scored_claims[0]
     runner_up = scored_claims[1]
 
-    # ── Check if winner is clearly ahead ──
     margin = winner["composite_score"] - runner_up["composite_score"]
 
     if margin < 0.05:
-        # Too close to call — enforce conservative bound
         conservative_value = _conservative_value(
             [c["value"] for c in scored_claims],
         )
@@ -206,7 +159,7 @@ def resolve_authority_precedence(
             for c in scored_claims
         ]
 
-        # Severity based on tier disagreement
+        # Severity follows the highest tier among the claims.
         tiers = {c["tier"] for c in scored_claims}
         if AuthorityTier.TIER_1_PRIMARY in tiers:
             severity = "CRITICAL"
@@ -240,7 +193,6 @@ def resolve_authority_precedence(
             ),
         }
 
-    # ── Clear winner ──
     losers = [
         {
             "authority_id": c["authority_id"],
@@ -255,7 +207,7 @@ def resolve_authority_precedence(
         for c in scored_claims[1:]
     ]
 
-    # Check for residual conflict even with clear winner
+    # A clear winner can still leave losers that report different values.
     residual = any(
         c["value"] != winner["value"] for c in scored_claims[1:]
     )
@@ -303,7 +255,7 @@ def resolve_multi_field_precedence(
     """Resolve authority precedence for multiple fields at once.
 
     Args:
-        field_claims: Mapping of field name → list of authority claims.
+        field_claims: Mapping of field name to its authority claims.
 
     Returns:
         Dict with per-field resolutions and overall summary.
@@ -345,10 +297,6 @@ def resolve_multi_field_precedence(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTERNAL HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _tier_to_score(tier: str) -> float:
     """Convert authority tier to a numeric score (higher = more precedence)."""
     tier_scores = {
@@ -369,15 +317,12 @@ def _conservative_value(values: list[Any]) -> Any:
     if not values:
         return None
 
-    # Boolean — False is conservative
     if all(isinstance(v, bool) for v in values):
         return any(v is False for v in values) is True and False or all(values)
 
-    # Numeric — higher is conservative (more concentrated = worse)
     if all(isinstance(v, (int, float)) for v in values):
         return max(values)
 
-    # String with known tier ordering
     tier_order = {
         "FULLY_COMPARABLE": 0,
         "PARTIALLY_COMPARABLE": 1,
@@ -387,5 +332,4 @@ def _conservative_value(values: list[Any]) -> Any:
     if all(isinstance(v, str) and v in tier_order for v in values):
         return max(values, key=lambda x: tier_order[x])
 
-    # Fallback
     return values[0]

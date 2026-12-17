@@ -1,4 +1,4 @@
-"""ISI v0.1 — Energy Import Supplier Concentration (2024)"""
+"""ISI v0.1 energy import supplier concentration (HHI), 2024."""
 
 import csv
 from collections import defaultdict

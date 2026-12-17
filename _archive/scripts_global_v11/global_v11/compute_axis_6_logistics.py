@@ -1,43 +1,28 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 6: Logistics Sovereignty (Global Scope)
+"""ISI v1.1 Axis 6 (logistics) for the global expansion countries.
 
-Computes Axis 6 for Phase 1 expansion countries using the same
-two-channel framework as v1.0:
+Uses the v1.0 two-channel framework. Channel A is the HHI of international
+freight across transport modes (road, rail, maritime, IWW/pipeline/air).
+Channel B is the bilateral partner HHI per mode. When both exist they are
+combined with a volume-weighted mean.
 
-  Channel A — Transport Mode Concentration (HHI over mode shares)
-  Channel B — Bilateral Partner Concentration per Mode (partner HHI)
-  Cross-channel: volume-weighted mean when both exist; A_ONLY / B_ONLY
-                 fallback when one channel is missing.
-
-Channel A data availability (constraint spec correction):
-  Channel A measures HOW CONCENTRATED a country's international freight
-  is across transport modes (road, rail, maritime, IWW/pipeline/air).
-  This metric is computable from national transport statistics, ITF/OECD
-  inland transport statistics, or UNCTAD Review of Maritime Transport.
-  It is NOT limited to Eurostat.
-
-  Expected file: data/processed/global_v11/logistics_channel_a_global.csv
+Channel A can be built from national transport statistics, ITF/OECD inland
+transport data or the UNCTAD Review of Maritime Transport, so it does not
+depend on Eurostat.
+  File: data/processed/global_v11/logistics_channel_a_global.csv
   Schema: reporter,channel_a_mode_hhi,total_tonnes,n_modes_used
 
-  This file is populated from ITF/OECD + national statistical offices.
-  Countries without Channel A data fall through to INVALID.
-
-Channel B data availability:
-  Channel B requires bilateral freight flows per mode (partner × mode
-  matrix). This is Eurostat-specific (road_go_ta_tcrg, rail_go_grpgood,
-  mar_go_aa). Only EU/EFTA countries have this data.
-  Norway (NO) may have partial EFTA bilateral data.
-
-  Expected file: data/processed/global_v11/logistics_channel_b_global.csv
+Channel B needs a partner-by-mode freight matrix, which only Eurostat
+publishes (road_go_ta_tcrg, rail_go_grpgood, mar_go_aa), so it covers EU/EFTA
+only. Norway may have partial EFTA data.
+  File: data/processed/global_v11/logistics_channel_b_global.csv
   Schema: reporter,channel_b_partner_hhi,total_tonnes
 
-  Countries without Channel B data get A_ONLY if Channel A exists.
-
 Per-country validity:
-  has_A and has_B → VALID,   basis=BOTH
-  has_A only      → A_ONLY,  basis=A_ONLY     (degraded but computable)
-  has_B only      → A_ONLY,  basis=B_ONLY     (unlikely but handled)
-  neither         → INVALID, basis=INVALID
+  A and B  -> VALID,    basis=BOTH
+  A only   -> A_ONLY,   basis=A_ONLY
+  B only   -> DEGRADED, basis=B_ONLY
+  neither  -> INVALID
 
 Output:
   data/processed/global_v11/axis_6_logistics.json
@@ -60,7 +45,6 @@ from backend.scope import get_scope_sorted
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 OUT_DIR = PROJECT_ROOT / "data" / "processed" / "global_v11"
 
-# Channel data files — global scope
 CHANNEL_A_FILE = OUT_DIR / "logistics_channel_a_global.csv"
 CHANNEL_B_FILE = OUT_DIR / "logistics_channel_b_global.csv"
 
@@ -74,10 +58,8 @@ BOUND_TOLERANCE = 1e-9
 
 
 def _load_channel_a() -> dict[str, dict]:
-    """Load Channel A CSV: reporter → {hhi, weight, modes_used}.
-
-    Returns empty dict if file does not exist (no data available).
-    """
+    """Return {reporter: {hhi, weight, modes_used}} from the Channel A CSV,
+    or {} if the file is missing."""
     if not CHANNEL_A_FILE.exists():
         return {}
 
@@ -90,7 +72,6 @@ def _load_channel_a() -> dict[str, dict]:
             weight = float(row["total_tonnes"])
             modes = int(row["n_modes_used"])
 
-            # Validate
             if math.isnan(hhi) or hhi < 0.0 or hhi > 1.0 + BOUND_TOLERANCE:
                 raise ValueError(
                     f"Channel A: invalid HHI {hhi} for {reporter}"
@@ -110,10 +91,8 @@ def _load_channel_a() -> dict[str, dict]:
 
 
 def _load_channel_b() -> dict[str, dict]:
-    """Load Channel B CSV: reporter → {hhi, weight}.
-
-    Returns empty dict if file does not exist (no data available).
-    """
+    """Return {reporter: {hhi, weight}} from the Channel B CSV, or {} if the
+    file is missing."""
     if not CHANNEL_B_FILE.exists():
         return {}
 
@@ -149,14 +128,8 @@ def _load_channel_b() -> dict[str, dict]:
 
 
 def compute_axis_6() -> list[AxisResult]:
-    """Compute Axis 6 (Logistics) for Phase 1 expansion countries.
-
-    Follows the v1.0 two-channel methodology with data-availability-
-    driven validity:
-      - Channel A exists globally (mode concentration HHI)
-      - Channel B is partial (bilateral partner HHI, EU/EFTA only)
-      - A_ONLY is a valid degraded result, NOT INVALID
-    """
+    """A_ONLY is an accepted result here, not INVALID, because Channel B
+    only exists for EU/EFTA reporters."""
     channel_a = _load_channel_a()
     channel_b = _load_channel_b()
 
@@ -175,13 +148,11 @@ def compute_axis_6() -> list[AxisResult]:
         warnings: list[str] = []
 
         if has_a and has_b:
-            # ── BOTH channels available ──
             c_a = channel_a[country]["hhi"]
             w_a = channel_a[country]["weight"]
             c_b = channel_b[country]["hhi"]
             w_b = channel_b[country]["weight"]
 
-            # Volume-weighted cross-channel aggregation (v1.0 formula)
             score = (c_a * w_a + c_b * w_b) / (w_a + w_b)
             basis = "BOTH"
             validity = "VALID"
@@ -190,7 +161,6 @@ def compute_axis_6() -> list[AxisResult]:
             ch_b_val = c_b
 
         elif has_a and not has_b:
-            # ── Channel A only — degraded but computable ──
             c_a = channel_a[country]["hhi"]
             score = c_a
             basis = "A_ONLY"
@@ -204,7 +174,6 @@ def compute_axis_6() -> list[AxisResult]:
             )
 
         elif has_b and not has_a:
-            # ── Channel B only — unlikely but handled for completeness ──
             c_b = channel_b[country]["hhi"]
             score = c_b
             basis = "B_ONLY"
@@ -218,7 +187,6 @@ def compute_axis_6() -> list[AxisResult]:
             )
 
         else:
-            # ── Neither channel available → INVALID ──
             result = make_invalid_axis(
                 country=country,
                 axis_id=6,
@@ -231,7 +199,6 @@ def compute_axis_6() -> list[AxisResult]:
             results.append(result)
             continue
 
-        # Validate computed score
         if math.isnan(score) or math.isinf(score):
             raise ValueError(
                 f"Axis 6 score is NaN/Inf for {country}"
@@ -276,7 +243,6 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = OUT_DIR / "axis_6_logistics.json"
 
-    # Tally validity states
     n_valid = sum(1 for r in results if r.validity == "VALID")
     n_a_only = sum(1 for r in results if r.validity == "A_ONLY")
     n_degraded = sum(1 for r in results if r.validity == "DEGRADED")

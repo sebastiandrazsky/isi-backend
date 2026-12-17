@@ -1,4 +1,4 @@
-"""ISI v0.1 — Energy Import Supplier Shares (2024)"""
+"""ISI v0.1 energy import supplier shares (2024)."""
 
 import csv
 from collections import defaultdict

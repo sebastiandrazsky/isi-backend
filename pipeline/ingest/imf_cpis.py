@@ -1,36 +1,15 @@
-"""
-pipeline.ingest.imf_cpis — IMF CPIS Portfolio Investment ingestion.
+"""IMF CPIS portfolio investment ingestion for the financial axis.
 
-Input:
-    data/raw/imf/imf_cpis_raw_full_assets_debt_annual.csv
-    Wide-format CSV with:
-        - Metadata columns: DATASET, SERIES_CODE, OBS_MEASURE, COUNTRY,
-          ACCOUNTING_ENTRY, INDICATOR, SECTOR, COUNTERPART_SECTOR,
-          COUNTERPART_COUNTRY, FREQUENCY, SCALE, ..., SERIES_NAME
-        - Year columns: 1997, 1997-S1, 1997-S2, ..., 2024, 2024-S1, 2024-S2
+Input: data/raw/imf/imf_cpis_raw_full_assets_debt_annual.csv, a wide CSV with
+metadata columns (SERIES_CODE, COUNTRY, ACCOUNTING_ENTRY, INDICATOR,
+COUNTERPART_COUNTRY, ...) and one column per period (1997, 1997-S1, 1997-S2,
+..., 2024-S2). Positions are in USD millions.
 
-Schema mapping:
-    COUNTRY             = holder country (ISO-3 name or code embedded in SERIES_CODE)
-    COUNTERPART_COUNTRY = issuer/debtor counterpart (name)
-    ACCOUNTING_ENTRY    = "Assets" (outward) or "Liabilities" (derived)
-    INDICATOR           = instrument breakdown
-    Year columns        = position values in USD millions
+Only "Assets" rows are used: the reporter is the holder and the partner is
+the counterpart country where the assets are held.
 
-ISI perspective:
-    For ISI financial axis: reporter_i = holder of assets
-    We want OUTWARD positions: "Assets" accounting entry
-    partner_j = counterpart country (where assets are held)
-
-    This gives us: "For reporter JP, how much portfolio investment
-    does JP hold in each partner country?"
-
-Country code extraction:
-    SERIES_CODE format: "JPN.A.P_F3_S_P_USD.S12QU.S1.AND.S"
-    First 3 chars = ISO-3 code of reporter
-    The counterpart ISO-3 is embedded at position [5] when split by '.'
-
-Output:
-    BilateralDataset per reporter with axis="financial", source="imf_cpis"
+Country codes come from SERIES_CODE split on ".": field 0 is the reporter
+ISO-3 and field 5 the counterpart ISO-3.
 """
 
 from __future__ import annotations
@@ -52,10 +31,6 @@ from pipeline.status import IngestionStatus
 
 logger = logging.getLogger("pipeline.ingest.imf_cpis")
 
-# ---------------------------------------------------------------------------
-# CPIS CSV column names
-# ---------------------------------------------------------------------------
-
 COL_SERIES_CODE = "SERIES_CODE"
 COL_COUNTRY = "COUNTRY"
 COL_COUNTERPART_COUNTRY = "COUNTERPART_COUNTRY"
@@ -64,8 +39,7 @@ COL_INDICATOR = "INDICATOR"
 COL_SCALE = "SCALE"
 COL_FREQUENCY = "FREQUENCY"
 
-# We want total portfolio investment or specific debt instruments
-# The "Assets" entry tells us outward holdings
+# "Assets" rows are outward holdings.
 REQUIRED_ACCOUNTING_ENTRY = "Assets"
 
 
@@ -84,7 +58,6 @@ def _extract_iso3_from_series_code(series_code: str) -> tuple[str | None, str | 
     reporter_iso3 = parts[0].strip()
     counterpart_iso3 = parts[5].strip()
 
-    # Validate they look like ISO-3 codes
     if len(reporter_iso3) < 2 or len(counterpart_iso3) < 2:
         return None, None
 
@@ -96,11 +69,9 @@ def _resolve_iso3_to_iso2(iso3: str) -> str | None:
     if not iso3 or len(iso3) < 2:
         return None
 
-    # Direct mapping
     if iso3 in ISO3_TO_ISO2:
         return ISO3_TO_ISO2[iso3]
 
-    # Already ISO-2?
     if len(iso3) == 2 and iso3.isalpha():
         return iso3.upper()
 
@@ -112,16 +83,8 @@ def _resolve_iso3_to_iso2(iso3: str) -> str | None:
 
 
 def _is_aggregate_counterpart(name: str) -> bool:
-    """Check if a counterpart country name is an aggregate.
-
-    Delegates to the central is_aggregate_partner() in normalize.py.
-    """
     return is_aggregate_partner(name)
 
-
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
 
 def ingest_imf_cpis(
     reporter_iso2: str,
@@ -130,8 +93,7 @@ def ingest_imf_cpis(
 ) -> tuple[BilateralDataset | None, dict]:
     """Ingest IMF CPIS data for a single ISI reporter.
 
-    The CPIS CSV is wide-format: metadata columns + year columns.
-    We extract the value for the target year from the year column.
+    Values come from the target_year column of the wide CSV.
 
     Args:
         reporter_iso2: ISO-2 code of the ISI reporter.
@@ -146,7 +108,7 @@ def ingest_imf_cpis(
     if target_year is None:
         target_year = CPIS_YEAR
 
-    # Convert reporter ISO-2 to ISO-3 for matching
+    # SERIES_CODE uses ISO-3 codes.
     from pipeline.config import ISO2_TO_ISO3
     reporter_iso3 = ISO2_TO_ISO3.get(reporter_iso2, "")
 
@@ -184,12 +146,7 @@ def ingest_imf_cpis(
 
     logger.info("Ingesting IMF CPIS for %s (%s), year=%d", reporter_iso2, reporter_iso3, target_year)
 
-    # The target year column name in the wide-format CSV
     year_col = str(target_year)
-
-    # ---------------------------------------------------------------------------
-    # Phase 1: Parse wide-format CSV
-    # ---------------------------------------------------------------------------
 
     raw_records: list[BilateralRecord] = []
 
@@ -197,9 +154,8 @@ def ingest_imf_cpis(
         reader = csv.DictReader(f)
         fieldnames = reader.fieldnames or []
 
-        # Verify year column exists
         if year_col not in fieldnames:
-            # Try with quotes
+            # The header may be quoted or padded.
             year_col_candidates = [fn for fn in fieldnames if fn.strip().strip('"') == str(target_year)]
             if year_col_candidates:
                 year_col = year_col_candidates[0]
@@ -214,36 +170,30 @@ def ingest_imf_cpis(
         for row in reader:
             stats["rows_read"] += 1
 
-            # Filter: Assets only (outward positions)
             acct_entry = row.get(COL_ACCOUNTING_ENTRY, "").strip()
             if acct_entry != REQUIRED_ACCOUNTING_ENTRY:
                 stats["rows_not_assets"] += 1
                 continue
 
-            # Extract country codes from SERIES_CODE
             series_code = row.get(COL_SERIES_CODE, "").strip()
             rep_iso3, cp_iso3 = _extract_iso3_from_series_code(series_code)
 
             if not rep_iso3:
                 continue
 
-            # Reporter match
             if rep_iso3.upper() != reporter_iso3.upper():
                 stats["rows_reporter_mismatch"] += 1
                 continue
 
-            # Counterpart resolution
             if not cp_iso3:
                 stats["rows_unmapped_counterpart"] += 1
                 continue
 
-            # Check if counterpart is aggregate by name
             cp_name = row.get(COL_COUNTERPART_COUNTRY, "").strip()
             if _is_aggregate_counterpart(cp_name):
                 stats["rows_aggregate_counterpart"] += 1
                 continue
 
-            # Resolve counterpart ISO-3 → ISO-2
             cp_iso2 = _resolve_iso3_to_iso2(cp_iso3)
             if not cp_iso2:
                 stats["rows_unmapped_counterpart"] += 1
@@ -253,11 +203,9 @@ def ingest_imf_cpis(
                 stats["rows_aggregate_counterpart"] += 1
                 continue
 
-            # Self-pair check
             if cp_iso2 == reporter_iso2:
                 continue
 
-            # Value extraction from year column
             raw_val = row.get(year_col, "").strip()
             if not raw_val or raw_val in ("", "...", "n/a", "C"):
                 stats["rows_missing_value"] += 1
@@ -281,7 +229,6 @@ def ingest_imf_cpis(
                 stats["rows_zero"] += 1
                 continue
 
-            # Determine sub-category from INDICATOR
             indicator = row.get(COL_INDICATOR, "").strip()
 
             raw_records.append(BilateralRecord(
@@ -305,20 +252,12 @@ def ingest_imf_cpis(
         )
         return None, stats
 
-    # ---------------------------------------------------------------------------
-    # Phase 2: Normalize
-    # ---------------------------------------------------------------------------
-
     normalized, norm_audit = normalize_records(
         raw_records,
         source="imf_cpis",
         axis="financial",
         reporter_filter=reporter_iso2,
     )
-
-    # ---------------------------------------------------------------------------
-    # Phase 3: Build BilateralDataset
-    # ---------------------------------------------------------------------------
 
     dataset = BilateralDataset(
         reporter=reporter_iso2,

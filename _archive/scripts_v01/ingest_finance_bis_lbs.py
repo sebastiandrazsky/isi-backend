@@ -1,4 +1,4 @@
-"""ISI v0.1 — BIS Locational Banking Statistics Ingestion (Raw, 2024-Q4)"""
+"""ISI v0.1: download raw BIS Locational Banking Statistics for 2024-Q4."""
 
 from pathlib import Path
 

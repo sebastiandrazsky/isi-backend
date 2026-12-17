@@ -1,39 +1,22 @@
-"""
-backend.provenance — Full Provenance Trace System
+"""Provenance traces linking each exported score to its source data.
 
-SYSTEM 2: Every exported value must be traceable to its source data,
-transformation chain, rules applied, thresholds used, and adjustments.
-
-Design contract:
-    - Provenance is ATTACHED at export time, not computed retroactively.
-    - Provenance traces are deterministic — same inputs, same trace.
-    - Machine-readable, auditor-parseable, reconstructable.
-    - No exported value without provenance → export blocked.
-    - Provenance does NOT modify scores — it annotates them.
-
-Provenance record structure:
+Every record has this shape:
     {
-        "source_data": {file, axis, year, data_window},
+        "source_data": {...},
         "transformation_chain": [step, step, ...],
         "rules_applied": [rule_id, ...],
         "thresholds_used": [threshold_id, ...],
         "adjustments": [adjustment, ...],
     }
 
-Honesty note:
-    Provenance traces WHERE a number came from, not WHETHER it is correct.
-    A perfectly traced value can still be substantively wrong if the source
-    data or methodology has flaws.
+Traces annotate scores and never change them. They show where a number
+came from, not whether it is right.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TRANSFORMATION STEP TYPES
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TransformationType:
     """Canonical labels for transformation steps in the pipeline."""
@@ -67,17 +50,12 @@ VALID_TRANSFORMATION_TYPES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PROVENANCE RECORD CONSTRUCTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _step(
     step_type: str,
     module: str,
     function: str,
     detail: str | None = None,
 ) -> dict[str, Any]:
-    """Create a single transformation step record."""
     record: dict[str, Any] = {
         "step": step_type,
         "module": module,
@@ -123,7 +101,6 @@ def build_axis_provenance(
 
     chain: list[dict[str, Any]] = []
 
-    # Step 1: Raw ingest
     chain.append(_step(
         TransformationType.RAW_INGEST,
         "backend.export_snapshot",
@@ -131,7 +108,6 @@ def build_axis_provenance(
         f"axis_{axis_id} for {country}, year={year}",
     ))
 
-    # Step 2: Score normalization (methodology-specific)
     chain.append(_step(
         TransformationType.SCORE_NORMALIZATION,
         "backend.methodology",
@@ -143,7 +119,6 @@ def build_axis_provenance(
     thresholds: list[str] = []
     adjustments: list[dict[str, Any]] = []
 
-    # Step 3: Severity assessment (if data available)
     if severity_result is not None:
         chain.append(_step(
             TransformationType.SEVERITY_ASSESSMENT,
@@ -158,7 +133,6 @@ def build_axis_provenance(
             elif isinstance(f, dict):
                 rules.append(f"SEVERITY_FLAG:{f.get('flag', 'UNKNOWN')}")
 
-    # Step 4: Governance axis confidence (if data available)
     if governance_axis_confidence is not None:
         chain.append(_step(
             TransformationType.GOVERNANCE_ASSESSMENT,
@@ -250,7 +224,6 @@ def build_composite_provenance(
     thresholds: list[str] = []
     adjustments: list[dict[str, Any]] = []
 
-    # Step 1: Axis aggregation
     chain.append(_step(
         TransformationType.COMPOSITE_COMPUTATION,
         "backend.methodology",
@@ -260,7 +233,6 @@ def build_composite_provenance(
     ))
     thresholds.append("methodology.aggregation_method")
 
-    # Step 2: Governance assessment
     if governance_result:
         tier = governance_result.get("governance_tier", "UNKNOWN")
         chain.append(_step(
@@ -274,7 +246,6 @@ def build_composite_provenance(
         thresholds.append("MIN_AXES_FOR_RANKING")
         thresholds.append("MIN_MEAN_CONFIDENCE_FOR_RANKING")
 
-    # Step 3: Severity assessment
     if severity_result:
         chain.append(_step(
             TransformationType.SEVERITY_ASSESSMENT,
@@ -286,7 +257,6 @@ def build_composite_provenance(
         if comp_tier:
             rules.append(f"COMPARABILITY_TIER:{comp_tier}")
 
-    # Step 4: Falsification check
     if falsification_result:
         status = falsification_result.get("falsification_flag", "NOT_ASSESSED")
         chain.append(_step(
@@ -317,10 +287,10 @@ def build_governance_provenance(
     country: str,
     governance_result: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build provenance trace for governance tier determination.
+    """Build provenance trace for the governance tier.
 
-    Traces which of the 14 governance rules applied to produce
-    the final governance tier.
+    Records the resulting tier, the thresholds the 14-rule cascade reads,
+    and any structural limitations. It does not record which rule matched.
     """
     tier = governance_result.get("governance_tier", "UNKNOWN")
     interpretation = governance_result.get("governance_interpretation", "")
@@ -348,7 +318,6 @@ def build_governance_provenance(
         "MAX_INVERTED_AXES_FOR_COMPARABLE",
     ]
 
-    # Track structural limitations
     limitations = governance_result.get("structural_limitations", [])
     for lim in limitations:
         rules.append(f"STRUCTURAL_LIMITATION:{lim}")
@@ -422,10 +391,6 @@ def build_usability_provenance(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FULL COUNTRY PROVENANCE BUNDLE
-# ═══════════════════════════════════════════════════════════════════════════
-
 def build_country_provenance(
     country: str,
     axis_scores: dict[int, float | None],
@@ -441,10 +406,7 @@ def build_country_provenance(
     axis_governance_details: list[dict[str, Any]] | None = None,
     axis_severity_details: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build complete provenance bundle for a country.
-
-    This is the top-level provenance function that composes axis-level,
-    composite-level, governance-level, and usability-level traces.
+    """Build the full provenance bundle for a country.
 
     Returns:
         {
@@ -559,7 +521,6 @@ def validate_provenance(
     n_traced = len(axes)
     n_complete = sum(1 for a in axes.values() if a.get("is_complete"))
 
-    # Check each axis provenance has required fields
     for ax_id, ax_prov in axes.items():
         for field in ("source_data", "transformation_chain"):
             if field not in ax_prov:

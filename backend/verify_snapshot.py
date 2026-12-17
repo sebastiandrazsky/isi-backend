@@ -1,5 +1,4 @@
-"""
-backend.verify_snapshot — CLI for snapshot integrity verification.
+"""Verify the integrity of a materialized snapshot.
 
 Usage:
     python -m backend.verify_snapshot --methodology v1.0 --year 2024
@@ -7,19 +6,18 @@ Usage:
     python -m backend.verify_snapshot --methodology v1.0 --year 2024 --quiet
 
 Exit codes:
-    0: Valid — all checks passed.
-    1: Missing files — expected snapshot files not found.
-    2: Manifest mismatch — SHA-256 hash of one or more files differs.
-    3: Hash mismatch — per-country or snapshot-level hash mismatch.
-    4: Structural invariant violation — data shape, rank, or classification error.
-    5: Methodology mismatch — methodology version inconsistency.
+    0: Valid. All checks passed.
+    1: Missing files. Expected snapshot files not found.
+    2: Manifest mismatch. SHA-256 hash of one or more files differs.
+    3: Hash mismatch. Per-country or snapshot-level hash mismatch.
+    4: Structural invariant violation. Data shape, rank or classification error.
+    5: Methodology mismatch. Methodology version inconsistency.
+    6: Signature invalid.
 
 Output:
     Default: human-readable summary to stdout.
     --json: structured JSON report to stdout.
     --quiet: no output, only exit code.
-
-Institutional tool. No print noise. Structured output.
 """
 
 from __future__ import annotations
@@ -90,7 +88,7 @@ EXIT_CODE_LABELS: dict[int, str] = {
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run snapshot verification. Returns exit code."""
+    """Run snapshot verification and return the exit code."""
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -110,7 +108,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
         return report.exit_code
 
-    # Human-readable output
     status = "VALID" if report.valid else EXIT_CODE_LABELS.get(report.exit_code, "FAILED")
     print(f"Snapshot: {args.methodology}/{args.year}")
     print(f"Status:   {status}")

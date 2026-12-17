@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 5: Critical Inputs / Raw Materials Dependency
-Full Computation Script (Channel A + Channel B + Aggregation)
+"""ISI v0.1 Axis 5 (critical inputs / raw materials): Channel A, Channel B and aggregation.
 
 Reads the filtered bilateral Comext CN8 trade data and the CN8-to-
 material-group mapping, computes both channels, and produces all
@@ -43,12 +42,12 @@ Outputs:
 
 Methodology (locked, §§5-8 of critical_inputs_axis_v01_frozen.md):
 
-  Channel A — Aggregate Supplier Concentration:
+  Channel A, aggregate supplier concentration:
     V_{i,j}^{(A)} = SUM over all CN8 codes and years of import value
     s_{i,j}^{(A)} = V_{i,j}^{(A)} / SUM_j V_{i,j}^{(A)}
     C_i^{(A)} = SUM_j (s_{i,j}^{(A)})^2
 
-  Channel B — Material-Group Weighted Concentration:
+  Channel B, material-group weighted concentration:
     For each group k:
       V_{i,j}^{(B,k)} = SUM over CN8 codes in group k and all years
       s_{i,j}^{(B,k)} = V_{i,j}^{(B,k)} / SUM_j V_{i,j}^{(B,k)}
@@ -61,8 +60,6 @@ Methodology (locked, §§5-8 of critical_inputs_axis_v01_frozen.md):
     (W_A = W_B by construction, so volume-weighted = arithmetic mean)
 
 Exactly 27 rows (EU-27). No NaN. No negatives. Score in [0, 1].
-
-Task: ISI-CRIT-COMPUTE
 """
 
 import csv
@@ -72,7 +69,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# ── Inputs ───────────────────────────────────────────────────
 RAW_FILE = (
     PROJECT_ROOT / "data" / "raw" / "critical_inputs"
     / "eu_comext_critical_inputs_cn8_2022_2024.csv"
@@ -82,10 +78,8 @@ MAPPING_FILE = (
     / "critical_materials_cn8_mapping_v01.csv"
 )
 
-# ── Output directory ─────────────────────────────────────────
 OUT_DIR = PROJECT_ROOT / "data" / "processed" / "critical_inputs"
 
-# ── EU-27 ────────────────────────────────────────────────────
 EU27 = sorted([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
     "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT",
@@ -94,7 +88,7 @@ EU27 = sorted([
 ])
 EU27_SET = frozenset(EU27)
 
-# ── Material groups (frozen) ────────────────────────────────
+# Frozen by the v0.1 methodology.
 MATERIAL_GROUPS = [
     "rare_earths",
     "battery_metals",
@@ -103,13 +97,11 @@ MATERIAL_GROUPS = [
     "fertilizer_chokepoints",
 ]
 
-# ── Fatal error ──────────────────────────────────────────────
 def fatal(msg: str) -> None:
     print(f"FATAL: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
-# ── Load CN8 mapping ────────────────────────────────────────
 def load_cn8_mapping() -> dict[str, str]:
     """Returns {cn8_code: material_group}."""
     if not MAPPING_FILE.is_file():
@@ -128,7 +120,6 @@ def load_cn8_mapping() -> dict[str, str]:
     return mapping
 
 
-# ── Load raw bilateral data ─────────────────────────────────
 def load_bilateral_data(cn8_map: dict[str, str]) -> list[dict]:
     """
     Load and validate raw bilateral trade data.
@@ -146,15 +137,12 @@ def load_bilateral_data(cn8_map: dict[str, str]) -> list[dict]:
             cn8 = row["PRODUCT_NC"].strip()
             value = float(row["VALUE_IN_EUROS"])
 
-            # Only EU-27 reporters
             if reporter not in EU27_SET:
                 continue
 
-            # Only CN8 codes in our universe
             if cn8 not in cn8_map:
                 continue
 
-            # Skip zero values
             if value <= 0:
                 continue
 
@@ -169,7 +157,6 @@ def load_bilateral_data(cn8_map: dict[str, str]) -> list[dict]:
     return rows
 
 
-# ── Channel A: Aggregate Supplier Concentration ─────────────
 def compute_channel_a(data: list[dict]) -> tuple[
     dict[str, float],   # {geo: hhi}
     dict[str, float],   # {geo: total_value}
@@ -197,7 +184,6 @@ def compute_channel_a(data: list[dict]) -> tuple[
 
         volumes[geo] = total
 
-        # Compute shares and HHI
         shares = []
         hhi = 0.0
         for partner, val in partner_vals.items():
@@ -205,7 +191,6 @@ def compute_channel_a(data: list[dict]) -> tuple[
             hhi += s * s
             shares.append({"partner": partner, "share": s})
 
-        # Validate
         share_sum = sum(x["share"] for x in shares)
         if abs(share_sum - 1.0) > 1e-9:
             fatal(f"Channel A: shares for {geo} sum to {share_sum}")
@@ -219,7 +204,6 @@ def compute_channel_a(data: list[dict]) -> tuple[
     return concentrations, volumes, shares_by_geo
 
 
-# ── Channel B: Material-Group Weighted Concentration ─────────
 def compute_channel_b(data: list[dict]) -> tuple[
     dict[str, float],   # {geo: weighted_hhi}
     dict[str, float],   # {geo: total_value}
@@ -256,7 +240,6 @@ def compute_channel_b(data: list[dict]) -> tuple[
                 # Group excluded from weighted average (methodology §7.2)
                 continue
 
-            # Compute group-level HHI
             group_hhi = 0.0
             for partner, val in partner_vals.items():
                 s = val / group_total
@@ -289,7 +272,6 @@ def compute_channel_b(data: list[dict]) -> tuple[
     return concentrations, volumes, group_details
 
 
-# ── Cross-channel aggregation ────────────────────────────────
 def aggregate_channels(
     ch_a_conc: dict[str, float],
     ch_a_vol: dict[str, float],
@@ -316,7 +298,6 @@ def aggregate_channels(
         if score < 0.0 or score > 1.0 + 1e-9:
             fatal(f"Aggregation: score for {geo} = {score}, out of [0,1]")
 
-        # Determine basis
         if wa > 0 and wb > 0:
             basis = "BOTH"
         elif wa > 0:
@@ -338,7 +319,6 @@ def aggregate_channels(
     return results
 
 
-# ── Write CSV helper ─────────────────────────────────────────
 def write_csv(filepath: Path, fieldnames: list[str], rows: list[dict]) -> None:
     filepath.parent.mkdir(parents=True, exist_ok=True)
     with open(filepath, "w", encoding="utf-8", newline="") as f:
@@ -347,18 +327,15 @@ def write_csv(filepath: Path, fieldnames: list[str], rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
-# ── Main ─────────────────────────────────────────────────────
 def main() -> None:
     print("=" * 64)
     print("ISI v0.1 — Axis 5: Critical Inputs Compute Pipeline")
     print("=" * 64)
     print()
 
-    # Load mapping
     cn8_map = load_cn8_mapping()
     print(f"Mapping: {len(cn8_map)} CN8 codes in {len(set(cn8_map.values()))} groups")
 
-    # Load bilateral data
     data = load_bilateral_data(cn8_map)
     print(f"Bilateral rows loaded: {len(data):,}")
     reporters = sorted(set(r["reporter"] for r in data))
@@ -368,14 +345,11 @@ def main() -> None:
         fatal(f"Missing EU-27 reporters: {sorted(missing)}")
     print()
 
-    # ── Channel A ────────────────────────────────────────────
     print("Computing Channel A (aggregate supplier concentration)...")
     ch_a_conc, ch_a_vol, ch_a_shares = compute_channel_a(data)
     print(f"  HHI range: [{min(ch_a_conc.values()):.6f}, {max(ch_a_conc.values()):.6f}]")
     print()
 
-    # Write Channel A outputs
-    # Shares
     shares_rows = []
     for geo in EU27:
         for entry in ch_a_shares[geo]:
@@ -391,7 +365,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_channel_a_shares.csv ({len(shares_rows)} rows)")
 
-    # Concentration
     conc_rows = [
         {"geo": geo, "concentration": f"{ch_a_conc[geo]:.12f}"}
         for geo in EU27
@@ -403,7 +376,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_channel_a_concentration.csv ({len(conc_rows)} rows)")
 
-    # Volumes
     vol_rows = [
         {"geo": geo, "total_value": f"{ch_a_vol[geo]:.2f}"}
         for geo in EU27
@@ -416,13 +388,11 @@ def main() -> None:
     print(f"  Wrote: critical_inputs_channel_a_volumes.csv ({len(vol_rows)} rows)")
     print()
 
-    # ── Channel B ────────────────────────────────────────────
     print("Computing Channel B (material-group weighted concentration)...")
     ch_b_conc, ch_b_vol, ch_b_groups = compute_channel_b(data)
     print(f"  HHI range: [{min(ch_b_conc.values()):.6f}, {max(ch_b_conc.values()):.6f}]")
     print()
 
-    # Write Channel B group shares
     group_shares_rows = []
     for geo in EU27:
         geo_groups = defaultdict(lambda: defaultdict(float))
@@ -451,7 +421,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_channel_b_group_shares.csv ({len(group_shares_rows)} rows)")
 
-    # Group concentration
     group_conc_rows = []
     for geo in EU27:
         for group_name in MATERIAL_GROUPS:
@@ -471,7 +440,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_channel_b_group_concentration.csv ({len(group_conc_rows)} rows)")
 
-    # Channel B concentration (aggregate)
     b_conc_rows = [
         {"geo": geo, "concentration": f"{ch_b_conc[geo]:.12f}"}
         for geo in EU27
@@ -483,7 +451,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_channel_b_concentration.csv ({len(b_conc_rows)} rows)")
 
-    # Channel B volumes
     b_vol_rows = [
         {"geo": geo, "total_value": f"{ch_b_vol[geo]:.2f}"}
         for geo in EU27
@@ -496,18 +463,16 @@ def main() -> None:
     print(f"  Wrote: critical_inputs_channel_b_volumes.csv ({len(b_vol_rows)} rows)")
     print()
 
-    # ── Cross-channel aggregation ────────────────────────────
     print("Computing cross-channel aggregation...")
     results = aggregate_channels(ch_a_conc, ch_a_vol, ch_b_conc, ch_b_vol)
 
-    # Verify W_A = W_B equivalence
+    # W_A = W_B by construction; warn if not.
     for geo in EU27:
         wa = ch_a_vol[geo]
         wb = ch_b_vol[geo]
         if abs(wa - wb) > 0.01:
             print(f"  WARNING: W_A != W_B for {geo}: {wa:.2f} vs {wb:.2f}")
 
-    # Final scores
     final_rows = [
         {"geo": geo, "critical_inputs_dependency": f"{results[geo]['score']:.12f}"}
         for geo in EU27
@@ -519,7 +484,6 @@ def main() -> None:
     )
     print(f"  Wrote: critical_inputs_dependency_2024_eu27.csv ({len(final_rows)} rows)")
 
-    # Audit file
     audit_rows = []
     for geo in EU27:
         r = results[geo]
@@ -542,7 +506,6 @@ def main() -> None:
     print(f"  Wrote: critical_inputs_dependency_2024_eu27_audit.csv ({len(audit_rows)} rows)")
     print()
 
-    # ── Summary ──────────────────────────────────────────────
     print("=" * 64)
     print("AXIS 5 SUMMARY")
     print("=" * 64)
@@ -564,7 +527,6 @@ def main() -> None:
 
     print()
 
-    # Validation
     fail = False
     for geo in EU27:
         s = results[geo]["score"]

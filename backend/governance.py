@@ -1,40 +1,10 @@
-"""
-backend.governance — Country-level and axis-level governance model for ISI.
+"""Governance rules for ISI results: axis confidence, country comparability
+tiers, ranking and composite eligibility, and the export truthfulness contract.
 
-This is the INSTITUTIONALIZATION LAYER. It exists because:
-    - technically computable ≠ defensibly comparable
-    - a score ≠ a valid result
-    - software correctness ≠ methodological validity
-
-This module defines and enforces:
-    1. Country governance tiers (FULLY_COMPARABLE → NON_COMPARABLE)
-    2. Axis confidence levels (per-axis reliability assessment)
-    3. Comparability gating (consequences, not just labels)
-    4. Producer-inversion governance
-    5. Logistics structural limitation propagation
-    6. Composite eligibility rules
-    7. Output truthfulness contract enforcement
-
-NO score modification happens here. This module governs
-INTERPRETATION, COMPARABILITY, RANKING ELIGIBILITY, and EXPORT
-PERMISSION — not the underlying values.
-
-Calibration status (see backend/calibration.py for full registry):
-    - Axis confidence baselines: SEMI_EMPIRICAL (data-informed, judgmental magnitude)
-    - Confidence penalties: mostly HEURISTIC (expert judgment)
-    - Confidence level thresholds: HEURISTIC (not calibrated to external quality measures)
-    - Governance tier rules: HEURISTIC ordering (face-valid, not empirically validated)
-    - Composite eligibility thresholds: STRUCTURAL_NORMATIVE (design choices)
-    - Producer inversion registry: SEMI_EMPIRICAL (based on trade position data)
-
-Design contract:
-    - assess_country_governance() is the SINGLE entry point for
-      country-level governance classification.
-    - assess_axis_confidence() is the SINGLE entry point for
-      axis-level confidence assessment.
-    - enforce_truthfulness_contract() gates all exports.
-    - All classifications are deterministic and auditable.
-    - No manual overrides. No exceptions. No soft opinions.
+A score can be computed correctly and still not be fit to compare across
+countries. This module never changes scores; it decides how they may be
+interpreted, ranked and exported. Evidence and falsifiability criteria for
+each threshold are in backend/calibration.py.
 """
 
 from __future__ import annotations
@@ -44,32 +14,19 @@ from typing import Any
 from backend.constants import ROUND_PRECISION
 
 
-# ---------------------------------------------------------------------------
-# Country Governance Tiers
-# ---------------------------------------------------------------------------
-# These replace soft comparability labels with HARD governance
-# classifications that drive actual system behavior.
+# Each tier changes behavior: ranking, composite suppression and export
+# framing. _determine_governance_tier has the exact rules; their ordering
+# is HEURISTIC and not empirically validated.
 #
-# FULLY_COMPARABLE:
-#   All 6 axes present, confidence ≥ 0.6, no structural inversions
-#   on ≥2 axes, logistics present with at least proxy coverage.
-#   Ranking-eligible. Cross-country comparison permitted.
-#
-# PARTIALLY_COMPARABLE:
-#   5+ axes, some confidence reduction, at most 1 structural inversion,
-#   or logistics absent/proxy only. Ranking-eligible WITHIN PARTITION.
-#   Cross-country comparison requires explicit caveat.
-#
-# LOW_CONFIDENCE:
-#   4+ axes but significant structural issues: ≥2 inversions,
-#   logistics absent, multiple low-confidence axes. Composite
-#   computed but ranking-ineligible. Published only with mandatory
-#   governance annotations.
-#
-# NON_COMPARABLE:
-#   < 4 axes, or sanctions-distorted, or fundamental structural
-#   mismatch. Composite suppressed. Ranking excluded.
-#   Export requires explicit "non_comparable" framing.
+# FULLY_COMPARABLE: all 6 axes, no producer inversions, primary logistics
+#   data, TIER_1 severity. Ranked and compared across countries.
+# PARTIALLY_COMPARABLE: 4 or 5 axes, one inversion, missing or proxy
+#   logistics, or TIER_2 severity. Ranked if eligible; comparisons need
+#   a caveat.
+# LOW_CONFIDENCE: 2+ inversions, TIER_3 severity or weak axis confidence.
+#   Composite computed but not ranked.
+# NON_COMPARABLE: fewer than 4 axes, 3+ inversions or TIER_4 severity.
+#   Composite suppressed and excluded from rankings.
 
 GOVERNANCE_TIERS = (
     "FULLY_COMPARABLE",
@@ -78,23 +35,19 @@ GOVERNANCE_TIERS = (
     "NON_COMPARABLE",
 )
 
-# ---------------------------------------------------------------------------
-# Axis Confidence Levels
-# ---------------------------------------------------------------------------
-# Per-axis confidence is NOT the same as data_quality_flags.
-# Data quality flags describe WHAT went wrong.
-# Confidence levels describe HOW MUCH the result can be trusted.
+# Confidence is separate from data_quality_flags: flags record what went
+# wrong, confidence says how far the axis result can be trusted.
 #
-# HIGH:     Source has full scope, dual-channel, no proxy, no gap.
-# MODERATE: Minor limitations (HS6 granularity, partial year).
-# LOW:      Major limitations (single channel, CPIS absent, proxy data).
-# MINIMAL:  Structural unsuitability (producer inversion, zero suppliers).
+# HIGH:     full source scope, dual channel, no proxy, no gaps.
+# MODERATE: minor limits (HS6 granularity, partial year).
+# LOW:      major limits (single channel, CPIS absent, proxy data).
+# MINIMAL:  structurally unsuitable (producer inversion, zero suppliers).
 
 CONFIDENCE_LEVELS = ("HIGH", "MODERATE", "LOW", "MINIMAL")
 
-# Confidence baseline per axis (from AXIS_REGISTRY, codified here for governance)
-# Calibration class: SEMI_EMPIRICAL — informed by source coverage data,
-# but magnitudes are judgmental. See backend/calibration.py for full evidence basis.
+# Starting confidence per axis before penalties, mirrored from AXIS_REGISTRY.
+# Calibration class SEMI_EMPIRICAL: based on source coverage, but the
+# magnitudes are judgment calls.
 AXIS_CONFIDENCE_BASELINES: dict[int, float] = {
     1: 0.75,  # Financial: BIS+CPIS dual-channel, ~30 reporting countries
     2: 0.80,  # Energy: Comtrade, good coverage
@@ -104,9 +57,8 @@ AXIS_CONFIDENCE_BASELINES: dict[int, float] = {
     6: 0.60,  # Logistics: mixed sources, partial coverage
 }
 
-# Confidence penalties — each flag reduces confidence by this amount
-# Calibration class: mostly HEURISTIC. See backend/calibration.py for
-# per-penalty evidence basis and falsifiability criteria.
+# Subtracted from the baseline for each flag present.
+# Calibration class: mostly HEURISTIC.
 CONFIDENCE_PENALTIES: dict[str, float] = {
     "SINGLE_CHANNEL_A": 0.20,
     "SINGLE_CHANNEL_B": 0.20,
@@ -119,9 +71,9 @@ CONFIDENCE_PENALTIES: dict[str, float] = {
     "INVALID_AXIS": 1.00,  # Axis absent → confidence = 0
 }
 
-# Confidence level thresholds (confidence_score → level)
-# Calibration class: HEURISTIC — not calibrated against external
-# reliability measures. See backend/calibration.py for falsifiability.
+# Lower bound of confidence_score for each level, checked in order.
+# Calibration class: HEURISTIC, not calibrated against external
+# reliability measures.
 CONFIDENCE_THRESHOLDS: list[tuple[float, str]] = [
     (0.65, "HIGH"),
     (0.45, "MODERATE"),
@@ -130,16 +82,12 @@ CONFIDENCE_THRESHOLDS: list[tuple[float, str]] = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Producer-Inversion Registry
-# ---------------------------------------------------------------------------
-# Countries with structurally inverted ISI interpretation on specific axes.
-# Import concentration for a major exporter does NOT measure
-# strategic vulnerability — it measures the ABSENCE of import dependency,
-# which is a fundamentally different construct.
+# Countries whose ISI reading is inverted on some axes. For a major
+# exporter, import concentration reflects the absence of import
+# dependency, not strategic vulnerability. Calibration class
+# SEMI_EMPIRICAL, based on trade position data.
 
 PRODUCER_INVERSION_REGISTRY: dict[str, dict[str, Any]] = {
-    # ── Major energy exporters ──
     "US": {
         "inverted_axes": [2, 4, 5],
         "rationale": "Major exporter in energy (shale), defense (arms), critical inputs (rare earths limited, but net exporter in many minerals)",
@@ -155,7 +103,6 @@ PRODUCER_INVERSION_REGISTRY: dict[str, dict[str, Any]] = {
         "rationale": "Major exporter of coal, LNG, iron ore, lithium, rare earths",
         "structural_class": "PRODUCER",
     },
-    # ── Major defense exporters ──
     "FR": {
         "inverted_axes": [4],
         "rationale": "Top-5 global arms exporter; defense import concentration reflects procurement choice, not dependency",
@@ -166,19 +113,16 @@ PRODUCER_INVERSION_REGISTRY: dict[str, dict[str, Any]] = {
         "rationale": "Top-5 global arms exporter",
         "structural_class": "BALANCED",
     },
-    # ── Major critical inputs exporters ──
     "CN": {
         "inverted_axes": [4, 5],
         "rationale": "Dominant exporter of rare earths, processed critical minerals; major defense exporter; CPIS non-participant",
         "structural_class": "PRODUCER",
     },
-    # ── Saudi Arabia (non-EU but structurally important reference) ──
     "SA": {
         "inverted_axes": [2],
         "rationale": "Largest petroleum exporter globally; energy import concentration is meaningless",
         "structural_class": "PRODUCER",
     },
-    # ── Russia (sanctions + producer) ──
     "RU": {
         "inverted_axes": [2, 4, 5],
         "rationale": "Major energy/defense/minerals exporter AND sanctions-distorted",
@@ -187,47 +131,35 @@ PRODUCER_INVERSION_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Logistics Gap Impact
-# ---------------------------------------------------------------------------
-# Axis 6 is the structural weak point globally. Missing or proxy
-# logistics MUST downgrade comparability — you cannot claim two countries
-# are equivalently measured when one has logistics data and the other doesn't.
+# Axis 6 has the weakest coverage globally. Missing or proxy logistics data
+# must lower comparability: two countries are not measured the same way if
+# only one of them has logistics data.
 
 LOGISTICS_AXIS_ID: int = 6
 
-# If logistics is absent, country cannot be FULLY_COMPARABLE
 LOGISTICS_ABSENT_MAX_TIER = "PARTIALLY_COMPARABLE"
 
-# If logistics is proxy-only, confidence capped
+# Applied to any axis that uses proxy data, not only logistics.
 LOGISTICS_PROXY_CONFIDENCE_CAP: float = 0.40
 
 
-# ---------------------------------------------------------------------------
-# Composite Eligibility Rules
-# ---------------------------------------------------------------------------
-# A composite score exists ≠ a composite score is defensible.
+# Composite and ranking eligibility thresholds. The axis-count and
+# inversion limits are design choices (STRUCTURAL_NORMATIVE); the two
+# confidence limits are HEURISTIC.
 
-# Minimum axes for composite computation (existing rule, kept)
 MIN_AXES_FOR_COMPOSITE: int = 4
 
-# Minimum axes for ranking eligibility (stricter)
 MIN_AXES_FOR_RANKING: int = 5
 
-# Minimum mean axis confidence for ranking eligibility
 MIN_MEAN_CONFIDENCE_FOR_RANKING: float = 0.45
 
-# Maximum number of LOW/MINIMAL confidence axes before composite
-# is downgraded to "computed but not defensible"
+# More LOW/MINIMAL axes than this drops a country to LOW_CONFIDENCE.
 MAX_LOW_CONFIDENCE_AXES_FOR_RANKING: int = 2
 
-# Producer-inverted axes count threshold for NON_COMPARABLE
+# This many inverted axes or more drops a country to LOW_CONFIDENCE or
+# below and blocks cross-country comparison.
 MAX_INVERTED_AXES_FOR_COMPARABLE: int = 2
 
-
-# ---------------------------------------------------------------------------
-# Axis Confidence Assessment
-# ---------------------------------------------------------------------------
 
 def assess_axis_confidence(
     axis_id: int,
@@ -235,11 +167,10 @@ def assess_axis_confidence(
     is_proxy: bool = False,
     has_data: bool = True,
 ) -> dict[str, Any]:
-    """Assess confidence level for a single axis result.
+    """Assess confidence for a single axis result.
 
-    This is NOT data quality (which flag-based severity handles).
-    This is EPISTEMIC CONFIDENCE — how much can this axis result
-    be trusted for comparative and interpretive purposes.
+    Separate from flag-based severity: this measures how far the axis
+    result can be trusted for comparison and interpretation.
 
     Args:
         axis_id: Axis identifier (1-6).
@@ -281,7 +212,6 @@ def assess_axis_confidence(
             penalties.append({"flag": flag, "penalty": penalty})
             score -= penalty
 
-    # Proxy data cap
     if is_proxy:
         if score > LOGISTICS_PROXY_CONFIDENCE_CAP:
             old = score
@@ -294,14 +224,12 @@ def assess_axis_confidence(
             "Uses proxy data — not directly comparable to axes with primary data"
         )
 
-    # Logistics-specific interpretation constraint
     if axis_id == LOGISTICS_AXIS_ID:
         constraints.append(
             "Logistics axis has structurally lower coverage than trade-based axes. "
             "Maritime data is most complete; rail and air cargo are partial."
         )
 
-    # Producer inversion constraint
     if "PRODUCER_INVERSION" in data_quality_flags:
         constraints.append(
             "Country is a major exporter on this axis. Import concentration "
@@ -309,7 +237,6 @@ def assess_axis_confidence(
             "of import dependency, a fundamentally different construct."
         )
 
-    # CPIS absence constraint
     if "CPIS_NON_PARTICIPANT" in data_quality_flags:
         constraints.append(
             "Country is not an IMF CPIS participant. Portfolio investment "
@@ -317,7 +244,6 @@ def assess_axis_confidence(
             "banking claims (BIS LBS), not full financial exposure."
         )
 
-    # Zero bilateral suppliers
     if "ZERO_BILATERAL_SUPPLIERS" in data_quality_flags:
         constraints.append(
             "Zero bilateral suppliers recorded. Score of 0.0 means "
@@ -325,11 +251,9 @@ def assess_axis_confidence(
             "Semantically distinct from a low but positive score."
         )
 
-    # Floor at 0.0
     score = max(0.0, score)
     score = round(score, ROUND_PRECISION)
 
-    # Determine level
     level = "MINIMAL"
     for threshold, lev in CONFIDENCE_THRESHOLDS:
         if score >= threshold:
@@ -347,23 +271,17 @@ def assess_axis_confidence(
     }
 
 
-# ---------------------------------------------------------------------------
-# Country Governance Assessment
-# ---------------------------------------------------------------------------
-
 def assess_country_governance(
     country: str,
     axis_results: list[dict[str, Any]],
     severity_total: float,
     strict_comparability_tier: str,
 ) -> dict[str, Any]:
-    """Assess country-level governance classification.
+    """Classify a country's governance tier and its ranking, comparison and
+    composite eligibility.
 
-    This is the SINGLE function that determines whether a country's
-    ISI output is institutionally defensible, and at what level.
-
-    Inputs are the ALREADY-COMPUTED axis results and severity.
-    This function does NOT recompute scores — it governs them.
+    Works on already computed axis results and severity; scores are not
+    recomputed.
 
     Args:
         country: ISO-2 code.
@@ -372,9 +290,8 @@ def assess_country_governance(
         strict_comparability_tier: From assign_comparability_tier().
 
     Returns:
-        Comprehensive governance assessment dict.
+        Governance assessment dict.
     """
-    # ── Step 1: Axis confidence assessment ──
     axis_confidences: list[dict[str, Any]] = []
     for ad in axis_results:
         flags = ad.get("data_quality_flags", [])
@@ -388,7 +305,6 @@ def assess_country_governance(
         )
         axis_confidences.append(ac)
 
-    # ── Step 2: Aggregate confidence metrics ──
     included_confidences = [
         ac for ac in axis_confidences if ac["confidence_level"] != "MINIMAL"
         or ac["confidence_score"] > 0
@@ -410,7 +326,6 @@ def assess_country_governance(
         if ac["confidence_level"] == "HIGH"
     )
 
-    # ── Step 3: Producer inversion assessment ──
     producer_info = PRODUCER_INVERSION_REGISTRY.get(country, None)
     n_inverted = 0
     inverted_axes: list[int] = []
@@ -418,7 +333,6 @@ def assess_country_governance(
         n_inverted = len(producer_info["inverted_axes"])
         inverted_axes = producer_info["inverted_axes"]
 
-    # ── Step 4: Logistics assessment ──
     logistics_present = False
     logistics_proxy = False
     for ad in axis_results:
@@ -429,7 +343,6 @@ def assess_country_governance(
                     logistics_proxy = True
             break
 
-    # ── Step 5: Governance tier determination ──
     governance_tier = _determine_governance_tier(
         n_axes=n_axes_with_data,
         n_inverted=n_inverted,
@@ -441,7 +354,6 @@ def assess_country_governance(
         logistics_proxy=logistics_proxy,
     )
 
-    # ── Step 6: Ranking and comparison eligibility ──
     ranking_eligible = _is_ranking_eligible(
         governance_tier=governance_tier,
         n_axes=n_axes_with_data,
@@ -460,10 +372,8 @@ def assess_country_governance(
         mean_confidence=mean_confidence,
     )
 
-    # ── Step 7: Build governance limitations ──
     limitations: list[str] = []
 
-    # Severity-driven limitation
     if strict_comparability_tier == "TIER_4":
         limitations.append(
             f"Severity tier TIER_4 (total={severity_total:.2f}). "
@@ -502,7 +412,6 @@ def assess_country_governance(
             f"Composite not computable."
         )
 
-    # ── Step 8: Build mandatory interpretation text ──
     interpretation = _build_governance_interpretation(
         governance_tier=governance_tier,
         ranking_eligible=ranking_eligible,
@@ -550,63 +459,49 @@ def _determine_governance_tier(
     logistics_present: bool,
     logistics_proxy: bool,
 ) -> str:
-    """Deterministic governance tier assignment.
-
-    Rules applied in order (first match wins):
+    """Return the governance tier. Rules are checked in order and the
+    first match wins, so later rules only cap countries that passed the
+    earlier ones.
     """
-    # Rule 1: TIER_4 severity → always NON_COMPARABLE
     if strict_tier == "TIER_4":
         return "NON_COMPARABLE"
 
-    # Rule 2: Fewer than 4 axes → NON_COMPARABLE
     if n_axes < MIN_AXES_FOR_COMPOSITE:
         return "NON_COMPARABLE"
 
-    # Rule 3: ≥3 producer-inverted axes → NON_COMPARABLE
     if n_inverted >= 3:
         return "NON_COMPARABLE"
 
-    # Rule 4: ≥2 inverted + logistics absent → LOW_CONFIDENCE
     if n_inverted >= MAX_INVERTED_AXES_FOR_COMPARABLE and not logistics_present:
         return "LOW_CONFIDENCE"
 
-    # Rule 5: ≥2 inverted axes → LOW_CONFIDENCE minimum
     if n_inverted >= MAX_INVERTED_AXES_FOR_COMPARABLE:
         return "LOW_CONFIDENCE"
 
-    # Rule 6: Severity ≥ 1.5 (TIER_3) → LOW_CONFIDENCE
     if strict_tier == "TIER_3":
         return "LOW_CONFIDENCE"
 
-    # Rule 7: Mean confidence below threshold → LOW_CONFIDENCE
     if mean_confidence < MIN_MEAN_CONFIDENCE_FOR_RANKING:
         return "LOW_CONFIDENCE"
 
-    # Rule 8: >2 low/minimal confidence axes → LOW_CONFIDENCE
     if n_low_minimal > MAX_LOW_CONFIDENCE_AXES_FOR_RANKING:
         return "LOW_CONFIDENCE"
 
-    # Rule 9: Logistics absent → cap at PARTIALLY_COMPARABLE
     if not logistics_present:
         return "PARTIALLY_COMPARABLE"
 
-    # Rule 10: Logistics proxy-only → cap at PARTIALLY_COMPARABLE
     if logistics_proxy:
         return "PARTIALLY_COMPARABLE"
 
-    # Rule 11: 1 inverted axis → PARTIALLY_COMPARABLE
     if n_inverted == 1:
         return "PARTIALLY_COMPARABLE"
 
-    # Rule 12: 5 axes (not 6) → PARTIALLY_COMPARABLE
     if n_axes < 6:
         return "PARTIALLY_COMPARABLE"
 
-    # Rule 13: TIER_2 severity → PARTIALLY_COMPARABLE
     if strict_tier == "TIER_2":
         return "PARTIALLY_COMPARABLE"
 
-    # Rule 14: All conditions met → FULLY_COMPARABLE
     return "FULLY_COMPARABLE"
 
 
@@ -617,11 +512,7 @@ def _is_ranking_eligible(
     mean_confidence: float,
     n_low_minimal: int,
 ) -> bool:
-    """Determine if country is eligible for cross-country ranking.
-
-    NON_COMPARABLE and LOW_CONFIDENCE are NEVER ranking-eligible.
-    PARTIALLY_COMPARABLE requires additional checks.
-    """
+    """Return True if the country may appear in cross-country rankings."""
     if governance_tier in ("NON_COMPARABLE", "LOW_CONFIDENCE"):
         return False
 
@@ -642,10 +533,10 @@ def _is_cross_country_comparable(
     governance_tier: str,
     n_inverted: int,
 ) -> bool:
-    """Determine if country's ISI is meaningfully comparable to other countries.
+    """Return True if the country's ISI can be compared with other countries.
 
-    PRODUCER countries with ≥2 inversions are structurally measuring
-    a different construct than IMPORTER countries.
+    For a producer with 2+ inverted axes, the index measures a different
+    construct than it does for importers.
     """
     if governance_tier == "NON_COMPARABLE":
         return False
@@ -665,10 +556,8 @@ def _is_composite_defensible(
     n_axes: int,
     mean_confidence: float,
 ) -> bool:
-    """Determine if composite score is institutionally defensible.
-
-    A composite can be COMPUTED (arithmetic) but NOT DEFENSIBLE
-    (methodologically sound for publication/policy).
+    """Return True if the composite is sound enough for publication or
+    policy use. A composite can be computable without being defensible.
     """
     if governance_tier == "NON_COMPARABLE":
         return False
@@ -691,9 +580,8 @@ def _build_governance_interpretation(
     limitations: list[str],
     country: str,
 ) -> str:
-    """Build mandatory human-readable governance interpretation.
-
-    This text MUST accompany every exported country result.
+    """Build the human-readable governance text that must accompany every
+    exported country result.
     """
     parts: list[str] = []
 
@@ -745,11 +633,8 @@ def _build_governance_interpretation(
     return " | ".join(parts)
 
 
-# ---------------------------------------------------------------------------
-# Truthfulness Contract Enforcement
-# ---------------------------------------------------------------------------
-# Every user-facing / export-facing result MUST satisfy this contract.
-# If it does not, export is BLOCKED.
+# Fields every exported result's governance block must contain. gate_export
+# refuses to export a result that breaks the contract.
 
 TRUTHFULNESS_REQUIRED_FIELDS: frozenset[str] = frozenset({
     "governance_tier",
@@ -768,15 +653,14 @@ TRUTHFULNESS_REQUIRED_FIELDS: frozenset[str] = frozenset({
 def enforce_truthfulness_contract(
     country_result: dict[str, Any],
 ) -> list[str]:
-    """Verify that a country result satisfies the truthfulness contract.
+    """Check a country result against the truthfulness contract.
 
-    Returns list of violations (empty = contract satisfied).
-    This MUST be called before any export/materialization.
+    Returns a list of violations; empty means the contract holds. Call this
+    before any export or materialization.
     """
     violations: list[str] = []
     country = country_result.get("country", "UNKNOWN")
 
-    # Check governance metadata presence
     governance = country_result.get("governance", {})
     if not governance:
         violations.append(
@@ -792,7 +676,6 @@ def enforce_truthfulness_contract(
             f"{sorted(missing)}"
         )
 
-    # Check that NON_COMPARABLE countries don't have ranking
     tier = governance.get("governance_tier")
     if tier == "NON_COMPARABLE":
         if country_result.get("rank") is not None:
@@ -804,21 +687,18 @@ def enforce_truthfulness_contract(
                 f"{country}: NON_COMPARABLE but composite_adjusted is not NULL"
             )
 
-    # Check that LOW_CONFIDENCE countries are not ranking-eligible
     if tier == "LOW_CONFIDENCE":
         if governance.get("ranking_eligible", False):
             violations.append(
                 f"{country}: LOW_CONFIDENCE but ranking_eligible is True"
             )
 
-    # Check axis confidences are present for all axes
     axis_confs = governance.get("axis_confidences", [])
     if len(axis_confs) < 1:
         violations.append(
             f"{country}: no axis confidence assessments present"
         )
 
-    # Check structural limitations are populated for non-FULLY_COMPARABLE
     if tier != "FULLY_COMPARABLE":
         lims = governance.get("structural_limitations", [])
         if not lims:
@@ -829,10 +709,6 @@ def enforce_truthfulness_contract(
 
     return violations
 
-
-# ---------------------------------------------------------------------------
-# Batch governance assessment
-# ---------------------------------------------------------------------------
 
 def assess_all_countries(
     country_composite_dicts: dict[str, dict[str, Any]],
@@ -863,51 +739,39 @@ def assess_all_countries(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Export gate — the final checkpoint
-# ---------------------------------------------------------------------------
-
 def gate_export(
     country_result: dict[str, Any],
     governance: dict[str, Any],
 ) -> dict[str, Any]:
-    """Apply governance gating to a country result before export.
+    """Attach governance to a country result and apply its consequences.
 
-    This function:
-    1. Injects governance metadata into the result
-    2. Suppresses ranking for ineligible countries
-    3. Suppresses composite_adjusted for non-defensible cases
-    4. Enforces truthfulness contract
+    Clears rank for ranking-ineligible countries, clears composite_adjusted
+    when the composite is not defensible, sets ranking_partition for
+    NON_COMPARABLE and LOW_CONFIDENCE, then checks the truthfulness contract.
 
-    Returns the gated result (modified in place for efficiency).
-    Raises ValueError if truthfulness contract is violated.
+    Mutates and returns country_result. Raises ValueError if the contract
+    is violated.
     """
-    # Inject governance
     country_result["governance"] = governance
 
     tier = governance["governance_tier"]
 
-    # Suppress ranking for ineligible countries
     if not governance["ranking_eligible"]:
         country_result["rank"] = None
         country_result["exclude_from_rankings"] = True
 
-    # Suppress composite_adjusted for non-defensible
     if not governance["composite_defensible"]:
         country_result["composite_adjusted"] = None
 
-    # For NON_COMPARABLE: suppress everything comparative
     if tier == "NON_COMPARABLE":
         country_result["composite_adjusted"] = None
         country_result["rank"] = None
         country_result["exclude_from_rankings"] = True
         country_result["ranking_partition"] = "NON_COMPARABLE"
 
-    # For LOW_CONFIDENCE: mark ranking partition
     if tier == "LOW_CONFIDENCE":
         country_result["ranking_partition"] = "LIMITED"
 
-    # Enforce truthfulness contract
     violations = enforce_truthfulness_contract(country_result)
     if violations:
         raise ValueError(

@@ -1,31 +1,14 @@
-"""
-backend.snapshot_diff — Snapshot Differential Analysis
+"""Diff two materialized snapshots per country, with change classification.
 
-SYSTEM 3: Compares two materialized snapshots to produce per-country
-composite, rank, governance, and usability deltas with root cause
-analysis and change classification.
+Change types:
+    DATA_CHANGE: input data (axis scores) changed.
+    METHODOLOGY_CHANGE: methodology version or aggregation rules changed.
+    THRESHOLD_CHANGE: governance or severity thresholds changed.
+    GOVERNANCE_CHANGE: governance tier changed.
+    BUG_FIX: explicitly labeled as a correction.
 
-This module answers: "What exactly changed between versions, and why?"
-
-Change classification taxonomy:
-    DATA_CHANGE — Input data (axis scores) changed.
-    METHODOLOGY_CHANGE — Methodology version or aggregation rules changed.
-    THRESHOLD_CHANGE — Governance/severity threshold values changed.
-    GOVERNANCE_CHANGE — Governance tier changed (new rules, re-assessment).
-    BUG_FIX — Explicitly labeled as a correction.
-
-Design contract:
-    - Comparison is between two MATERIALIZED snapshots (frozen JSON).
-    - Diff is deterministic — same two snapshots, same diff.
-    - Root cause analysis identifies WHICH axis moved, not WHY it moved.
-    - Global summary provides aggregate statistics.
-    - Diff artifacts are storable alongside snapshot metadata.
-
-Honesty note:
-    Diffs show WHAT changed and attempt to classify WHY.
-    Root cause attribution is STRUCTURAL, not CAUSAL.
-    We can say "Axis 2 score changed by +0.08" but not
-    "the EU changed its trade policy."
+Attribution is structural, not causal: the diff can say "Axis 2 changed by
++0.08" but not why the underlying data moved.
 """
 
 from __future__ import annotations
@@ -36,10 +19,6 @@ from typing import Any
 
 from backend.epistemic_fault_isolation import ContainmentLevel
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CHANGE CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
 
 class ChangeType:
     """Classification of what caused a change between snapshots."""
@@ -61,21 +40,11 @@ VALID_CHANGE_TYPES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SNAPSHOT LOADING
-# ═══════════════════════════════════════════════════════════════════════════
-
 def load_snapshot_isi(snapshot_path: Path) -> dict[str, Any]:
-    """Load the ISI summary JSON from a snapshot directory.
-
-    Args:
-        snapshot_path: Path to snapshot directory (e.g., backend/snapshots/ISI-M-2025-001/2025/).
-
-    Returns:
-        Parsed ISI JSON.
+    """Load isi.json from a snapshot directory (e.g. backend/snapshots/ISI-M-2025-001/2025/).
 
     Raises:
-        FileNotFoundError: If isi.json not found.
+        FileNotFoundError: If isi.json is missing.
     """
     isi_file = snapshot_path / "isi.json"
     if not isi_file.exists():
@@ -84,38 +53,17 @@ def load_snapshot_isi(snapshot_path: Path) -> dict[str, Any]:
 
 
 def load_snapshot_country(snapshot_path: Path, country: str) -> dict[str, Any] | None:
-    """Load a per-country JSON from a snapshot directory.
-
-    Args:
-        snapshot_path: Path to snapshot directory.
-        country: ISO-2 code (e.g., "DE").
-
-    Returns:
-        Parsed country JSON, or None if not found.
-    """
+    """Load countries/{country}.json from a snapshot directory, or None if missing."""
     country_file = snapshot_path / "countries" / f"{country}.json"
     if not country_file.exists():
         return None
     return json.loads(country_file.read_text())
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# UTILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _extract_nested(
     detail: dict[str, Any] | None, block_key: str, field: str,
 ) -> Any | None:
-    """Safely extract a nested field from country detail JSON.
-
-    Args:
-        detail: Country detail JSON dict (may be None).
-        block_key: Top-level key (e.g., "reality_conflicts").
-        field: Nested key within the block (e.g., "n_conflicts").
-
-    Returns:
-        The value if found, None otherwise.
-    """
+    """Return detail[block_key][field], or None if any level is missing."""
     if detail is None:
         return None
     block = detail.get(block_key)
@@ -123,10 +71,6 @@ def _extract_nested(
         return None
     return block.get(field)
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# PER-COUNTRY DIFF
-# ═══════════════════════════════════════════════════════════════════════════
 
 def diff_country(
     country: str,
@@ -147,11 +91,7 @@ def diff_country(
         country_detail_b: Full country JSON from snapshot B.
         methodology_a: Methodology version for snapshot A.
         methodology_b: Methodology version for snapshot B.
-
-    Returns:
-        Per-country diff record.
     """
-    # Handle additions / removals
     if isi_entry_a is None:
         return {
             "country": country,
@@ -190,21 +130,18 @@ def diff_country(
             "root_causes": ["Country removed in version B"],
         }
 
-    # ── Composite delta ──
     comp_a = isi_entry_a.get("isi_composite")
     comp_b = isi_entry_b.get("isi_composite")
     composite_delta = None
     if comp_a is not None and comp_b is not None:
         composite_delta = round(comp_b - comp_a, 8)
 
-    # ── Rank delta ──
     rank_a = isi_entry_a.get("rank")
     rank_b = isi_entry_b.get("rank")
     rank_delta = None
     if rank_a is not None and rank_b is not None:
         rank_delta = rank_b - rank_a
 
-    # ── Governance tier change ──
     gov_a = isi_entry_a.get("governance_tier", isi_entry_a.get("governance", {}).get("governance_tier"))
     gov_b = isi_entry_b.get("governance_tier", isi_entry_b.get("governance", {}).get("governance_tier"))
     governance_change = None
@@ -215,7 +152,6 @@ def diff_country(
             "changed": gov_a != gov_b,
         }
 
-    # ── Usability class change ──
     usab_a = isi_entry_a.get("decision_usability_class")
     usab_b = isi_entry_b.get("decision_usability_class")
     usability_change = None
@@ -226,7 +162,6 @@ def diff_country(
             "changed": usab_a != usab_b,
         }
 
-    # ── Reality conflicts change ──
     rc_a = _extract_nested(country_detail_a, "reality_conflicts", "n_conflicts")
     rc_b = _extract_nested(country_detail_b, "reality_conflicts", "n_conflicts")
     reality_conflicts_change = None
@@ -237,7 +172,6 @@ def diff_country(
             "changed": rc_a != rc_b,
         }
 
-    # ── Failure visibility trust level change ──
     fv_a = _extract_nested(country_detail_a, "failure_visibility", "trust_level")
     fv_b = _extract_nested(country_detail_b, "failure_visibility", "trust_level")
     visibility_change = None
@@ -248,7 +182,6 @@ def diff_country(
             "changed": fv_a != fv_b,
         }
 
-    # ── Construct enforcement change ──
     ce_a_prod = _extract_nested(country_detail_a, "construct_enforcement", "composite_producible")
     ce_b_prod = _extract_nested(country_detail_b, "construct_enforcement", "composite_producible")
     construct_enforcement_change = None
@@ -263,7 +196,6 @@ def diff_country(
             "changed": ce_a_prod != ce_b_prod or ce_a_valid != ce_b_valid,
         }
 
-    # ── Alignment sensitivity change ──
     sens_a = _extract_nested(country_detail_a, "alignment_sensitivity", "stability_class")
     sens_b = _extract_nested(country_detail_b, "alignment_sensitivity", "stability_class")
     sensitivity_change = None
@@ -274,7 +206,6 @@ def diff_country(
             "changed": sens_a != sens_b,
         }
 
-    # ── Enforcement actions change ──
     enf_a_n = _extract_nested(country_detail_a, "enforcement_actions", "n_actions")
     enf_b_n = _extract_nested(country_detail_b, "enforcement_actions", "n_actions")
     enf_a_blocked = _extract_nested(country_detail_a, "enforcement_actions", "export_blocked")
@@ -289,7 +220,6 @@ def diff_country(
             "changed": enf_a_n != enf_b_n or enf_a_blocked != enf_b_blocked,
         }
 
-    # ── Truth status change ──
     truth_a = _extract_nested(country_detail_a, "truth_resolution", "truth_status")
     truth_b = _extract_nested(country_detail_b, "truth_resolution", "truth_status")
     truth_status_change = None
@@ -300,7 +230,6 @@ def diff_country(
             "changed": truth_a != truth_b,
         }
 
-    # ── Axis-level deltas ──
     axis_deltas: dict[int, dict[str, Any]] = {}
     axes_a_map: dict[int, float | None] = {}
     axes_b_map: dict[int, float | None] = {}
@@ -311,7 +240,7 @@ def diff_country(
         for ax in country_detail_b.get("axes", []):
             axes_b_map[ax["axis_id"]] = ax.get("score")
     else:
-        # Fallback: try to extract from ISI entry axis scores if present
+        # Without both country details, fall back to axis scores on the ISI entry.
         for ax_key in ("axis_scores", "axes"):
             for entry, target in [(isi_entry_a, axes_a_map), (isi_entry_b, axes_b_map)]:
                 data = entry.get(ax_key, {})
@@ -352,18 +281,15 @@ def diff_country(
                 "status": "REMOVED",
             }
 
-    # ── Root cause analysis ──
     root_causes: list[str] = []
     change_types: list[str] = []
 
-    # Check methodology change
     if methodology_a and methodology_b and methodology_a != methodology_b:
         change_types.append(ChangeType.METHODOLOGY_CHANGE)
         root_causes.append(
             f"Methodology changed from {methodology_a} to {methodology_b}"
         )
 
-    # Check data changes (axis-level)
     data_changed_axes = [
         ax_id for ax_id, d in axis_deltas.items()
         if d.get("delta") is not None and abs(d["delta"]) > 1e-10
@@ -383,21 +309,19 @@ def diff_country(
             f"(axis-level attribution unavailable)"
         )
 
-    # Check governance change
     if governance_change and governance_change["changed"]:
         change_types.append(ChangeType.GOVERNANCE_CHANGE)
         root_causes.append(
             f"Governance tier: {governance_change['from']} → {governance_change['to']}"
         )
 
-    # Check usability change
     if usability_change and usability_change["changed"]:
         # Usability is derivative, so don't add a separate change type
         root_causes.append(
             f"Usability class: {usability_change['from']} → {usability_change['to']}"
         )
 
-    # If nothing changed at axis/composite/methodology level, check rank
+    # Rank can move when other countries change even if this one did not.
     if not change_types:
         if rank_delta is not None and rank_delta != 0:
             change_types.append(ChangeType.DATA_CHANGE)
@@ -405,11 +329,9 @@ def diff_country(
                 f"Rank changed by {rank_delta:+d} (composite unchanged)"
             )
 
-    # If nothing changed
     if not change_types:
         change_types.append(ChangeType.NO_CHANGE)
 
-    # Status
     has_changes = ChangeType.NO_CHANGE not in change_types
     status = "CHANGED" if has_changes else "UNCHANGED"
 
@@ -432,10 +354,6 @@ def diff_country(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FULL SNAPSHOT COMPARISON
-# ═══════════════════════════════════════════════════════════════════════════
-
 def compare_snapshots(
     snapshot_a: dict[str, Any],
     snapshot_b: dict[str, Any],
@@ -456,7 +374,6 @@ def compare_snapshots(
     methodology_a = snapshot_a.get("methodology_version")
     methodology_b = snapshot_b.get("methodology_version")
 
-    # Build country lookup from ISI ranking lists
     countries_a = _isi_country_map(snapshot_a)
     countries_b = _isi_country_map(snapshot_b)
 
@@ -480,14 +397,12 @@ def compare_snapshots(
             methodology_b=methodology_b,
         )
 
-    # ── Global summary ──
     n_total = len(all_countries)
     n_changed = sum(1 for d in per_country.values() if d["status"] != "UNCHANGED")
     n_added = sum(1 for d in per_country.values() if d["status"] == "ADDED")
     n_removed = sum(1 for d in per_country.values() if d["status"] == "REMOVED")
     n_unchanged = n_total - n_changed
 
-    # Rank movements
     rank_deltas = [
         d["rank_delta"] for d in per_country.values()
         if d["rank_delta"] is not None and d["rank_delta"] != 0
@@ -498,7 +413,6 @@ def compare_snapshots(
     )
     max_rank_movement = max((abs(r) for r in rank_deltas), default=0)
 
-    # Composite movements
     comp_deltas = [
         d["composite_delta"] for d in per_country.values()
         if d["composite_delta"] is not None and d["composite_delta"] != 0
@@ -508,55 +422,46 @@ def compare_snapshots(
         if comp_deltas else 0
     )
 
-    # Governance tier changes
     n_governance_changed = sum(
         1 for d in per_country.values()
         if d.get("governance_change") and d["governance_change"].get("changed")
     )
 
-    # Reality conflict changes
     n_reality_conflicts_changed = sum(
         1 for d in per_country.values()
         if d.get("reality_conflicts_change") and d["reality_conflicts_change"].get("changed")
     )
 
-    # Visibility trust level changes
     n_visibility_changed = sum(
         1 for d in per_country.values()
         if d.get("visibility_change") and d["visibility_change"].get("changed")
     )
 
-    # Construct enforcement changes
     n_construct_enforcement_changed = sum(
         1 for d in per_country.values()
         if d.get("construct_enforcement_change") and d["construct_enforcement_change"].get("changed")
     )
 
-    # Alignment sensitivity changes
     n_sensitivity_changed = sum(
         1 for d in per_country.values()
         if d.get("sensitivity_change") and d["sensitivity_change"].get("changed")
     )
 
-    # Enforcement actions changes
     n_enforcement_actions_changed = sum(
         1 for d in per_country.values()
         if d.get("enforcement_actions_change") and d["enforcement_actions_change"].get("changed")
     )
 
-    # Truth status changes
     n_truth_status_changed = sum(
         1 for d in per_country.values()
         if d.get("truth_status_change") and d["truth_status_change"].get("changed")
     )
 
-    # Change type distribution
     change_type_counts: dict[str, int] = {}
     for d in per_country.values():
         for ct in d["change_types"]:
             change_type_counts[ct] = change_type_counts.get(ct, 0) + 1
 
-    # Methodology change flag
     methodology_changed = (
         methodology_a is not None
         and methodology_b is not None
@@ -626,9 +531,6 @@ def compare_snapshots_from_paths(
         path_a: Path to snapshot A directory.
         path_b: Path to snapshot B directory.
         include_country_details: If True, load per-country JSONs for axis-level diffs.
-
-    Returns:
-        Full differential report.
     """
     snapshot_a = load_snapshot_isi(path_a)
     snapshot_b = load_snapshot_isi(path_b)
@@ -637,7 +539,6 @@ def compare_snapshots_from_paths(
     country_details_b = None
 
     if include_country_details:
-        # Get all countries from both snapshots
         countries_a_map = _isi_country_map(snapshot_a)
         countries_b_map = _isi_country_map(snapshot_b)
         all_countries = set(countries_a_map.keys()) | set(countries_b_map.keys())
@@ -659,11 +560,7 @@ def compare_snapshots_from_paths(
 
 
 def get_diff_summary_text(diff_result: dict[str, Any]) -> str:
-    """Generate a human-readable summary of the diff.
-
-    Returns:
-        Multi-line text summary.
-    """
+    """Format the global summary of a diff as multi-line text."""
     gs = diff_result["global_summary"]
     lines = [
         "═══ Snapshot Differential Summary ═══",
@@ -696,10 +593,6 @@ def get_diff_summary_text(diff_result: dict[str, Any]) -> str:
 
     return "\n".join(lines)
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# POLICY IMPACT ASSESSMENT (SECTION 4 — Final Hardening)
-# ═══════════════════════════════════════════════════════════════════════════
 
 class PolicyImpactClass:
     """Classification of policy impact from snapshot changes.
@@ -756,8 +649,8 @@ def assess_country_policy_impact(
         2. INTERPRETATION_CHANGE if:
            - Governance tier changed at all
            - Usability class changed at all
-           - Rank moved by >5 positions
-           - Composite moved by >0.10
+           - Rank moved by >2 positions
+           - Composite moved by >0.03
         3. MINOR_ADJUSTMENT if:
            - Rank moved by 1-2 positions
            - Composite moved by >0 but ≤0.03
@@ -766,9 +659,6 @@ def assess_country_policy_impact(
 
     Args:
         country_diff: Single-country diff from diff_country().
-
-    Returns:
-        Policy impact assessment for this country.
     """
     status = country_diff.get("status", "UNCHANGED")
     country = country_diff["country"]
@@ -795,7 +685,6 @@ def assess_country_policy_impact(
     reasons: list[str] = []
     impact_level = 0  # 0=none, 1=minor, 2=interpretation, 3=invalidates
 
-    # ── Governance tier change ──
     gov_change = country_diff.get("governance_change")
     if gov_change and gov_change.get("changed"):
         sev_from = _GOVERNANCE_SEVERITY.get(gov_change["from"], 0)
@@ -820,14 +709,13 @@ def assess_country_policy_impact(
                 f"{gov_change['from']} → {gov_change['to']}"
             )
         else:
-            # Different tier, same severity — still interpretation change
+            # A different tier at the same severity still changes interpretation.
             impact_level = max(impact_level, 2)
             reasons.append(
                 f"Governance tier changed: "
                 f"{gov_change['from']} → {gov_change['to']}"
             )
 
-    # ── Usability class change ──
     usab_change = country_diff.get("usability_change")
     if usab_change and usab_change.get("changed"):
         sev_from = _USABILITY_SEVERITY.get(usab_change["from"], 0)
@@ -852,7 +740,6 @@ def assess_country_policy_impact(
                 f"{usab_change['from']} → {usab_change['to']}"
             )
 
-    # ── Rank movement ──
     rank_delta = country_diff.get("rank_delta")
     if rank_delta is not None:
         abs_rank = abs(rank_delta)
@@ -866,7 +753,6 @@ def assess_country_policy_impact(
             impact_level = max(impact_level, 1)
             reasons.append(f"Rank shifted by {rank_delta:+d} position(s) (minor)")
 
-    # ── Composite movement ──
     comp_delta = country_diff.get("composite_delta")
     if comp_delta is not None:
         abs_comp = abs(comp_delta)
@@ -884,7 +770,7 @@ def assess_country_policy_impact(
                 f"Composite score changed by {comp_delta:+.8f} (minor)"
             )
 
-    # ── Combined escalation: large rank + large composite ──
+    # A material move in both rank and composite escalates to INVALIDATES_PRIOR_RESULTS.
     if (
         rank_delta is not None
         and comp_delta is not None
@@ -896,7 +782,6 @@ def assess_country_policy_impact(
             "Combined rank and composite shift exceeds material thresholds"
         )
 
-    # Map level to class
     impact_class_map = {
         0: PolicyImpactClass.NO_IMPACT,
         1: PolicyImpactClass.MINOR_ADJUSTMENT,
@@ -905,7 +790,6 @@ def assess_country_policy_impact(
     }
     impact_class = impact_class_map.get(impact_level, PolicyImpactClass.NO_IMPACT)
 
-    # Recommendation
     recommendations = {
         PolicyImpactClass.NO_IMPACT:
             "No action required.",
@@ -929,23 +813,15 @@ def assess_country_policy_impact(
 
 
 def assess_policy_impact(diff_result: dict[str, Any]) -> dict[str, Any]:
-    """Assess policy impact across all countries in a snapshot diff.
+    """Assess policy impact across all countries in a compare_snapshots() result.
 
-    This is the policy-facing summary that answers:
-    "What needs to change in published analyses?"
-
-    Args:
-        diff_result: Full diff from compare_snapshots().
-
-    Returns:
-        Policy impact assessment with per-country and global summary.
+    The overall class is the most severe per-country class.
     """
     per_country_impacts: dict[str, dict[str, Any]] = {}
 
     for country, country_diff in diff_result.get("per_country", {}).items():
         per_country_impacts[country] = assess_country_policy_impact(country_diff)
 
-    # Global impact statistics
     impact_counts: dict[str, int] = {
         PolicyImpactClass.NO_IMPACT: 0,
         PolicyImpactClass.MINOR_ADJUSTMENT: 0,
@@ -961,7 +837,6 @@ def assess_policy_impact(diff_result: dict[str, Any]) -> dict[str, Any]:
     n_minor = impact_counts[PolicyImpactClass.MINOR_ADJUSTMENT]
     n_none = impact_counts[PolicyImpactClass.NO_IMPACT]
 
-    # Overall impact level
     if n_invalidated > 0:
         overall_class = PolicyImpactClass.INVALIDATES_PRIOR_RESULTS
         overall_recommendation = (
@@ -985,7 +860,6 @@ def assess_policy_impact(diff_result: dict[str, Any]) -> dict[str, Any]:
         overall_class = PolicyImpactClass.NO_IMPACT
         overall_recommendation = "No policy impact. No action required."
 
-    # Countries requiring urgent attention
     urgent_countries = sorted([
         country for country, pi in per_country_impacts.items()
         if pi["impact_class"] == PolicyImpactClass.INVALIDATES_PRIOR_RESULTS
@@ -1008,10 +882,6 @@ def assess_policy_impact(diff_result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _isi_country_map(isi_json: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Extract {country_code: entry} from ISI JSON.
 
@@ -1019,14 +889,12 @@ def _isi_country_map(isi_json: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """
     result: dict[str, dict[str, Any]] = {}
 
-    # Format 1: ranking list
     ranking = isi_json.get("ranking", [])
     for entry in ranking:
         code = entry.get("country") or entry.get("country_code")
         if code:
             result[code] = entry
 
-    # Format 2: countries dict
     if not result:
         countries = isi_json.get("countries", {})
         if isinstance(countries, dict):
@@ -1040,11 +908,7 @@ def _isi_country_map(isi_json: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FAULT SCOPE DIFF
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Containment ordering for scope comparison
+# Wider containment ranks higher.
 _CONTAINMENT_ORDER: dict[str, int] = {
     ContainmentLevel.LOCAL: 0,
     ContainmentLevel.REGIONAL: 1,
@@ -1059,16 +923,13 @@ def diff_fault_scope(
 ) -> dict[str, Any]:
     """Compare fault scope between two versions for a single country.
 
-    Tracks fault scope expansion, contraction, and containment level
-    changes. Rule: "Any scope expansion = MATERIAL CHANGE."
+    Any expansion (a new axis, a new output or a wider containment level)
+    is a material change, even if other parts of the scope shrank.
 
     Args:
         country: ISO-2 country code.
         fault_scope_a: Fault scope dict from version A (or None).
         fault_scope_b: Fault scope dict from version B (or None).
-
-    Returns:
-        Fault scope diff with expansion/contraction analysis.
     """
     if fault_scope_a is None and fault_scope_b is None:
         return {
@@ -1085,7 +946,6 @@ def diff_fault_scope(
         }
 
     if fault_scope_a is None:
-        # New fault scope in version B
         level_b = fault_scope_b.get("containment_level", ContainmentLevel.LOCAL)
         axes_b = set(fault_scope_b.get("affected_axes", []))
         outputs_b = set(fault_scope_b.get("affected_outputs", []))
@@ -1105,7 +965,6 @@ def diff_fault_scope(
         }
 
     if fault_scope_b is None:
-        # Fault scope removed in version B
         level_a = fault_scope_a.get("containment_level", ContainmentLevel.LOCAL)
         axes_a = set(fault_scope_a.get("affected_axes", []))
         outputs_a = set(fault_scope_a.get("affected_outputs", []))
@@ -1124,7 +983,6 @@ def diff_fault_scope(
             "n_affected_outputs_a": len(outputs_a),
         }
 
-    # Both versions have fault scope — compare
     level_a = fault_scope_a.get("containment_level", ContainmentLevel.LOCAL)
     level_b = fault_scope_b.get("containment_level", ContainmentLevel.LOCAL)
 
@@ -1139,7 +997,6 @@ def diff_fault_scope(
     outputs_added = sorted(outputs_b - outputs_a)
     outputs_removed = sorted(outputs_a - outputs_b)
 
-    # Containment level change
     containment_change = None
     level_expanded = False
     if level_a != level_b:
@@ -1148,7 +1005,6 @@ def diff_fault_scope(
         order_b = _CONTAINMENT_ORDER.get(level_b, 0)
         level_expanded = order_b > order_a
 
-    # Determine direction
     has_expansion = bool(axes_added or outputs_added or level_expanded)
     has_contraction = bool(axes_removed or outputs_removed) and not has_expansion
     has_change = bool(
@@ -1165,7 +1021,6 @@ def diff_fault_scope(
     else:
         scope_direction = "NONE"
 
-    # Rule: "Any scope expansion = MATERIAL CHANGE"
     is_material = has_expansion
 
     return {

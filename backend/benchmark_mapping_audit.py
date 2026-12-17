@@ -1,48 +1,17 @@
 """
-backend.benchmark_mapping_audit — Benchmark Mapping Validity Assessment
+Audit of how each ISI variable maps onto its external benchmark variable.
 
-SECTION 2 of Final Hardening Pass.
-
-Problem addressed:
-    Benchmark alignment exists, but the mapping between ISI variables and
-    external variables is not formally justified. Without mapping audit,
-    "alignment" could be meaningless — comparing apples to oranges and
-    calling it validation.
-
-For EACH benchmark, this module documents:
-    - ISI variable definition (what ISI actually measures)
-    - External variable definition (what the benchmark measures)
-    - Transformation applied (normalization, aggregation)
-    - Unit/scale differences
-    - Time alignment (lags, reference periods)
-    - Aggregation differences (bilateral vs aggregate, HHI vs raw)
-    - Known distortions (offshore centers, transit countries, etc.)
-    - Expected failure modes (where the mapping breaks)
-
-Design contract:
-    - Every benchmark has a FORMAL mapping validation status.
-    - VALID: mapping is methodologically defensible.
-    - WEAK_MAPPING: mapping exists but has known structural issues.
-    - INVALID_MAPPING: mapping is structurally unsound — comparison
-      is misleading. Alignment results MUST be downgraded.
-    - Mapping audit results are integrated into external_validation.py
-      and invariants.py.
-
-Honesty note:
-    A high Spearman correlation between ISI and an external benchmark
-    means NOTHING if the mapping between variables is invalid.
-    This module prevents the system from claiming "alignment" when
-    the comparison itself is structurally unsound.
+A high rank correlation with a benchmark means nothing if the two variables
+measure different things. Each entry records both variable definitions,
+the transformation used, unit, time and aggregation differences, known
+distortions and expected failure modes, and assigns a mapping validity
+class. Alignment results are downgraded for WEAK and INVALID mappings.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# MAPPING VALIDITY CLASSES
-# ═══════════════════════════════════════════════════════════════════════════
 
 class MappingValidityClass:
     """Classification of benchmark-to-ISI mapping quality.
@@ -57,7 +26,7 @@ class MappingValidityClass:
 
     INVALID_MAPPING:  Constructs differ fundamentally. Any alignment
                       metric would be misleading. Alignment results
-                      MUST be downgraded to STRUCTURALLY_INCOMPARABLE.
+                      are downgraded to STRUCTURALLY_INCOMPARABLE.
     """
     VALID_MAPPING = "VALID_MAPPING"
     WEAK_MAPPING = "WEAK_MAPPING"
@@ -71,15 +40,8 @@ VALID_MAPPING_CLASSES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# BENCHMARK MAPPING AUDIT REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-# Each entry documents the FULL mapping between an ISI axis variable
-# and an external benchmark variable.
-
 BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
 
-    # ── Axis 1: Financial — BIS CBS ──
     "EXT_BIS_CBS": {
         "benchmark_id": "EXT_BIS_CBS",
         "isi_variable": {
@@ -150,7 +112,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 2: Energy — IEA ──
     "EXT_IEA_ENERGY": {
         "benchmark_id": "EXT_IEA_ENERGY",
         "isi_variable": {
@@ -223,7 +184,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 2: Energy — Comtrade cross-validation ──
     "EXT_COMTRADE_XVAL": {
         "benchmark_id": "EXT_COMTRADE_XVAL",
         "isi_variable": {
@@ -283,7 +243,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 4: Defense — SIPRI MILEX ──
     "EXT_SIPRI_MILEX": {
         "benchmark_id": "EXT_SIPRI_MILEX",
         "isi_variable": {
@@ -349,7 +308,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 5: Critical Inputs — EU CRM ──
     "EXT_EU_CRM": {
         "benchmark_id": "EXT_EU_CRM",
         "isi_variable": {
@@ -416,7 +374,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 6: Logistics — UNCTAD LSCI ──
     "EXT_UNCTAD_LSCI": {
         "benchmark_id": "EXT_UNCTAD_LSCI",
         "isi_variable": {
@@ -484,7 +441,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 6: Logistics — World Bank LPI ──
     "EXT_WB_LPI": {
         "benchmark_id": "EXT_WB_LPI",
         "isi_variable": {
@@ -546,7 +502,6 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
         ),
     },
 
-    # ── Axis 6: Logistics — Eurostat Transport ──
     "EXT_EUROSTAT_TRANSPORT": {
         "benchmark_id": "EXT_EUROSTAT_TRANSPORT",
         "isi_variable": {
@@ -604,18 +559,10 @@ BENCHMARK_MAPPING_AUDIT: dict[str, dict[str, Any]] = {
 }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# VALIDATION FUNCTIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def validate_benchmark_mapping(benchmark_id: str) -> dict[str, Any]:
-    """Validate the mapping quality for a specific benchmark.
+    """Return the mapping validity assessment for one benchmark.
 
-    Args:
-        benchmark_id: The benchmark ID to validate.
-
-    Returns:
-        Mapping validity assessment with class, justification, and issues.
+    A benchmark with no audit entry is treated as INVALID_MAPPING.
     """
     audit = BENCHMARK_MAPPING_AUDIT.get(benchmark_id)
     if audit is None:
@@ -648,11 +595,7 @@ def validate_benchmark_mapping(benchmark_id: str) -> dict[str, Any]:
 
 
 def validate_all_mappings() -> dict[str, Any]:
-    """Validate all benchmark mappings and produce a summary.
-
-    Returns:
-        Summary of mapping validity across all benchmarks.
-    """
+    """Summarize mapping validity counts across all audited benchmarks."""
     results: dict[str, dict[str, Any]] = {}
     for benchmark_id in BENCHMARK_MAPPING_AUDIT:
         results[benchmark_id] = validate_benchmark_mapping(benchmark_id)
@@ -692,15 +635,15 @@ def should_downgrade_alignment(
     benchmark_id: str,
     raw_alignment_class: str,
 ) -> dict[str, Any]:
-    """Determine if alignment class should be downgraded due to mapping issues.
+    """Adjust an alignment class for the benchmark's mapping validity.
+
+    INVALID mappings force STRUCTURALLY_INCOMPARABLE. WEAK mappings cap
+    STRONGLY_ALIGNED at WEAKLY_ALIGNED. VALID mappings pass through.
 
     Args:
         benchmark_id: The benchmark being compared.
-        raw_alignment_class: The alignment class from metric computation
-            (before mapping audit adjustment).
-
-    Returns:
-        Adjusted alignment assessment.
+        raw_alignment_class: Alignment class from the metric, before this
+            adjustment.
     """
     mapping = validate_benchmark_mapping(benchmark_id)
     validity = mapping["mapping_validity"]
@@ -726,7 +669,6 @@ def should_downgrade_alignment(
             ),
         }
 
-    # WEAK_MAPPING: downgrade STRONGLY_ALIGNED → WEAKLY_ALIGNED
     if validity == MappingValidityClass.WEAK_MAPPING:
         if raw_alignment_class == "STRONGLY_ALIGNED":
             return {
@@ -750,7 +692,6 @@ def should_downgrade_alignment(
             ),
         }
 
-    # Fallback
     return {
         "adjusted_alignment_class": raw_alignment_class,
         "downgraded": False,
@@ -760,10 +701,9 @@ def should_downgrade_alignment(
 
 
 def get_mapping_audit_registry() -> dict[str, dict[str, Any]]:
-    """Return the full mapping audit registry."""
+    """Return a shallow copy of the mapping audit registry."""
     return dict(BENCHMARK_MAPPING_AUDIT)
 
 
 def get_mapping_audit(benchmark_id: str) -> dict[str, Any] | None:
-    """Return the mapping audit entry for a specific benchmark."""
     return BENCHMARK_MAPPING_AUDIT.get(benchmark_id)

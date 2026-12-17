@@ -1,28 +1,16 @@
 """
-backend.scenario — ISI Scenario Simulation Engine (scenario-v1)
+Scenario simulation (scenario-v1) on top of the baseline ISI data.
 
-Thin, data-driven transformation layer on top of baseline ISI data.
-Zero I/O. Zero global state. Zero randomness. Zero duplicate registries.
+No I/O and no randomness. Requests use the long-form snake_case axis keys,
+mapped to isi.json keys through backend.constants. Composite and
+classification use the same functions as the baseline endpoints.
 
-Design principle:
-    The canonical axis keys for the request payload are the long-form
-    snake_case names. The mapping to isi.json internal keys is defined
-    once here. The computation model, classification, and composite
-    formula are identical to the baseline endpoints.
+The shift is multiplicative, not additive. For each axis:
+    simulated_value = clamp(baseline_value * (1 + adjustment), 0.0, 1.0)
+and simulated_composite = mean(simulated_axes). An adjustment of +0.10
+means a 10% increase from baseline; the allowed range is [-0.20, +0.20].
 
-Scenario computation model:
-    For each axis:
-        simulated_value = clamp(baseline_value * (1 + adjustment), 0.0, 1.0)
-
-    Composite:
-        simulated_composite = mean(simulated_axes)
-
-    This is a multiplicative shift model, not additive.
-    adjustment = +0.10 means "10% increase from baseline".
-    adjustment = -0.10 means "10% decrease from baseline".
-    adjustment range: [-0.20, +0.20]
-
-Input contract (Pydantic-validated at the API layer):
+Input (validated by Pydantic at the API layer):
     {
         "country": "SE",
         "adjustments": {
@@ -31,7 +19,7 @@ Input contract (Pydantic-validated at the API layer):
         }
     }
 
-Output contract (ScenarioResponse — Pydantic-validated before return):
+Output (ScenarioResponse, validated before return):
     {
         "country": "SE",
         "baseline": { "composite": float, "rank": int, "classification": str,
@@ -52,10 +40,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
-
-# ---------------------------------------------------------------------------
-# Imports from single-source-of-truth modules
-# ---------------------------------------------------------------------------
 
 from backend.constants import (  # noqa: E402
     CANONICAL_AXIS_KEYS,
@@ -78,20 +62,13 @@ from backend.methodology import (  # noqa: E402
 )
 
 
-# ---------------------------------------------------------------------------
-# Backward-compatible aliases for test imports
-# ---------------------------------------------------------------------------
-
+# Kept for tests that import these names.
 _CLASSIFICATION_THRESHOLDS: list[tuple[float, str]] = get_classification_thresholds()
 _CLASSIFICATION_DEFAULT: str = get_default_classification()
 VALID_CLASSIFICATIONS: frozenset[str] = frozenset(
     [label for _, label in _CLASSIFICATION_THRESHOLDS] + [_CLASSIFICATION_DEFAULT]
 )
 
-
-# ---------------------------------------------------------------------------
-# Debug trace — controlled by SCENARIO_DEBUG=1 environment variable
-# ---------------------------------------------------------------------------
 
 _logger = logging.getLogger("scenario")
 
@@ -103,21 +80,12 @@ if SCENARIO_DEBUG:
 
 
 def _trace(msg: str) -> None:
-    """Emit a structured debug trace line when SCENARIO_DEBUG=1."""
     if SCENARIO_DEBUG:
         _logger.debug(msg)
 
 
-# ---------------------------------------------------------------------------
-# Pydantic models — request
-# ---------------------------------------------------------------------------
-
 class ScenarioRequest(BaseModel):
-    """Strict input model for POST /scenario.
-
-    Validates country code and adjustment keys/values.
-    Missing adjustments default to empty dict (= no changes).
-    """
+    """Request body for POST /scenario. Omitted adjustments mean no change."""
 
     country: str = Field(
         ...,
@@ -166,10 +134,6 @@ class ScenarioRequest(BaseModel):
         self.adjustments = cleaned
         return self
 
-
-# ---------------------------------------------------------------------------
-# Pydantic models — response
-# ---------------------------------------------------------------------------
 
 class AxisScores(BaseModel):
     """All 6 axis scores, always present, always finite floats in [0, 1]."""
@@ -228,10 +192,10 @@ class MetaBlock(BaseModel):
 
 
 class ScenarioResponse(BaseModel):
-    """Guaranteed response shape for POST /scenario.
+    """Response body for POST /scenario.
 
-    ABSOLUTE RULE: baseline.axes and simulated.axes MUST include
-    ALL 6 keys always. Never omit. Never null. Never NaN.
+    baseline.axes and simulated.axes always carry all 6 keys, each a
+    finite float.
     """
     country: str
     baseline: BaselineBlock
@@ -240,16 +204,8 @@ class ScenarioResponse(BaseModel):
     meta: MetaBlock
 
 
-# ---------------------------------------------------------------------------
-# Pure computation — scenario-specific helpers
-# ---------------------------------------------------------------------------
-
-# classify() and compute_composite() are imported from backend.methodology
-# — the single source of truth. No local duplicates.
-
-
 def clamp(value: float, lo: float, hi: float) -> float:
-    """Clamp value to [lo, hi]. NaN/Inf → lo."""
+    """Clamp value to [lo, hi]. NaN and Inf map to lo."""
     if math.isnan(value) or math.isinf(value):
         return lo
     return max(lo, min(hi, value))
@@ -282,10 +238,6 @@ def compute_rank(
     return len(all_baselines)
 
 
-# ---------------------------------------------------------------------------
-# Main simulation function
-# ---------------------------------------------------------------------------
-
 def simulate(
     country_code: str,
     adjustments: dict[str, float],
@@ -295,19 +247,18 @@ def simulate(
 
     Args:
         country_code: Uppercase 2-letter ISO code (already validated).
-        adjustments: {canonical_key: float} — adjustment factors in [-0.20, +0.20].
+        adjustments: {canonical_key: float}, factors in [-0.20, +0.20].
                      Missing axes default to 0.0.
                      Computation: simulated = clamp(baseline * (1 + adj), 0, 1)
         all_baselines: The countries[] array from isi.json.
 
     Returns:
-        ScenarioResponse — Pydantic-validated, guaranteed complete.
+        ScenarioResponse, validated by Pydantic.
 
     Raises:
         ValueError: country_code not found in baseline data.
         RuntimeError: baseline data is corrupt.
     """
-    # Find baseline entry
     baseline_entry: dict[str, Any] | None = None
     for entry in all_baselines:
         if entry["country"] == country_code:
@@ -319,7 +270,6 @@ def simulate(
 
     _trace(f"simulate({country_code}) adjustments={adjustments}")
 
-    # Extract baseline axes and compute simulated axes
     baseline_isi_axes: dict[str, float] = {}
     simulated_isi_axes: dict[str, float] = {}
     baseline_canonical: dict[str, float] = {}
@@ -348,24 +298,20 @@ def simulate(
         simulated_canonical[canonical_key] = round(simulated_val, ROUND_PRECISION)
         delta_canonical[canonical_key] = round(simulated_val - baseline_val, ROUND_PRECISION)
 
-    # Compute composites via methodology module (single source of truth)
     baseline_composite = clamp(compute_composite(baseline_isi_axes), 0.0, 1.0)
     simulated_composite = clamp(compute_composite(simulated_isi_axes), 0.0, 1.0)
 
     _trace(f"  composite: baseline={baseline_composite:.10f} simulated={simulated_composite:.10f}")
 
-    # Compute ranks
     baseline_rank = compute_rank(country_code, baseline_composite, all_baselines)
     simulated_rank = compute_rank(country_code, simulated_composite, all_baselines)
 
-    # Classify
     baseline_classification = classify(baseline_composite)
     simulated_classification = classify(simulated_composite)
 
     _trace(f"  classification: baseline={baseline_classification} simulated={simulated_classification}")
     _trace(f"  rank: baseline={baseline_rank} simulated={simulated_rank}")
 
-    # Build and validate response through Pydantic
     return ScenarioResponse(
         country=country_code,
         baseline=BaselineBlock(

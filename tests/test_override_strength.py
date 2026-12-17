@@ -1,14 +1,4 @@
-"""
-tests.test_override_strength — Tests for Override Strength Model
-
-Verifies:
-    - OverrideStrength classification is correct.
-    - CONTEXTUAL override (Tier 3 flag) ≠ DECISIVE.
-    - Overriding contradiction ≥ STRONG.
-    - Mixed strong authorities → cannot upgrade.
-    - OverridePressure correctly aggregates.
-    - compute_override_pressure() returns correct caps.
-"""
+"""Tests for override strength classification and override pressure."""
 
 from __future__ import annotations
 
@@ -28,16 +18,11 @@ from backend.epistemic_override import (
 from backend.external_authority_registry import AuthorityTier
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _make_result(
     outcome: str = OverrideOutcome.NO_CONFLICT,
     tier: str = AuthorityTier.TIER_3_SUPPORTING,
     authority_id: str = "test_auth",
 ) -> OverrideResult:
-    """Create an OverrideResult for testing."""
     return OverrideResult(
         outcome=outcome,
         field="test_field",
@@ -50,13 +35,7 @@ def _make_result(
     )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: STRENGTH CLASSIFICATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOverrideStrengthClassification:
-    """OverrideStrength classification must follow documented rules."""
-
     def test_all_strengths_are_valid(self):
         assert len(VALID_OVERRIDE_STRENGTHS) == 5
 
@@ -75,7 +54,7 @@ class TestOverrideStrengthClassification:
         assert classify_override_strength(r) == OverrideStrength.DECISIVE
 
     def test_contextual_tier3_flag_is_weak_not_decisive(self):
-        """Tier 3 flag (CONTEXTUAL) ≠ DECISIVE."""
+        """A Tier 3 flag is contextual, so it must not count as DECISIVE."""
         r = _make_result(
             outcome=OverrideOutcome.FLAGGED,
             tier=AuthorityTier.TIER_3_SUPPORTING,
@@ -106,7 +85,6 @@ class TestOverrideStrengthClassification:
         assert classify_override_strength(r) == OverrideStrength.MODERATE
 
     def test_overriding_contradiction_at_least_strong(self):
-        """Overriding a contradiction should be at least STRONG."""
         r = _make_result(
             outcome=OverrideOutcome.RESTRICTED,
             tier=AuthorityTier.TIER_1_PRIMARY,
@@ -115,13 +93,7 @@ class TestOverrideStrengthClassification:
         assert OVERRIDE_STRENGTH_ORDER[strength] >= OVERRIDE_STRENGTH_ORDER[OverrideStrength.STRONG]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: OVERRIDE PRESSURE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOverridePressure:
-    """OverridePressure must correctly aggregate override results."""
-
     def test_no_results_gives_none_pressure(self):
         pressure = compute_override_pressure([])
         assert pressure.max_strength == OverrideStrength.NONE
@@ -147,7 +119,7 @@ class TestOverridePressure:
         assert pressure.confidence_cap == 0.6
 
     def test_mixed_strong_authorities_extra_restriction(self):
-        """Multiple strong/decisive overrides → cannot upgrade, extra cap."""
+        """More than one STRONG or DECISIVE override caps confidence at 0.5."""
         r1 = _make_result(
             outcome=OverrideOutcome.ACCEPTED,
             tier=AuthorityTier.TIER_1_PRIMARY,
@@ -179,13 +151,7 @@ class TestOverridePressure:
         assert pressure.requires_caveats is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: OVERRIDE PRESSURE DATACLASS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestOverridePressureDataclass:
-    """OverridePressure frozen dataclass integrity."""
-
     def test_frozen(self):
         p = compute_override_pressure([])
         with pytest.raises(AttributeError):

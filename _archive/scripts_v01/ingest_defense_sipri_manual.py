@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — SIPRI Arms Transfers Manual Ingestion Gate
+"""ISI v0.1: ingest gate for the manually downloaded SIPRI Trade Register CSV.
 
-Validates presence and basic structure of the manually downloaded
-SIPRI Trade Register CSV.
+Checks that the file exists and has the expected structure. It does not
+download or modify data.
 
 Expected raw file:
   data/raw/sipri/sipri_trade_register_2019_2024.csv
 
-The file must be downloaded from:
-  https://armstransfers.sipri.org/
-  → Trade Register
-  → Recipients: select all EU-27 individually
-  → Suppliers: all
-  → Armament category: all
-  → Year range: 2019–2024 (deliveries)
-  → Export to CSV
-
-This script does NOT download data.
-This script does NOT modify data.
-
-Task: ISI-DEFENSE-INGEST
+Download from https://armstransfers.sipri.org/ (Trade Register):
+  Recipients: each EU-27 country, selected individually
+  Suppliers: all
+  Armament category: all
+  Year range: 2019-2024 (deliveries)
+  Export to CSV
 """
 
 import csv
@@ -29,10 +22,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RAW_FILE = PROJECT_ROOT / "data" / "raw" / "sipri" / "sipri_trade_register_2019_2024.csv"
 
-# Minimum expected columns (SIPRI Trade Register CSV format).
-# The actual column names may vary slightly across export versions.
-# We check for the presence of essential fields.
-# SIPRI CSV compatibility fix (2024 format) — substring patterns
+# Column names vary slightly between SIPRI export versions, so required
+# fields are matched as lowercase substrings. The patterns fit the 2024 export.
 REQUIRED_FIELDS_PATTERNS = [
     "recipient",
     "supplier",
@@ -60,11 +51,11 @@ def main():
         print(f"  8. Save as: {RAW_FILE}", file=sys.stderr)
         sys.exit(1)
 
-    # Read header and count rows
-    # SIPRI CSV encoding fix: file contains Latin-1 chars (e.g. Wärtsilä, Göteborg)
+    # The export is Latin-1, not UTF-8; names such as Wärtsilä and Göteborg
+    # fail to decode as UTF-8.
     with open(RAW_FILE, "r", encoding="latin-1", newline="") as f:
         reader = csv.reader(f)
-        # SIPRI CSV compatibility fix (2024 format): skip 11 metadata lines
+        # The 2024 export has 11 metadata lines before the header.
         for _ in range(11):
             next(reader)
         header = next(reader)
@@ -77,7 +68,6 @@ def main():
     print(f"  Header columns ({len(header)}): {header}")
     print(f"  Data rows: {row_count}")
 
-    # Check required fields
     missing = []
     for pattern in REQUIRED_FIELDS_PATTERNS:
         found = any(pattern in h for h in header_lower)

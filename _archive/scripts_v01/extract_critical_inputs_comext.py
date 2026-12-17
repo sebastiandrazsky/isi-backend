@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 5: Critical Inputs / Raw Materials Dependency
-Extract & Filter Script (local execution)
+"""ISI v0.1, Axis 5 (critical inputs): extract and filter local Comext bulk files.
 
-Reads the 3 annual .7z files already present in
-data/raw/comext_bulk/, extracts and filters to the 66-CN8
-material universe, and writes a consolidated CSV.
-
-This is the execution-only version — no download stage.
-
-Task: ISI-CRIT-EXTRACT
+Reads the three annual .7z files already in data/raw/comext_bulk/,
+filters them to the 66 CN8 material codes, and writes one consolidated
+CSV. There is no download stage; the archives must already be present.
 """
 
 import csv
@@ -43,7 +38,7 @@ ANNUAL_FILES = {
     2024: "full_v2_202452.7z",
 }
 
-# ── Column names in Comext v2 bulk .dat files ────────────────────
+# Column names in the Comext v2 bulk .dat files.
 COL_REPORTER = "REPORTER"
 COL_PARTNER = "PARTNER"
 COL_PRODUCT = "PRODUCT_NC"
@@ -58,7 +53,7 @@ REQUIRED_COLS = [COL_REPORTER, COL_PARTNER, COL_PRODUCT,
 OUTPUT_COLS = ["DECLARANT_ISO", "PARTNER_ISO", "PRODUCT_NC",
                "FLOW", "PERIOD", "VALUE_IN_EUROS"]
 
-# ── EU-27 reporters (Comext uses GR for Greece) ──────────────────
+# EU-27 reporters as coded in Comext, which uses GR for Greece.
 EU27 = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
     "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IT",
@@ -98,7 +93,6 @@ def extract_and_filter(archive: Path, cn8: frozenset, year: int) -> list:
     year_dir = EXTRACT_DIR / str(year)
     year_dir.mkdir(parents=True, exist_ok=True)
 
-    # ── Check if already extracted ───────────────────────────
     existing_dats = list(year_dir.glob("*.dat")) + list(year_dir.glob("*.csv"))
     if existing_dats:
         dat_path = existing_dats[0]
@@ -121,12 +115,10 @@ def extract_and_filter(archive: Path, cn8: frozenset, year: int) -> list:
               f"({dat_path.stat().st_size / (1024**2):.0f} MB) "
               f"in {dt:.0f}s")
 
-    # ── Detect separator ─────────────────────────────────────
     with open(dat_path, "r", encoding="utf-8") as f:
         hdr = f.readline()
     sep = "\t" if "\t" in hdr else (";" if ";" in hdr else ",")
 
-    # ── Stream filter ────────────────────────────────────────
     print(f"  Filtering: {dat_path.name} (year={year}, sep={repr(sep)})",
           flush=True)
     t1 = time.time()
@@ -145,7 +137,6 @@ def extract_and_filter(archive: Path, cn8: frozenset, year: int) -> list:
     with open(dat_path, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f, delimiter=sep)
 
-        # ── Validate columns ─────────────────────────────────
         missing = [c for c in REQUIRED_COLS if c not in reader.fieldnames]
         if missing:
             print(f"FATAL: missing columns: {missing}", file=sys.stderr)
@@ -159,35 +150,31 @@ def extract_and_filter(archive: Path, cn8: frozenset, year: int) -> list:
                 print(f"    ... {total:>10,} scanned, {kept:>8,} kept",
                       flush=True)
 
-            # Flow: imports only (1)
+            # FLOW 1 means imports.
             if row[COL_FLOW].strip() != "1":
                 d_flow += 1
                 continue
 
-            # Stat procedure: normal only (1)
+            # STAT_PROCEDURE 1 means normal procedure.
             if row[COL_STAT_PROC].strip() != "1":
                 d_proc += 1
                 continue
 
-            # Reporter: EU-27
             reporter = row[COL_REPORTER].strip()
             if reporter not in EU27:
                 d_geo += 1
                 continue
 
-            # Product: 66 CN8 codes
             product = row[COL_PRODUCT].strip()
             if product not in cn8:
                 d_prod += 1
                 continue
 
-            # Partner: drop Q-prefix confidential
             partner = row[COL_PARTNER].strip()
             if partner in DROP_PARTNERS:
                 d_partner += 1
                 continue
 
-            # Value
             val_s = row[COL_VALUE].strip()
             if val_s in ("", ":", "c"):
                 val_s = "0"
@@ -202,7 +189,6 @@ def extract_and_filter(archive: Path, cn8: frozenset, year: int) -> list:
             if val == 0:
                 zeros += 1
 
-            # ── Remap and emit ───────────────────────────────
             period_raw = row[COL_PERIOD].strip()
             rows.append({
                 "DECLARANT_ISO": GEO_REMAP.get(reporter, reporter),
@@ -232,7 +218,6 @@ def main():
     print(f"Mapping: {len(cn8)} CN8 codes loaded")
     print()
 
-    # ── Verify archives exist ────────────────────────────────
     for year, fname in sorted(ANNUAL_FILES.items()):
         p = BULK_DIR / fname
         if not p.exists():
@@ -241,7 +226,6 @@ def main():
         print(f"  {fname}: {p.stat().st_size / (1024**2):.1f} MB")
     print()
 
-    # ── Extract & Filter each year ───────────────────────────
     EXTRACT_DIR.mkdir(parents=True, exist_ok=True)
     all_rows = []
 
@@ -251,7 +235,6 @@ def main():
         all_rows.extend(rows)
         print()
 
-    # ── Write output ─────────────────────────────────────────
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(OUTPUT_FILE, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=OUTPUT_COLS)
@@ -260,7 +243,6 @@ def main():
 
     h = sha256(OUTPUT_FILE)
 
-    # ── Summary ──────────────────────────────────────────────
     reporters = set()
     partners = set()
     products = set()

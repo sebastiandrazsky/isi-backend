@@ -1,6 +1,4 @@
-"""
-tests/test_epistemic_hierarchy.py — Tests for Epistemic Hierarchy Model (Section 1)
-"""
+"""Tests for the epistemic hierarchy model."""
 
 from __future__ import annotations
 
@@ -22,8 +20,6 @@ from backend.epistemic_hierarchy import (
 
 
 class TestEpistemicLevel(unittest.TestCase):
-    """Epistemic levels must be formally defined and ordered."""
-
     def test_all_levels_defined(self):
         expected = {
             "EXTERNAL_AUTHORITY",
@@ -52,8 +48,6 @@ class TestEpistemicLevel(unittest.TestCase):
 
 
 class TestEpistemicAuthority(unittest.TestCase):
-    """Authority ranking function must be consistent."""
-
     def test_external_authority_highest(self):
         self.assertEqual(epistemic_authority(EpistemicLevel.EXTERNAL_AUTHORITY), 0)
 
@@ -74,8 +68,6 @@ class TestEpistemicAuthority(unittest.TestCase):
 
 
 class TestOutranks(unittest.TestCase):
-    """outranks() must correctly compare epistemic levels."""
-
     def test_external_outranks_internal(self):
         self.assertTrue(outranks(
             EpistemicLevel.EXTERNAL_AUTHORITY,
@@ -114,8 +106,6 @@ class TestOutranks(unittest.TestCase):
 
 
 class TestEpistemicClaim(unittest.TestCase):
-    """EpistemicClaim must validate inputs and be frozen."""
-
     def test_valid_claim(self):
         claim = EpistemicClaim(
             field="governance_tier",
@@ -163,8 +153,6 @@ class TestEpistemicClaim(unittest.TestCase):
 
 
 class TestBuildClaim(unittest.TestCase):
-    """build_claim factory must produce valid claims."""
-
     def test_basic_claim(self):
         claim = build_claim(
             field="axis_1_score",
@@ -274,8 +262,6 @@ class TestResolveConflict(unittest.TestCase):
 
 
 class TestGetHierarchy(unittest.TestCase):
-    """get_hierarchy must return the full hierarchy for documentation."""
-
     def test_returns_list(self):
         h = get_hierarchy()
         self.assertIsInstance(h, list)

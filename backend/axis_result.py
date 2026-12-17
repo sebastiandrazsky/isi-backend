@@ -1,22 +1,11 @@
 """
-backend.axis_result — Structured axis and composite result types for ISI.
+Axis-level and composite ISI result types.
 
-This module defines the canonical output schema for axis-level and
-composite-level ISI results, as specified in the constraint specification
-(Sections 9.1, 9.2, 9.3).
-
-Every axis computation in the v1.1+ pipeline MUST produce an AxisResult.
-Every composite computation MUST produce a CompositeResult.
-
-Validation is strict and fail-fast. Malformed results raise ValueError
-immediately — no silent degradation.
-
-Design contract:
-    - AxisResult and CompositeResult are immutable after creation.
-    - validate_axis_result() and validate_composite_result() are the ONLY
-      validation functions for these types.
-    - to_dict() produces JSON-serializable output in canonical form.
-    - No optional fields silently omitted — all fields present, null if absent.
+The schema follows sections 9.1 to 9.3 of docs/ISI_CONSTRAINT_SPECIFICATION.md.
+Every v1.1+ axis computation produces an AxisResult and every composite a
+CompositeResult. Both are immutable. Validation raises ValueError on the
+first violation, and to_dict() emits every field, using null when a value
+is missing.
 """
 
 from __future__ import annotations
@@ -40,21 +29,15 @@ from backend.severity import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Axis-level interpretation constraints (populated from AXIS_REGISTRY)
-# ---------------------------------------------------------------------------
-# Every axis output MUST carry these constraints so consumers cannot
-# misinterpret the score. This is NOT optional metadata — it is a
-# contractual obligation of the output schema.
-
 def _get_axis_constraints(axis_slug: str) -> dict[str, Any]:
-    """Retrieve axis-level interpretation constraints from AXIS_REGISTRY.
+    """Look up an axis's interpretation constraints in AXIS_REGISTRY.
 
-    Returns a dict with value_type, value_label, scope, exclusions,
-    interpretation_note, confidence_baseline, and window_semantics.
-
-    If the axis is not found in the registry, returns a minimal dict
-    with explicit "UNKNOWN" markers (never silently omit).
+    Every axis output carries these so consumers cannot misread the score.
+    Returns value_type, value_label, scope, exclusions, interpretation_note,
+    confidence_baseline, window_type, window_semantics and
+    temporal_sensitivity. If the axis is missing or the registry cannot be
+    imported, the fields hold explicit "UNKNOWN" placeholders instead of
+    being omitted.
     """
     try:
         from pipeline.config import AXIS_REGISTRY
@@ -85,11 +68,7 @@ def _get_axis_constraints(axis_slug: str) -> dict[str, Any]:
         "temporal_sensitivity": "unknown",
     }
 
-# ---------------------------------------------------------------------------
-# Enums (string-based for JSON compatibility)
-# ---------------------------------------------------------------------------
-
-# Basis: how the axis score was computed
+# Basis: which channels (A, B) fed the axis score
 VALID_BASIS = frozenset({"BOTH", "A_ONLY", "B_ONLY", "INVALID"})
 
 # Validity: structural quality of the axis result
@@ -98,7 +77,7 @@ VALID_VALIDITY = frozenset({"VALID", "A_ONLY", "DEGRADED", "INVALID"})
 # Confidence: composite-level quality assessment
 VALID_CONFIDENCE = frozenset({"FULL", "REDUCED", "LOW_CONFIDENCE"})
 
-# Warning codes (non-exhaustive — new codes may be added)
+# Warning codes. Not exhaustive; other codes may appear.
 KNOWN_WARNING_CODES = frozenset({
     "W-PRODUCER-INVERSION",
     "W-HS6-GRANULARITY",
@@ -108,7 +87,6 @@ KNOWN_WARNING_CODES = frozenset({
     "D-5",  # zero bilateral suppliers (defense)
 })
 
-# Axis slugs
 AXIS_SLUGS = (
     "financial",
     "energy",
@@ -128,16 +106,9 @@ AXIS_ID_TO_SLUG: dict[int, str] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# AxisResult
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class AxisResult:
-    """Structured result for a single axis computation for a single country.
-
-    All fields correspond to constraint specification Section 9.1.
-    """
+    """One country's result on one axis. Fields follow spec section 9.1."""
     country: str
     axis_id: int
     axis_slug: str
@@ -146,27 +117,22 @@ class AxisResult:
     validity: str
     coverage: float | None  # [0.0, 1.0] or None if full coverage
     source: str
-    warnings: tuple[str, ...]  # immutable sequence
+    warnings: tuple[str, ...]
     channel_a_concentration: float | None
     channel_b_concentration: float | None
 
     def to_dict(self) -> dict[str, Any]:
-        """Canonical JSON-serializable representation.
+        """Return the canonical JSON-serializable form.
 
-        Includes `data_quality_flags` — a machine-readable list of every
-        structural weakness in this result. Consumers MUST NOT ignore this
-        field. If it is non-empty, the score is NOT directly comparable
-        to scores produced under different conditions.
-
-        Includes `degradation_severity` — a float quantifying the total
-        severity of all data quality issues on this axis. 0.0 = clean.
-        Higher values indicate greater interpretive compromise.
-
-        Includes `axis_constraints` — mandatory interpretability metadata
-        specifying value_type, scope, exclusions, and interpretation notes.
-        Consumers MUST read axis_constraints before using the score.
-        A defense score measured in TIV is NOT comparable to a trade score
-        measured in USD — the axis_constraints make this explicit.
+        Adds derived fields:
+        - data_quality_flags: every structural weakness in this result. If
+          non-empty, the score is not directly comparable to scores
+          produced under other conditions.
+        - degradation_severity: total severity of those issues; 0.0 is clean.
+        - data_severity: the same, excluding structural flags.
+        - axis_constraints: value type, scope, exclusions and interpretation
+          notes. Read these before using the score: a defense score in TIV
+          is not comparable to a trade score in USD.
         """
         flags = _build_quality_flags(self)
         severity = compute_axis_severity(flags)
@@ -192,13 +158,10 @@ class AxisResult:
 
 
 def _build_quality_flags(r: "AxisResult") -> list[str]:
-    """Derive machine-readable data quality flags from an AxisResult.
+    """Derive data quality flags from an AxisResult.
 
-    These flags make every structural weakness explicit in the serialized
-    output. A consumer receiving a non-empty list MUST treat the score
-    as non-comparable to unflagged scores without adjustment.
-
-    Flags are deterministic: same AxisResult → same flags.
+    A non-empty list means the score is not comparable to unflagged scores
+    without adjustment. The same input always gives the same flags.
     """
     flags: list[str] = []
 
@@ -206,33 +169,26 @@ def _build_quality_flags(r: "AxisResult") -> list[str]:
         flags.append("INVALID_AXIS")
         return flags  # No further flags meaningful
 
-    # --- Channel degradation ---
     if r.basis == "A_ONLY":
         flags.append("SINGLE_CHANNEL_A")
     elif r.basis == "B_ONLY":
         flags.append("SINGLE_CHANNEL_B")
 
-    # --- Granularity warnings ---
     if any("W-HS6-GRANULARITY" in w for w in r.warnings):
         flags.append("REDUCED_PRODUCT_GRANULARITY")
 
-    # --- Producer inversion ---
     if any("W-PRODUCER-INVERSION" in w for w in r.warnings):
         flags.append("PRODUCER_INVERSION")
 
-    # --- Sanctions distortion ---
     if any("W-SANCTIONS-DISTORTION" in w for w in r.warnings):
         flags.append("SANCTIONS_DISTORTION")
 
-    # --- CPIS absence ---
     if any("F-CPIS-ABSENT" in w for w in r.warnings):
         flags.append("CPIS_NON_PARTICIPANT")
 
-    # --- Zero-supplier structural zero (defense) ---
     if any("D-5" in w for w in r.warnings):
         flags.append("ZERO_BILATERAL_SUPPLIERS")
 
-    # --- Temporal mismatch ---
     if any("W-TEMPORAL-MIX" in w for w in r.warnings):
         flags.append("TEMPORAL_MISMATCH")
 
@@ -275,28 +231,24 @@ def validate_axis_result(r: AxisResult) -> None:
             f"slug mismatch '{r.axis_slug}' != expected '{AXIS_ID_TO_SLUG[r.axis_id]}'"
         )
 
-    # INVALID basis → score must be None
     if r.basis == "INVALID" and r.score is not None:
         raise ValueError(
             f"AxisResult({r.country}, axis {r.axis_id}): "
             f"basis=INVALID but score is not None ({r.score})"
         )
 
-    # INVALID validity → score must be None
     if r.validity == "INVALID" and r.score is not None:
         raise ValueError(
             f"AxisResult({r.country}, axis {r.axis_id}): "
             f"validity=INVALID but score is not None ({r.score})"
         )
 
-    # Non-INVALID → score must be present
     if r.basis != "INVALID" and r.validity != "INVALID" and r.score is None:
         raise ValueError(
             f"AxisResult({r.country}, axis {r.axis_id}): "
             f"basis={r.basis}, validity={r.validity} but score is None"
         )
 
-    # Numeric field validation
     for name, val in [
         ("score", r.score),
         ("channel_a_concentration", r.channel_a_concentration),
@@ -342,16 +294,9 @@ def make_invalid_axis(
     )
 
 
-# ---------------------------------------------------------------------------
-# CompositeResult
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True)
 class CompositeResult:
-    """Structured result for a country's ISI composite score.
-
-    All fields correspond to constraint specification Section 9.2.
-    """
+    """A country's ISI composite result. Fields follow spec section 9.2."""
     country: str
     country_name: str
     isi_composite: float | None
@@ -365,36 +310,30 @@ class CompositeResult:
     axis_results: tuple[AxisResult, ...]  # all 6 axis results
 
     def to_dict(self) -> dict[str, Any]:
-        """Canonical JSON-serializable representation.
+        """Return the canonical JSON-serializable form.
 
-        Includes:
-        - `comparability_tier` (legacy) and `structural_degradation_profile`
-        - `composite_raw` — current unweighted arithmetic mean
-        - `composite_adjusted` — degradation-aware weighted composite
-          (NULL for TIER_4 — NON-NEGOTIABLE)
-        - `exclude_from_rankings` — True for TIER_4 countries
-        - `ranking_partition` — FULLY_COMPARABLE / LIMITED / NON_COMPARABLE
-        - `severity_analysis` — per-axis and total severity metrics
-        - `strict_comparability_tier` — TIER_1/2/3/4 from severity model
-        - `stability_analysis` — leave-one-out sensitivity metrics
-        - `interpretation_flags` / `interpretation_summary` — mandatory
-          human-readable interpretation with explicit warning language
+        Adds derived fields:
+        - comparability_tier (legacy) and structural_degradation_profile
+        - composite_raw: the unweighted arithmetic mean
+        - composite_adjusted: degradation-weighted composite
+        - exclude_from_rankings: true for TIER_4 countries
+        - ranking_partition: FULLY_COMPARABLE, LIMITED or NON_COMPARABLE
+        - severity_analysis: per-axis and total severity
+        - strict_comparability_tier: TIER_1 to TIER_4 from the severity model
+        - structural_class: IMPORTER, BALANCED or PRODUCER
+        - stability_analysis: leave-one-out sensitivity
+        - interpretation_flags and interpretation_summary: human-readable
+          interpretation with explicit warnings
 
-        TIER_4 NULLIFICATION INVARIANT:
-            IF strict_comparability_tier == TIER_4:
-                composite_adjusted = NULL
-                exclude_from_rankings = TRUE
-            This is NON-NEGOTIABLE and CANNOT be overridden.
-
-        No composite output can appear "clean" when the underlying
-        axis data quality is asymmetric or degraded.
+        Invariant: a TIER_4 country always has composite_adjusted = null and
+        exclude_from_rankings = true. Raises ValueError if the result fails
+        enforce_output_integrity.
         """
-        # Legacy comparability (kept for backward compatibility)
+        # Legacy tier, kept for backward compatibility.
         legacy_tier, profile = _compute_comparability(
             self.axis_results, self.axes_included
         )
 
-        # Per-axis severity + country severity
         axis_dicts = [ar.to_dict() for ar in self.axis_results]
         axis_severities: list[tuple[int, str, float]] = []
         included_axis_scores: list[tuple[float, float]] = []
@@ -405,10 +344,8 @@ class CompositeResult:
                 sev = ad["degradation_severity"]
                 axis_severities.append((ad["axis_id"], ad["axis_slug"], sev))
                 if ad["score"] is not None:
-                    # Use data_severity (not total severity) for aggregation
-                    # weights. Structural severity affects comparability
-                    # assessment but NOT the quality weight function.
-                    # MODEL B: Structural → HARD CONSTRAINTS, not weights.
+                    # Weight by data_severity, not total severity. Structural
+                    # issues constrain comparability but do not set weights.
                     data_sev = ad["data_severity"]
                     included_axis_scores.append((ad["score"], data_sev))
                     included_axes_for_stability.append(
@@ -418,28 +355,20 @@ class CompositeResult:
         country_sev = compute_country_severity(axis_severities)
         total_severity = country_sev["total_severity"]
 
-        # Strict comparability tier (severity-driven)
         strict_tier = assign_comparability_tier(total_severity)
 
-        # Ranking partition (tier-segregated)
         ranking_partition = assign_ranking_partition(strict_tier)
 
-        # TIER_4 NULLIFICATION — NON-NEGOTIABLE
-        # If strict_tier == TIER_4: composite_adjusted = NULL,
-        # exclude_from_rankings = TRUE. No exceptions. No overrides.
+        # TIER_4 countries get no adjusted composite and no ranking.
         exclude_from_rankings = (strict_tier == "TIER_4")
 
-        # Degradation-adjusted composite (only if raw composite is eligible
-        # AND country is NOT TIER_4)
         if self.isi_composite is not None and not exclude_from_rankings:
             composite_adjusted = compute_adjusted_composite(included_axis_scores)
         else:
             composite_adjusted = None
 
-        # Stability analysis (leave-one-out)
         stability = compute_stability_analysis(included_axes_for_stability)
 
-        # Interpretation engine
         interpretation = build_interpretation(
             total_severity=total_severity,
             comparability_tier=strict_tier,
@@ -449,7 +378,6 @@ class CompositeResult:
             warnings=list(self.warnings),
         )
 
-        # Structural class (IMPORTER / BALANCED / PRODUCER)
         structural_class_info = classify_structural_class(
             self.country, axis_dicts,
         )
@@ -480,7 +408,6 @@ class CompositeResult:
             "axes": axis_dicts,
         }
 
-        # OUTPUT INTEGRITY ENFORCEMENT — hard-fail on violations
         violations = enforce_output_integrity(result)
         if violations:
             raise ValueError(
@@ -495,15 +422,16 @@ def _compute_comparability(
     axis_results: tuple["AxisResult", ...],
     axes_included: int,
 ) -> tuple[str, dict[str, Any]]:
-    """Derive comparability tier and degradation profile from axis results.
+    """Derive the legacy comparability tier and a degradation profile.
 
     Tiers:
-        FULL_COMPARABILITY  — 6 axes, all VALID, all BOTH basis, no granularity warnings
-        HIGH_COMPARABILITY  — 5-6 axes, mostly VALID, minor degradation
-        LIMITED_COMPARABILITY — 4+ axes but significant degradation (A_ONLY, mixed sources)
-        NOT_COMPARABLE      — fewer than 4 axes or severe structural issues
+        FULL_COMPARABILITY: 6 axes, all VALID with BOTH channels, no
+            granularity warnings
+        HIGH_COMPARABILITY: 5 or more axes, at most one A_ONLY, none DEGRADED
+        LIMITED_COMPARABILITY: 4 or more axes that miss the bars above
+        NOT_COMPARABLE: fewer than 4 axes
 
-    The profile dict gives machine-readable counts of each degradation type.
+    The profile counts each degradation type.
     """
     n_valid_both = 0
     n_a_only = 0
@@ -549,7 +477,6 @@ def _compute_comparability(
         "source_heterogeneous": len(unique_sources) > 1,
     }
 
-    # Determine tier
     if axes_included < 4:
         tier = "NOT_COMPARABLE"
     elif (
@@ -591,7 +518,6 @@ def validate_composite_result(r: CompositeResult) -> None:
                 f"{r.isi_composite}"
             )
 
-    # axes_included + len(axes_excluded) must equal total axis count
     total = r.axes_included + len(r.axes_excluded)
     if total != 6:
         raise ValueError(
@@ -600,22 +526,17 @@ def validate_composite_result(r: CompositeResult) -> None:
             f"({len(r.axes_excluded)}) != 6"
         )
 
-    # If composite is None, axes_included must be < 4
-    # (or there's an internal logic error)
     if r.isi_composite is None and r.axes_included >= 4:
         raise ValueError(
             f"CompositeResult({r.country}): composite is None but "
             f"axes_included={r.axes_included} >= 4"
         )
 
-    # Validate all axis results
     for ar in r.axis_results:
         validate_axis_result(ar)
 
-    # --- Phase 8: Validation hardening for new mandatory fields ---
     d = r.to_dict()
 
-    # severity_analysis must be present and non-empty
     if "severity_analysis" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing severity_analysis"
@@ -626,25 +547,22 @@ def validate_composite_result(r: CompositeResult) -> None:
             f"CompositeResult({r.country}): severity_analysis missing total_severity"
         )
 
-    # strict_comparability_tier must be present
     if "strict_comparability_tier" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing strict_comparability_tier"
         )
 
-    # composite_adjusted must be present (may be None for TIER_4 or ineligible)
+    # The value may be None (TIER_4 or ineligible); the key must exist.
     if "composite_adjusted" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing composite_adjusted"
         )
 
-    # stability_analysis must be present
     if "stability_analysis" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing stability_analysis"
         )
 
-    # interpretation_flags and interpretation_summary must be present
     if "interpretation_flags" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing interpretation_flags"
@@ -654,7 +572,6 @@ def validate_composite_result(r: CompositeResult) -> None:
             f"CompositeResult({r.country}): missing interpretation_summary"
         )
 
-    # TIER_4 nullification invariant — hard enforcement
     if d["strict_comparability_tier"] == "TIER_4":
         if d.get("composite_adjusted") is not None:
             raise ValueError(
@@ -667,7 +584,6 @@ def validate_composite_result(r: CompositeResult) -> None:
                 f"is not TRUE — violates ranking exclusion invariant"
             )
 
-    # exclude_from_rankings and ranking_partition must be present
     if "exclude_from_rankings" not in d:
         raise ValueError(
             f"CompositeResult({r.country}): missing exclude_from_rankings"
@@ -677,8 +593,6 @@ def validate_composite_result(r: CompositeResult) -> None:
             f"CompositeResult({r.country}): missing ranking_partition"
         )
 
-    # Severity must be consistent with flags:
-    # If any axis has data_quality_flags but severity is missing, fail.
     for ad in d.get("axes", []):
         if ad.get("data_quality_flags") and "degradation_severity" not in ad:
             raise ValueError(
@@ -687,10 +601,6 @@ def validate_composite_result(r: CompositeResult) -> None:
             )
 
 
-# ---------------------------------------------------------------------------
-# Composite computation (v1.1 path)
-# ---------------------------------------------------------------------------
-
 def compute_composite_v11(
     axis_results: list[AxisResult],
     country: str,
@@ -698,16 +608,12 @@ def compute_composite_v11(
     scope_id: str,
     methodology_version: str,
 ) -> CompositeResult:
-    """Compute ISI composite for v1.1 methodology.
+    """Compute a country's ISI composite under the v1.1 methodology.
 
-    Implements constraint specification Sections 5.3, 5.4, 8.3, 9.2, 9.3.
-
-    Rules:
-    - INVALID axes are excluded from composite.
-    - VALID, A_ONLY, DEGRADED axes are included.
-    - Composite = arithmetic mean of included axis scores.
-    - If < 4 computable axes → composite is None.
-    - Confidence assigned per Section 9.3.
+    Implements sections 5.3, 5.4, 8.3, 9.2 and 9.3 of the constraint spec.
+    INVALID axes are excluded; VALID, A_ONLY and DEGRADED axes are included.
+    The composite is the arithmetic mean of included axis scores, or None
+    when fewer than 4 axes are computable.
     """
     from backend.methodology import classify
 
@@ -741,19 +647,15 @@ def compute_composite_v11(
             if ar.basis in ("A_ONLY", "B_ONLY"):
                 n_a_only += 1
 
-        # Collect warnings
         all_warnings.extend(ar.warnings)
 
-    # Source heterogeneity: if included axes use >2 distinct data sources,
-    # the composite mixes incompatible provenance → flag it.
+    # With three or more sources the composite mixes incompatible provenance.
     if len(included_sources) > 2:
         all_warnings.append(
             f"W-SOURCE-HETEROGENEITY: composite merges {len(included_sources)} "
             f"distinct data sources — cross-country comparability is limited"
         )
 
-    # Channel degradation: if >50% of included axes are single-channel,
-    # the composite structurally lacks the dual-channel robustness.
     if included and n_a_only > len(included) / 2:
         all_warnings.append(
             f"W-CHANNEL-DEGRADATION: {n_a_only}/{len(included)} included axes "
@@ -774,9 +676,9 @@ def compute_composite_v11(
         composite = round(raw, ROUND_PRECISION)
         classification = classify(composite, methodology_version)
 
-        # Confidence: constraint spec Section 9.3 (hardened)
-        # FULL requires: all 6 axes computable, none DEGRADED, none single-channel
-        # A_ONLY axes are structurally incomplete — they MUST reduce confidence.
+        # Confidence: stricter than spec section 9.3, which lets A_ONLY axes
+        # count toward FULL. Single-channel axes are structurally incomplete,
+        # so here they reduce confidence like DEGRADED axes.
         n_structurally_weak = n_degraded + n_a_only
         if n_structurally_weak == 0 and n_computable == 6:
             confidence = "FULL"

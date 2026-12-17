@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Script 5: Cross-Channel Aggregation
+"""ISI v0.1 Axis 6 (logistics / freight dependency): cross-channel aggregation.
 
 Combines Channel A (mode concentration) and Channel B (partner
 concentration per mode) into the final Axis 6 score.
@@ -34,23 +33,17 @@ Where:
   C_i(B) = concentration from Channel B (partner HHI)
   W_i(B) = total_tonnes from Channel B volumes ({road,rail,maritime} ONLY)
 
-STRUCTURAL ASYMMETRY (documented and intentional):
-  W_i(A) includes IWW tonnage (from tran_hv_frmod / parser).
-  W_i(B) excludes IWW (no bilateral partner data — §6.3).
-  Therefore W_i(A) ≠ W_i(B) by construction for countries
-  with non-zero IWW freight. This is NOT a bug. The cross-
-  channel formula is a volume-weighted average where each
-  channel contributes proportionally to its own freight base.
-  Countries with large IWW shares (NL, DE, BE) will have
-  W_A > W_B, giving Channel A slightly more weight.
+W_i(A) includes inland waterway (IWW) tonnage and W_i(B) does not,
+because there is no bilateral partner data for IWW (§6.3). Countries
+with large IWW shares (NL, DE, BE) therefore have W_A > W_B, which
+gives Channel A slightly more weight. This is intended: each channel
+is weighted by its own freight base.
 
 Edge cases:
   W_A > 0, W_B > 0 → full formula        (BOTH)
   W_A > 0, W_B == 0 → Axis6 = C_A        (A_ONLY)
   W_A == 0, W_B > 0 → Axis6 = C_B        (B_ONLY)
   W_A == 0, W_B == 0 → HARD FAIL
-
-Task: ISI-LOGISTICS-AGGREGATE
 """
 
 import csv
@@ -135,7 +128,6 @@ def main():
     print("=" * 68)
     print()
 
-    # ── 1. Load inputs ───────────────────────────────────────
     for fp in [CA_FILE, CB_CONC_FILE, CB_VOL_FILE]:
         if not fp.exists():
             print(f"FATAL: input not found: {fp}", file=sys.stderr)
@@ -150,12 +142,10 @@ def main():
           f"{len(cb_vol)} volumes loaded")
     print()
 
-    # ── 2. Verify EU-27 coverage ─────────────────────────────
     ca_reporters = frozenset(ca.keys())
     cb_conc_reporters = frozenset(cb_conc.keys())
     cb_vol_reporters = frozenset(cb_vol.keys())
 
-    # Check all three files have exactly EU-27
     for label, reporters in [("Channel A", ca_reporters),
                              ("Channel B conc", cb_conc_reporters),
                              ("Channel B vol", cb_vol_reporters)]:
@@ -177,7 +167,6 @@ def main():
     print("  All inputs have exactly 27 EU-27 reporters: PASS")
     print()
 
-    # ── 3. Compute Axis 6 scores ─────────────────────────────
     results = []
 
     for reporter in sorted(EU27):
@@ -188,7 +177,6 @@ def main():
         c_b = cb_conc[reporter]
         w_b = cb_vol[reporter]            # Bilateral tonnes excl. IWW
 
-        # Validate individual channel values
         for label, val in [("C_A", c_a), ("C_B", c_b)]:
             if math.isnan(val) or math.isinf(val):
                 print(f"FATAL: {label} is NaN/inf for {reporter}",
@@ -209,8 +197,7 @@ def main():
                       f"{val}", file=sys.stderr)
                 sys.exit(1)
 
-        # Aggregation formula with edge-case handling
-        # W_A includes IWW; W_B excludes IWW — asymmetry is by design
+        # W_A includes IWW and W_B does not; the asymmetry is intended.
         has_a = w_a > 0.0
         has_b = w_b > 0.0
 
@@ -228,7 +215,6 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
 
-        # Validate final score
         if math.isnan(score) or math.isinf(score):
             print(f"FATAL: Axis 6 score is NaN/inf for {reporter}",
                   file=sys.stderr)
@@ -250,7 +236,6 @@ def main():
             "aggregation_case": case,
         })
 
-    # ── 4. Write output ──────────────────────────────────────
     PROC_DIR.mkdir(parents=True, exist_ok=True)
 
     with open(OUT_FILE, "w", encoding="utf-8", newline="") as f:
@@ -273,13 +258,11 @@ def main():
                 "aggregation_case": r["aggregation_case"],
             })
 
-    # ── 5. Validation ────────────────────────────────────────
     print("-" * 68)
     print("VALIDATION")
     print("-" * 68)
     print()
 
-    # A. Row count
     if len(results) != 27:
         print(f"FATAL: expected 27 output rows, got {len(results)}",
               file=sys.stderr)
@@ -287,7 +270,6 @@ def main():
     print(f"A. Row count: {len(results)} (expected 27) — PASS")
     print()
 
-    # B. Aggregation case distribution
     case_counts = {"BOTH": 0, "A_ONLY": 0, "B_ONLY": 0}
     for r in results:
         case_counts[r["aggregation_case"]] += 1
@@ -297,7 +279,6 @@ def main():
     print(f"   B_ONLY: {case_counts['B_ONLY']}")
     print()
 
-    # C. Score bounds
     scores = [r["axis6_logistics_score"] for r in results]
     score_min = min(scores)
     score_max = max(scores)
@@ -317,10 +298,8 @@ def main():
     print(f"   All scores in [0, 1]: PASS")
     print()
 
-    # D. Flags
     print("D. Flags")
 
-    # IWW-heavy: W_B / W_A < 0.5
     iww_heavy = [(r["reporter"],
                   r["weight_b_tonnes"] / r["weight_a_tonnes"])
                  for r in results
@@ -333,7 +312,6 @@ def main():
     else:
         print("   IWW-heavy (W_B / W_A < 0.5): none")
 
-    # High concentration: Axis6 >= 0.4
     high_conc = [(r["reporter"], r["axis6_logistics_score"])
                  for r in results
                  if r["axis6_logistics_score"] >= 0.4]
@@ -345,7 +323,6 @@ def main():
         print("   High concentration (Axis6 >= 0.4): none")
     print()
 
-    # ── 6. Ranked table (descending by Axis 6 score) ─────────
     print("-" * 68)
     print(f"  {'#':>3s} {'Reporter':<8s} {'Axis6':>10s} "
           f"{'Ch.A':>10s} {'Ch.B':>10s} "
@@ -368,7 +345,6 @@ def main():
 
     print()
 
-    # ── 7. Final verdict ─────────────────────────────────────
     print("=" * 68)
     print("Axis 6 — Logistics / Freight Dependency: PASS")
     print("=" * 68)

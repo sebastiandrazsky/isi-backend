@@ -1,36 +1,15 @@
-"""
-pipeline.ingest.bis_lbs — BIS Locational Banking Statistics ingestion.
+"""BIS Locational Banking Statistics ingestion for the financial axis.
 
-Input:
-    data/raw/finance/bis_lbs_2024_raw.csv
-    Pre-filtered SDMX-format CSV with fields:
-        FREQ, L_MEASURE, L_POSITION, L_INSTR, L_DENOM, L_CURR_TYPE,
-        L_PARENT_CTY, L_REP_BANK_TYPE, L_CP_SECTOR, L_POS_TYPE,
-        L_REP_CTY, L_CP_COUNTRY, TIME_PERIOD, OBS_VALUE
+Input: data/raw/finance/bis_lbs_2024_raw.csv, an SDMX CSV already filtered
+to the values in EXPECTED_FILTERS.
 
-Schema (BIS SDMX fields):
-    L_REP_CTY     = reporting (creditor) country, ISO-2
-    L_CP_COUNTRY  = counterparty (debtor) country, ISO-2
-    OBS_VALUE     = claims value in USD millions
+    L_REP_CTY     reporting (creditor) country, ISO-2
+    L_CP_COUNTRY  counterparty (debtor) country, ISO-2
+    OBS_VALUE     claims in USD millions
 
-Perspective (ISI methodology Section 6):
-    For ISI: reporter_i = debtor country (the one whose dependency we measure)
-                          = L_CP_COUNTRY
-             partner_j  = creditor country
-                          = L_REP_CTY
-
-    This is the INWARD perspective: for each ISI reporter, we want
-    "who holds claims ON this country?" → creditor countries are the partners.
-
-Output:
-    BilateralDataset per reporter with axis="financial", source="bis_lbs"
-
-Integrity checks:
-    - Verifies SDMX pre-filter values on every row
-    - Rejects aggregate/non-country codes
-    - Rejects self-pairs
-    - Zero/negative values dropped
-    - Hard fail if zero rows survive
+The ISI takes the inward view (methodology Section 6): the reporter is the
+debtor (L_CP_COUNTRY) and its partners are the creditor countries
+(L_REP_CTY) that hold claims on it.
 """
 
 from __future__ import annotations
@@ -50,10 +29,6 @@ from pipeline.normalize import normalize_records, NormalizationAudit, is_aggrega
 from pipeline.status import IngestionStatus
 
 logger = logging.getLogger("pipeline.ingest.bis_lbs")
-
-# ---------------------------------------------------------------------------
-# BIS SDMX field names and expected pre-filter values
-# ---------------------------------------------------------------------------
 
 COL_FREQ = "FREQ"
 COL_MEASURE = "L_MEASURE"
@@ -79,12 +54,10 @@ EXPECTED_FILTERS = {
 
 
 def _is_country_code(code: str) -> bool:
-    """Return True if code looks like an ISO-2 country code."""
     return len(code) == 2 and code.isalpha()
 
 
 def _is_aggregate(code: str) -> bool:
-    """Check if a BIS code is an aggregate."""
     if code in BIS_TO_ISO2:
         return BIS_TO_ISO2[code] == "__AGGREGATE__"
     if is_aggregate_partner(code):
@@ -93,10 +66,6 @@ def _is_aggregate(code: str) -> bool:
         return True
     return False
 
-
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
 
 def ingest_bis_lbs(
     reporter_iso2: str,
@@ -114,8 +83,8 @@ def ingest_bis_lbs(
         (BilateralDataset or None, stats_dict)
         None if no valid data found for this reporter.
 
-    The BIS perspective is INWARD: we look for L_CP_COUNTRY == reporter_iso2
-    and collect all L_REP_CTY values as partners (creditors).
+    Uses the inward view: keeps rows where L_CP_COUNTRY == reporter_iso2
+    and treats each L_REP_CTY as a creditor partner.
     """
     if raw_path is None:
         raw_path = RAW_DIR / "finance" / "bis_lbs_2024_raw.csv"
@@ -146,17 +115,13 @@ def ingest_bis_lbs(
         logger.error("BIS LBS raw file not found: %s", raw_path)
         return None, stats
 
-    # Parse year from period (e.g., "2024-Q4" → 2024)
+    # period looks like "2024-Q4".
     try:
         year = int(period.split("-")[0])
     except (ValueError, IndexError):
         year = 2024
 
     logger.info("Ingesting BIS LBS for %s, period=%s", reporter_iso2, period)
-
-    # ---------------------------------------------------------------------------
-    # Phase 1: Streaming parse — extract raw bilateral records
-    # ---------------------------------------------------------------------------
 
     raw_records: list[BilateralRecord] = []
 
@@ -172,7 +137,6 @@ def ingest_bis_lbs(
         reader = csv.DictReader(f)
         fieldnames = reader.fieldnames or []
 
-        # Guard: verify required columns exist
         required_cols = {COL_REP_CTY, COL_CP_COUNTRY, COL_TIME_PERIOD, COL_OBS_VALUE}
         missing_cols = required_cols - set(fieldnames)
         if missing_cols:
@@ -187,7 +151,7 @@ def ingest_bis_lbs(
         for row in reader:
             stats["rows_read"] += 1
 
-            # Verify SDMX pre-filter values
+            # The file is pre-filtered, so a mismatch here is an integrity failure.
             integrity_ok = True
             for col, expected in EXPECTED_FILTERS.items():
                 if row.get(col, "").strip() != expected:
@@ -197,17 +161,14 @@ def ingest_bis_lbs(
                 stats["rows_integrity_fail"] += 1
                 continue
 
-            # Period filter
             row_period = row.get(COL_TIME_PERIOD, "").strip()
             if row_period != period:
                 stats["rows_period_mismatch"] += 1
                 continue
 
-            # Extract country codes
             rep_cty = row.get(COL_REP_CTY, "").strip()  # creditor
             cp_country = row.get(COL_CP_COUNTRY, "").strip()  # debtor
 
-            # Aggregate/invalid code check
             if _is_aggregate(rep_cty) or _is_aggregate(cp_country):
                 stats["rows_aggregate_excluded"] += 1
                 continue
@@ -216,18 +177,15 @@ def ingest_bis_lbs(
                 stats["rows_aggregate_excluded"] += 1
                 continue
 
-            # Self-pair check
             if rep_cty == cp_country:
                 stats["rows_self_pair"] += 1
                 continue
 
-            # ISI perspective: reporter = debtor = cp_country
-            # We only want rows where cp_country == our reporter
+            # The ISI reporter is the debtor, cp_country.
             if cp_country != reporter_iso2:
                 stats["rows_reporter_mismatch"] += 1
                 continue
 
-            # Value extraction
             raw_val = row.get(COL_OBS_VALUE, "").strip()
             if not raw_val:
                 stats["rows_missing_value"] += 1
@@ -251,8 +209,6 @@ def ingest_bis_lbs(
                 stats["rows_zero"] += 1
                 continue
 
-            # Create canonical record
-            # reporter = ISI reporter (debtor), partner = creditor
             raw_records.append(BilateralRecord(
                 reporter=cp_country,   # the debtor (ISI reporter)
                 partner=rep_cty,       # the creditor (ISI partner)
@@ -280,20 +236,12 @@ def ingest_bis_lbs(
         )
         return None, stats
 
-    # ---------------------------------------------------------------------------
-    # Phase 2: Normalize
-    # ---------------------------------------------------------------------------
-
     normalized, norm_audit = normalize_records(
         raw_records,
         source="bis_lbs",
         axis="financial",
         reporter_filter=reporter_iso2,
     )
-
-    # ---------------------------------------------------------------------------
-    # Phase 3: Build BilateralDataset
-    # ---------------------------------------------------------------------------
 
     dataset = BilateralDataset(
         reporter=reporter_iso2,
@@ -319,19 +267,14 @@ def ingest_bis_lbs(
     return dataset, stats
 
 
-# ---------------------------------------------------------------------------
-# Batch ingestion — all reporters from one raw file
-# ---------------------------------------------------------------------------
-
 def ingest_bis_lbs_all_reporters(
     raw_path: Path | None = None,
     period: str | None = None,
 ) -> dict[str, list[BilateralRecord]]:
-    """Parse ALL bilateral records from the BIS LBS raw file.
+    """Parse bilateral records for every reporter in one pass over the file.
 
-    Returns a dict: {counterparty_iso2: [BilateralRecord, ...]}
-    This is useful for batch processing where we want to avoid
-    reading the file once per reporter.
+    Returns {counterparty_iso2: [BilateralRecord, ...]}, keyed by the debtor
+    (the ISI reporter), so batch runs read the file only once.
     """
     if raw_path is None:
         raw_path = RAW_DIR / "finance" / "bis_lbs_2024_raw.csv"
@@ -354,7 +297,7 @@ def ingest_bis_lbs_all_reporters(
             reader = csv.DictReader(f)
 
             for row in reader:
-                # Quick integrity check
+                # Lighter than ingest_bis_lbs: only FREQ and period are checked.
                 if row.get(COL_FREQ, "").strip() != "Q":
                     continue
                 if row.get(COL_TIME_PERIOD, "").strip() != period:

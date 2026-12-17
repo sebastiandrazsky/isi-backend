@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Channel B: Portfolio Debt Securities Concentration / HHI (2024)
+"""ISI v0.1 Channel B: portfolio debt securities concentration (HHI), 2024.
 
 Input:
   data/processed/finance/cpis_debt_inward_2024_shares.csv
@@ -21,8 +21,6 @@ Constraints:
   - Hard-fail if any value is outside bounds
   - One row per reference_country
   - No pandas; csv.reader / csv.writer only
-
-Task: ISI-FINANCE-CPIS-CONCENTRATION
 """
 
 import csv
@@ -44,7 +42,6 @@ BOUND_TOLERANCE = 1e-9
 
 
 def main():
-    # ── Verify input ──
     if not INPUT_FILE.exists():
         print(f"FATAL: input file not found: {INPUT_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -52,7 +49,6 @@ def main():
     print(f"Input:  {INPUT_FILE}")
     print(f"Output: {OUT_FILE}")
 
-    # ── Accumulate sum of squared shares per reference_country ──
     hhi = defaultdict(float)
     rows_read = 0
 
@@ -74,7 +70,6 @@ def main():
     print(f"  Share rows read: {rows_read}")
     print(f"  Reference countries: {len(hhi)}")
 
-    # ── Write output ──
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     min_conc = float("inf")
@@ -88,7 +83,6 @@ def main():
         for ref in sorted(hhi.keys()):
             concentration = hhi[ref]
 
-            # Hard-fail bounds check
             if concentration < 0.0 - BOUND_TOLERANCE:
                 print(f"FATAL: concentration < 0 ({concentration}) for {ref}", file=sys.stderr)
                 sys.exit(1)
@@ -104,7 +98,6 @@ def main():
             if concentration > max_conc:
                 max_conc = concentration
 
-    # ── Report ──
     print()
     print(f"Done.")
     print(f"  Reference countries processed: {rows_written}")

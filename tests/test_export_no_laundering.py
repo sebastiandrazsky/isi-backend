@@ -1,13 +1,4 @@
-"""
-tests.test_export_no_laundering — Anti-Laundering Tests for Export Outputs
-
-Verifies:
-    - Export outputs cannot omit the arbiter verdict block.
-    - Export cannot publish suppressed entities.
-    - Export cannot include ranking without eligibility + constraints.
-    - Export cannot omit binding constraints or forbidden claims.
-    - Every export output must be validatable against arbiter.
-"""
+"""Anti-laundering tests: an export must not claim more than the arbiter verdict allows."""
 
 from __future__ import annotations
 
@@ -17,10 +8,6 @@ from backend.epistemic_arbiter import (
     validate_output_against_arbiter,
 )
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
 
 def _build_export_output(
     *,
@@ -34,7 +21,6 @@ def _build_export_output(
     policy_implications: list[str] | None = None,
     arbiter_block: dict | None = None,
 ) -> dict:
-    """Build a mock export output."""
     output: dict = {
         "rank": rank,
         "ranking_eligible": ranking_eligible,
@@ -51,10 +37,6 @@ def _build_export_output(
         output["arbiter_verdict"] = arbiter_block
     return output
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: SUPPRESSED ENTITY PUBLISHING
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestSuppressedEntityPublishing:
     """Suppressed entities must never be published."""
@@ -80,10 +62,6 @@ class TestSuppressedEntityPublishing:
         pub_violations = [v for v in result["violations"] if v["field"] == "publication"]
         assert len(pub_violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: RANKING WITHOUT ELIGIBILITY
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestRankingWithoutEligibility:
     """Ranking must not be exported without arbiter allowing it."""
@@ -114,10 +92,6 @@ class TestRankingWithoutEligibility:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: FORBIDDEN CLAIMS IN EXPORT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestForbiddenClaimsInExport:
     """Exports must not contain forbidden claims."""
 
@@ -144,10 +118,6 @@ class TestForbiddenClaimsInExport:
         result = validate_output_against_arbiter(output, verdict)
         assert result["passed"] is False
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: CONFIDENCE CAP IN EXPORT
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestConfidenceCapInExport:
     """Export confidence must not exceed arbiter cap."""
@@ -184,13 +154,7 @@ class TestConfidenceCapInExport:
         assert len(conf_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: ARBITER VERDICT STRUCTURE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestArbiterVerdictStructure:
-    """Arbiter verdict must have all required keys."""
-
     def test_verdict_has_required_keys(self):
         verdict = adjudicate(country="DE")
         required = [
@@ -219,13 +183,7 @@ class TestArbiterVerdictStructure:
         assert len(verdict["honesty_note"]) > 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: COMBINED VIOLATIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCombinedViolations:
-    """Multiple violations in a single output should all be caught."""
-
     def test_multiple_violations_all_reported(self):
         verdict = adjudicate(
             country="DE",

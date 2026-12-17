@@ -1,28 +1,8 @@
 #!/usr/bin/env python3
-"""
-export_isi_backend_v01.py — ISI Backend Materializer
+"""Write the read-only ISI backend JSON (backend/v01/) from the frozen axis CSVs.
 
-Reads ALL frozen axis CSV outputs and materializes a complete set
-of structured JSON artifacts for the read-only ISI backend.
-
-This script performs ZERO computation. It reads scores that were
-already computed and validated by the upstream axis pipelines. It
-reformats, attaches metadata, and writes JSON.
-
-Every value in the output JSON is traceable to a specific CSV file
-and row. The exporter hard-fails on any inconsistency.
-
-Output directory: backend/v01/
-
-Artifacts produced:
-    backend/v01/meta.json                   — ISI version metadata
-    backend/v01/axes.json                   — axis registry
-    backend/v01/countries.json              — country list with all scores
-    backend/v01/isi.json                    — composite ISI scores
-    backend/v01/country/{code}.json         — per-country full detail
-    backend/v01/axis/{axis_id}.json         — per-axis full detail
-
-No pandas. Stdlib + json only.
+Does no computation: it reformats scores the axis pipelines already validated,
+attaches metadata and hard-fails on any inconsistency.
 """
 
 import csv
@@ -34,10 +14,6 @@ from pathlib import Path
 from backend.constants import COUNTRY_NAMES, ROUND_PRECISION
 from backend.methodology import classify
 
-
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 
 EU27 = sorted([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
@@ -55,10 +31,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA = PROJECT_ROOT / "data" / "processed"
 OUTPUT_ROOT = PROJECT_ROOT / "backend" / "v01"
 
-
-# ---------------------------------------------------------------------------
-# Axis registry — the canonical definition of what each axis IS
-# ---------------------------------------------------------------------------
 
 AXIS_REGISTRY = {
     1: {
@@ -470,17 +442,13 @@ AXIS_REGISTRY = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def fatal(msg: str) -> None:
     print(f"FATAL: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
 def read_csv(filepath: Path) -> list[dict[str, str]]:
-    """Read a CSV file. Returns list of dicts. Hard-fails if file missing."""
+    """Read a CSV into a list of dicts; hard-fail if the file is missing."""
     if not filepath.is_file():
         fatal(f"File not found: {filepath}")
     with open(filepath, "r", newline="", encoding="utf-8") as fh:
@@ -488,7 +456,7 @@ def read_csv(filepath: Path) -> list[dict[str, str]]:
 
 
 def parse_float(val: str, context: str) -> float:
-    """Parse a string to float. Hard-fail on bad values."""
+    """Parse a float; hard-fail on non-numeric, NaN or Inf values."""
     try:
         f = float(val)
     except (ValueError, TypeError):
@@ -507,15 +475,12 @@ def write_json(filepath: Path, data: object) -> None:
 
 
 def classify_score(score: float) -> str:
-    """Classify a score. Delegates to methodology.classify() — single source of truth."""
+    """Delegate to methodology.classify() so the thresholds live in one place."""
     return classify(score)
 
 
 def driver_statement(axis_slug: str, score: float, country: str) -> str:
-    """
-    Generate a deterministic, factual driver statement.
-    No opinion. No recommendation. Just what the number means.
-    """
+    """Return a factual statement of what the score means. No opinion, no recommendation."""
     level = classify_score(score)
     level_text = level.replace("_", " ")
 
@@ -535,15 +500,8 @@ def driver_statement(axis_slug: str, score: float, country: str) -> str:
     return templates[axis_slug]
 
 
-# ---------------------------------------------------------------------------
-# Load axis scores from actual CSV files on disk
-# ---------------------------------------------------------------------------
-
 def load_axis_scores(axis_num: int) -> dict[str, float]:
-    """
-    Load final scores for one axis. Returns {country_code: score}.
-    Only loads axes whose data is materialized on disk.
-    """
+    """Return {country_code: score} for one axis, or {} if it is not materialized."""
     reg = AXIS_REGISTRY[axis_num]
 
     if reg.get("not_yet_materialized"):
@@ -572,7 +530,6 @@ def load_axis_scores(axis_num: int) -> dict[str, float]:
             fatal(f"Axis {axis_num}: duplicate country {geo}")
         scores[geo] = s
 
-    # Verify EU-27 coverage
     missing = EU27_SET - set(scores.keys())
     if missing:
         fatal(f"Axis {axis_num}: missing EU-27 countries: {sorted(missing)}")
@@ -603,11 +560,10 @@ def load_audit_data(axis_num: int) -> dict[str, dict]:
             if key in ("basis", "dependency_semantic"):
                 entry[key] = raw
             elif raw == "":
-                # Empty audit fields are legitimate: a country may lack
-                # one channel entirely (e.g. HR absent from IMF CPIS on
-                # Axis 1, or SK with no bilateral SIPRI data on Axis 4).
-                # Emit 0.0 — the "basis" field documents which channels
-                # contributed to the score.
+                # Empty audit fields are legitimate: a country can lack a
+                # channel entirely (HR is absent from IMF CPIS on Axis 1, SK
+                # has no bilateral SIPRI data on Axis 4). Emit 0.0; the "basis"
+                # field records which channels contributed to the score.
                 entry[key] = 0.0
             else:
                 entry[key] = parse_float(raw, f"axis {axis_num} audit, {geo}, {key}")
@@ -653,7 +609,6 @@ def load_channel_shares(axis_num: int, channel_idx: int) -> dict[str, list[dict]
             by_country[geo] = []
         by_country[geo].append({"partner": partner, "share": round(share, 8)})
 
-    # Sort each country's partners by share descending
     for geo in by_country:
         by_country[geo].sort(key=lambda x: -x["share"])
 
@@ -713,7 +668,7 @@ def load_subcategory_data(axis_num: int, channel_idx: int) -> dict[str, list[dic
         if geo not in EU27_SET:
             continue
 
-        # Detect category column name
+        # Category and volume column names differ by axis.
         cat_name = None
         for candidate in ("hs_category", "capability_block", "mode",
                           "material_group"):
@@ -730,7 +685,6 @@ def load_subcategory_data(axis_num: int, channel_idx: int) -> dict[str, list[dic
                                          f"subcat axis {axis_num}, {geo}"),
         }
 
-        # Volume column varies
         for vol_col in ("category_value", "block_tiv", "mode_tonnes",
                          "group_value"):
             if vol_col in row:
@@ -744,10 +698,6 @@ def load_subcategory_data(axis_num: int, channel_idx: int) -> dict[str, list[dic
 
     return by_country
 
-
-# ---------------------------------------------------------------------------
-# Build JSON artifacts
-# ---------------------------------------------------------------------------
 
 def build_meta() -> dict:
     return {
@@ -795,8 +745,6 @@ def build_country_detail(
     energy_fuels: dict[str, dict[str, float]],
     all_subcats: dict[int, dict[int, dict[str, list[dict]]]],
 ) -> dict:
-    """Build the complete detail object for one country."""
-
     name = COUNTRY_NAMES.get(country, country)
 
     axes_detail = []
@@ -827,12 +775,10 @@ def build_country_detail(
             axis_entry["classification"] = None
             axis_entry["driver_statement"] = f"{name}: Axis {axis_num} ({reg['name']}) data not yet materialized on disk."
 
-        # Audit breakdown
         audits = all_audits.get(axis_num, {})
         if country in audits:
             axis_entry["audit"] = audits[country]
 
-        # Channel breakdowns
         channels = []
         for ch_idx, ch_def in enumerate(reg["channels"]):
             ch_entry = {
@@ -841,14 +787,12 @@ def build_country_detail(
                 "source": ch_def["source"],
             }
 
-            # Top partners
             shares_data = all_shares.get(axis_num, {}).get(ch_idx, {})
             if country in shares_data:
                 partners = shares_data[country]
                 ch_entry["top_partners"] = partners[:10]
                 ch_entry["total_partners"] = len(partners)
 
-            # Subcategory breakdown
             subcat_data = all_subcats.get(axis_num, {}).get(ch_idx, {})
             if country in subcat_data:
                 ch_entry["subcategories"] = subcat_data[country]
@@ -858,16 +802,13 @@ def build_country_detail(
         if channels:
             axis_entry["channels"] = channels
 
-        # Energy-specific fuel breakdown
         if axis_num == 2 and country in energy_fuels:
             axis_entry["fuel_concentrations"] = energy_fuels[country]
 
-        # Warnings
         axis_entry["warnings"] = reg["warnings"]
 
         axes_detail.append(axis_entry)
 
-    # Composite
     if axes_with_data == NUM_AXES:
         composite = score_sum / NUM_AXES
     else:
@@ -894,8 +835,6 @@ def build_axis_detail(
     energy_fuels: dict[str, dict[str, float]],
     all_subcats: dict[int, dict[int, dict[str, list[dict]]]],
 ) -> dict:
-    """Build the complete detail object for one axis across all countries."""
-
     reg = AXIS_REGISTRY[axis_num]
     scores = all_scores.get(axis_num, {})
 
@@ -914,15 +853,13 @@ def build_axis_detail(
             entry["score"] = None
             entry["classification"] = None
 
-        # Audit
         audits = all_audits.get(axis_num, {})
         if country in audits:
             entry["audit"] = audits[country]
 
         countries.append(entry)
 
-    # Sort by score descending (most concentrated first), nulls last
-    # Tie-break: alphabetical by country code (D-2 fix)
+    # Most concentrated first, nulls last, ties broken by country code.
     countries.sort(key=lambda x: (-(x["score"] if x["score"] is not None else -1.0), x["country"]))
 
     vals = [c["score"] for c in countries if c["score"] is not None]
@@ -954,8 +891,6 @@ def build_axis_detail(
 def build_isi_composite(
     all_scores: dict[int, dict[str, float]],
 ) -> dict:
-    """Build the ISI composite summary."""
-
     rows = []
     for country in EU27:
         axis_scores = {}
@@ -986,8 +921,7 @@ def build_isi_composite(
             "complete": complete,
         })
 
-    # Sort by composite descending, nulls last
-    # Tie-break: alphabetical by country code (D-2 fix)
+    # Highest composite first, nulls last, ties broken by country code.
     rows.sort(key=lambda x: (-(x["isi_composite"] if x["isi_composite"] is not None else -1.0), x["country"]))
 
     vals = [r["isi_composite"] for r in rows if r["isi_composite"] is not None]
@@ -1008,16 +942,11 @@ def build_isi_composite(
     }
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main() -> None:
     print("export_isi_backend_v01.py")
     print(f"Output: {OUTPUT_ROOT}")
     print()
 
-    # -- Phase 1: Load all axis scores --
     print("Phase 1: Loading axis scores...")
     all_scores: dict[int, dict[str, float]] = {}
     for axis_num in range(1, NUM_AXES + 1):
@@ -1030,7 +959,6 @@ def main() -> None:
         print(f"  Axis {axis_num} ({reg['slug']}): {len(scores)} countries loaded")
     print()
 
-    # -- Phase 2: Load audit data --
     print("Phase 2: Loading audit breakdowns...")
     all_audits: dict[int, dict[str, dict]] = {}
     for axis_num in range(1, NUM_AXES + 1):
@@ -1042,7 +970,6 @@ def main() -> None:
             print(f"  Axis {axis_num}: no audit data")
     print()
 
-    # -- Phase 3: Load channel shares (top partners) --
     print("Phase 3: Loading channel partner shares...")
     all_shares: dict[int, dict[int, dict[str, list[dict]]]] = {}
     for axis_num in range(1, NUM_AXES + 1):
@@ -1058,13 +985,11 @@ def main() -> None:
                 print(f"  Axis {axis_num} Channel {ch_def['id']}: {len(shares)} countries, ~{sample_count} partners each")
     print()
 
-    # -- Phase 4: Load energy fuel concentrations --
     print("Phase 4: Loading energy fuel concentrations...")
     energy_fuels = load_energy_fuel_concentrations()
     print(f"  {len(energy_fuels)} countries with fuel breakdowns")
     print()
 
-    # -- Phase 5: Load subcategory data --
     print("Phase 5: Loading subcategory breakdowns...")
     all_subcats: dict[int, dict[int, dict[str, list[dict]]]] = {}
     for axis_num in range(1, NUM_AXES + 1):
@@ -1079,23 +1004,18 @@ def main() -> None:
                 print(f"  Axis {axis_num} Channel {ch_def['id']}: {len(subcats)} countries with subcategory data")
     print()
 
-    # -- Phase 6: Materialize JSON --
     print("Phase 6: Writing JSON artifacts...")
 
-    # meta.json
     write_json(OUTPUT_ROOT / "meta.json", build_meta())
     print("  meta.json")
 
-    # axes.json
     write_json(OUTPUT_ROOT / "axes.json", build_axes_registry())
     print("  axes.json")
 
-    # isi.json
     isi_data = build_isi_composite(all_scores)
     write_json(OUTPUT_ROOT / "isi.json", isi_data)
     print(f"  isi.json ({isi_data['countries_complete']} complete)")
 
-    # countries.json — summary list
     countries_summary = []
     for country in EU27:
         entry = {
@@ -1119,7 +1039,6 @@ def main() -> None:
     write_json(OUTPUT_ROOT / "countries.json", countries_summary)
     print(f"  countries.json ({len(countries_summary)} countries)")
 
-    # Per-country detail files
     country_dir = OUTPUT_ROOT / "country"
     for country in EU27:
         detail = build_country_detail(
@@ -1129,7 +1048,6 @@ def main() -> None:
         write_json(country_dir / f"{country}.json", detail)
     print(f"  country/*.json ({len(EU27)} files)")
 
-    # Per-axis detail files
     axis_dir = OUTPUT_ROOT / "axis"
     for axis_num in range(1, NUM_AXES + 1):
         detail = build_axis_detail(
@@ -1139,7 +1057,6 @@ def main() -> None:
         write_json(axis_dir / f"{axis_num}.json", detail)
     print(f"  axis/*.json ({NUM_AXES} files)")
 
-    # -- Summary --
     print()
     total_files = 1 + 1 + 1 + 1 + len(EU27) + NUM_AXES
     print(f"Total artifacts: {total_files} JSON files")

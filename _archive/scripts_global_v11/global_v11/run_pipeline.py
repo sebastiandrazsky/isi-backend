@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Full Pipeline Orchestrator (Global Phase 1)
+"""ISI v1.1 pipeline for the Phase 1 seven-country scope.
 
-Runs all 6 axis computations for the Phase 1 7-country scope,
-produces composite scores, and materializes the v1.1 snapshot.
-
-This is the single entry point for producing a complete v1.1 snapshot.
-It imports and calls each axis compute function, assembles the composite
-via compute_composite_v11(), then exports the full structured JSON.
+Runs the six axis scripts, builds each country's composite with
+compute_composite_v11() and writes the v1.1 snapshot.
 
 Output:
   data/processed/global_v11/isi_v11_snapshot.json
@@ -47,7 +43,6 @@ from backend.severity import (
     enforce_output_integrity,
 )
 
-# Lazy imports for axis modules (same package)
 from scripts.global_v11.compute_axis_1_financial import compute_axis_1
 from scripts.global_v11.compute_axis_2_energy import compute_axis_2
 from scripts.global_v11.compute_axis_3_technology import compute_axis_3
@@ -63,10 +58,7 @@ METHODOLOGY = "v1.1"
 
 
 def run_all_axes() -> dict[str, list[AxisResult]]:
-    """Run all 6 axis computations and return results by axis slug.
-
-    Returns dict: axis_slug → [AxisResult per country (sorted)].
-    """
+    """Return {axis_slug: [AxisResult per country, sorted]} for all six axes."""
     print("Running Axis 1 — Financial...", flush=True)
     axis_1 = compute_axis_1()
     print(f"  → {len(axis_1)} results\n")
@@ -107,14 +99,10 @@ def run_all_axes() -> dict[str, list[AxisResult]]:
 def assemble_composites(
     all_axes: dict[str, list[AxisResult]],
 ) -> list[CompositeResult]:
-    """Assemble per-country composite scores from all axis results.
-
-    For each country, collects its AxisResult from each axis
-    and feeds them to compute_composite_v11().
-    """
+    """Build one composite per country. Raises ValueError if a country is
+    missing any axis."""
     countries = get_scope_sorted(SCOPE_ID)
 
-    # Build lookup: (country, axis_id) → AxisResult
     lookup: dict[tuple[str, int], AxisResult] = {}
     axis_id_by_slug = {
         "financial": 1,
@@ -159,16 +147,10 @@ def export_snapshot(
     composites: list[CompositeResult],
     all_axes: dict[str, list[AxisResult]],
 ) -> Path:
-    """Export full v1.1 snapshot as structured JSON.
-
-    Includes severity model, cross-country comparability enforcement,
-    dual composite (raw + adjusted), stability analysis, and
-    interpretation flags for every country.
-    """
+    """Write the v1.1 snapshot JSON and return its path."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out_path = OUT_DIR / "isi_v11_snapshot.json"
 
-    # Per-axis summaries
     axis_summaries = {}
     for slug, results in all_axes.items():
         valid = sum(1 for r in results if r.validity == "VALID")
@@ -182,11 +164,9 @@ def export_snapshot(
             "invalid": invalid,
         }
 
-    # Composite summary
     n_composite = sum(1 for c in composites if c.isi_composite is not None)
     n_ineligible = len(composites) - n_composite
 
-    # Per-country degradation + severity profiles from the enriched to_dict()
     country_degradation: dict[str, dict[str, Any]] = {}
     country_severities: dict[str, float] = {}
     country_tiers: dict[str, str] = {}
@@ -218,15 +198,10 @@ def export_snapshot(
             "structural_class": sc_info,
         }
 
-    # Cross-country comparability enforcement (Phase 3)
     cross_country_violations = check_cross_country_comparability(country_severities)
 
-    # Structural class comparability enforcement (Issue 4)
     structural_class_violations = check_structural_class_comparability(country_classes)
 
-    # --- Institutional-grade additions ---
-
-    # Tier-segregated rankings (Deficiency 6)
     country_composites_adj: dict[str, float | None] = {}
     country_results_for_validation: dict[str, dict[str, Any]] = {}
     country_axes_for_sanity: dict[str, list[dict[str, Any]]] = {}
@@ -237,11 +212,9 @@ def export_snapshot(
         country_composites_adj[c.country] = cd.get("composite_adjusted")
         country_results_for_validation[c.country] = cd
 
-        # Collect axis data for sanity check and sensitivity
         axes_dicts = cd.get("axes", [])
         country_axes_for_sanity[c.country] = axes_dicts
 
-        # Build sensitivity input: (score, data_severity) per axis
         axis_scores_for_sens = []
         for ad in axes_dicts:
             if ad.get("validity") != "INVALID" and ad.get("score") is not None:
@@ -258,14 +231,11 @@ def export_snapshot(
         country_composites_adj, country_tiers,
     )
 
-    # Sensitivity analysis (Deficiency 5)
     sensitivity_summary = compute_sensitivity_analysis(sensitivity_axis_data)
 
-    # External validation (Deficiency 4)
     known_case_validation = validate_known_cases(country_results_for_validation)
     cross_axis_sanity = validate_cross_axis_sanity(country_axes_for_sanity)
 
-    # Output integrity enforcement (Deficiency 9)
     integrity_violations: list[str] = []
     for c in composites:
         cd = c.to_dict()
@@ -305,7 +275,6 @@ def export_snapshot(
 
 
 def print_summary(composites: list[CompositeResult]) -> None:
-    """Print human-readable summary to stdout."""
     print()
     print("=" * 76)
     print("ISI v1.1 — COMPOSITE RESULTS")
@@ -325,7 +294,6 @@ def print_summary(composites: list[CompositeResult]) -> None:
 
     print()
 
-    # Eligibility check
     eligible = [c for c in composites if c.isi_composite is not None]
     ineligible = [c for c in composites if c.isi_composite is None]
 
@@ -333,13 +301,11 @@ def print_summary(composites: list[CompositeResult]) -> None:
     if ineligible:
         print(f"  Ineligible: {[c.country for c in ineligible]}")
 
-    # Confidence distribution
     full = sum(1 for c in eligible if c.confidence == "FULL")
     reduced = sum(1 for c in eligible if c.confidence == "REDUCED")
     low = sum(1 for c in eligible if c.confidence == "LOW_CONFIDENCE")
     print(f"  Confidence: FULL={full}  REDUCED={reduced}  LOW_CONFIDENCE={low}")
 
-    # Warning summary
     all_warnings = set()
     for c in composites:
         all_warnings.update(c.warnings)
@@ -358,32 +324,25 @@ def main() -> None:
     print("=" * 76)
     print()
 
-    # Step 1: Compute all axes
     all_axes = run_all_axes()
 
-    # Step 2: Assemble composites
     print("Assembling composite scores...", flush=True)
     composites = assemble_composites(all_axes)
     print(f"  → {len(composites)} composite results\n")
 
-    # Step 3: Export snapshot
     out_path = export_snapshot(composites, all_axes)
     print(f"Snapshot written to {out_path}")
 
-    # Step 4: Print summary
     print_summary(composites)
 
-    # Step 5: Final validation
     print("=" * 76)
     print("  PIPELINE COMPLETE")
     print("=" * 76)
     print()
 
-    # Verify all composites pass validation
     for c in composites:
         validate_composite_result(c)
 
-    # Check minimum eligibility
     eligible = sum(1 for c in composites if c.isi_composite is not None)
     if eligible == 0:
         print("  WARNING: No countries achieved composite eligibility.")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Parse manually downloaded IMF CPIS raw Excel to flat CSV.
+"""Parse the manually downloaded IMF CPIS 2024 Excel file into a flat CSV.
 
 Input:  data/raw/finance/cpis_2024_raw.xlsx
 Output: data/processed/finance/cpis_2024_flat.csv
 
-Output schema (exact order):
+Output columns, in order:
   dataset_id, reference_area, counterpart_area, indicator,
   instrument, frequency, period, value
 
@@ -18,16 +18,9 @@ Mapping rules:
   period           = "2024"
   value            = numeric, non-negative
 
-Hard constraints:
-  - Does NOT infer or guess column meanings
-  - Does NOT rename countries
-  - Does NOT aggregate
-  - Does NOT filter by country
-  - Does NOT normalize values
-  - Does NOT impute missing data
-  - STOPS if required columns cannot be unambiguously identified
-
-Task: ISI-FINANCE-PARSE-CPIS
+Country codes are kept as given. There is no aggregation, country
+filtering, normalization or imputation. The script exits if a required
+column cannot be identified unambiguously.
 """
 
 import csv
@@ -45,13 +38,8 @@ RAW_FILE = PROJECT_ROOT / "data" / "raw" / "finance" / "cpis_2024_raw.xlsx"
 OUT_DIR = PROJECT_ROOT / "data" / "processed" / "finance"
 OUT_FILE = OUT_DIR / "cpis_2024_flat.csv"
 
-# ─── Column identification ───────────────────────────────────────
-# The IMF CPIS Excel export may use varying column header names.
-# We define canonical mappings: each required field maps to a set
-# of known header variants (case-insensitive, stripped).
-#
-# If a required column cannot be matched to exactly one header,
-# the script STOPS.
+# IMF CPIS exports use varying header names. Each required field lists the
+# known variants, matched case-insensitively after stripping whitespace.
 
 REFERENCE_AREA_VARIANTS = {
     "country code",
@@ -137,17 +125,9 @@ PERIOD_VARIANTS = {
     "observation date",
 }
 
-# Columns that tell us the country codes (ISO-2) for ref_area and counterpart.
-# The IMF bulk export sometimes uses separate columns for code vs. name.
-# We prefer "*code*" columns over name-only columns.
-#
-# Strategy:
-#   1. Scan all header cells.
-#   2. For each required field, find all headers whose lowercase-stripped
-#      form matches one of the known variants.
-#   3. If zero matches: STOP.
-#   4. If more than one match: prefer the one containing "code".
-#   5. If still ambiguous: STOP.
+# The IMF bulk export sometimes has separate code and name columns for a
+# country. When several headers match a field, find_column prefers the one
+# containing "code" and exits if the match is still ambiguous.
 
 
 def normalise(s):
@@ -158,9 +138,9 @@ def normalise(s):
 
 
 def find_column(headers, variants, field_name):
-    """Return the 0-based column index matching one of the variants.
+    """Return the 0-based index of the column whose header is in `variants`.
 
-    STOPS if zero or ambiguous matches.
+    Exits if no header matches or the match is ambiguous.
     """
     matches = []
     for idx, h in enumerate(headers):
@@ -179,7 +159,6 @@ def find_column(headers, variants, field_name):
         print(f"  {field_name} -> column {idx} ('{h}')")
         return idx
 
-    # More than one match: prefer the one containing "code"
     code_matches = [(idx, h) for idx, h in matches if "code" in normalise(h)]
     if len(code_matches) == 1:
         idx, h = code_matches[0]
@@ -192,7 +171,6 @@ def find_column(headers, variants, field_name):
 
 
 def main():
-    # ── Load workbook ──
     if not RAW_FILE.exists():
         print(f"FATAL: raw file not found: {RAW_FILE}", file=sys.stderr)
         print("Run ingest_finance_cpis_manual.py first.", file=sys.stderr)
@@ -204,14 +182,10 @@ def main():
         print(f"FATAL: cannot read file: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    # ── Select sheet ──
-    # Use the first sheet. If the workbook has multiple sheets, we
-    # process only the first one. The user is expected to provide a
-    # file where the first sheet contains the bilateral data.
+    # Only the first sheet is read; it is expected to hold the bilateral data.
     sheet = wb[wb.sheetnames[0]]
     print(f"Using sheet: '{wb.sheetnames[0]}'")
 
-    # ── Read all rows into memory ──
     rows_raw = []
     for row in sheet.iter_rows(values_only=True):
         rows_raw.append(list(row))
@@ -221,10 +195,8 @@ def main():
         print("FATAL: sheet has fewer than 2 rows (need header + data).", file=sys.stderr)
         sys.exit(1)
 
-    # ── Identify header row ──
-    # The header row is the first row where at least 3 cells are non-empty
-    # strings. Some IMF exports have title/metadata rows above the actual
-    # header.
+    # Some IMF exports put title or metadata rows above the header, so the
+    # header is the first row with at least 3 non-empty string cells.
     header_idx = None
     for i, row in enumerate(rows_raw):
         non_empty_strings = sum(1 for c in row if isinstance(c, str) and c.strip())
@@ -240,14 +212,13 @@ def main():
     print(f"Header row index: {header_idx}")
     print(f"Headers: {headers}")
 
-    # ── Map columns ──
     print("Column mapping:")
     col_ref = find_column(headers, REFERENCE_AREA_VARIANTS, "reference_area")
     col_cp = find_column(headers, COUNTERPART_AREA_VARIANTS, "counterpart_area")
     col_ind = find_column(headers, INDICATOR_VARIANTS, "indicator")
     col_val = find_column(headers, VALUE_VARIANTS, "value")
 
-    # Period column is optional — if present, we use it; otherwise default "2024"
+    # The period column is optional; rows default to "2024" without it.
     col_period = None
     for idx, h in enumerate(headers):
         if normalise(h) in PERIOD_VARIANTS:
@@ -257,14 +228,12 @@ def main():
     if col_period is None:
         print("  period -> not found in headers; defaulting to '2024'")
 
-    # ── Parse data rows ──
     data_rows = rows_raw[header_idx + 1 :]
     parsed = []
     skipped_empty = 0
     skipped_negative = 0
 
     for row_num, row in enumerate(data_rows, start=header_idx + 2):
-        # Pad row if shorter than header
         while len(row) < len(headers):
             row.append(None)
 
@@ -273,14 +242,12 @@ def main():
         indicator = row[col_ind]
         raw_value = row[col_val]
 
-        # Determine period
         if col_period is not None:
             period_raw = row[col_period]
             period = str(period_raw).strip() if period_raw is not None else "2024"
         else:
             period = "2024"
 
-        # ── Skip rows with missing country codes ──
         if ref_area is None or str(ref_area).strip() == "":
             skipped_empty += 1
             continue
@@ -292,7 +259,6 @@ def main():
         cp_area = str(cp_area).strip()
         indicator = str(indicator).strip() if indicator is not None else ""
 
-        # ── Parse value ──
         if raw_value is None or str(raw_value).strip() == "":
             skipped_empty += 1
             continue
@@ -304,7 +270,6 @@ def main():
             skipped_empty += 1
             continue
 
-        # ── Validate non-negative ──
         if value < 0:
             skipped_negative += 1
             continue
@@ -320,7 +285,6 @@ def main():
             "value": value,
         })
 
-    # ── Post-parse validation ──
     if len(parsed) == 0:
         print("FATAL: zero rows survived parsing.", file=sys.stderr)
         print(f"  Total data rows scanned: {len(data_rows)}", file=sys.stderr)
@@ -328,13 +292,11 @@ def main():
         print(f"  Skipped (negative): {skipped_negative}", file=sys.stderr)
         sys.exit(1)
 
-    # Check no empty country codes in parsed output
     for rec in parsed:
         if rec["reference_area"] == "" or rec["counterpart_area"] == "":
             print("FATAL: empty country code in parsed output.", file=sys.stderr)
             sys.exit(1)
 
-    # ── Write output CSV ──
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     fieldnames = [
@@ -353,7 +315,6 @@ def main():
         writer.writeheader()
         writer.writerows(parsed)
 
-    # ── Report ──
     ref_areas = set(r["reference_area"] for r in parsed)
     cp_areas = set(r["counterpart_area"] for r in parsed)
 

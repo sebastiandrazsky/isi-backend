@@ -1,46 +1,15 @@
-"""
-backend.enforcement_matrix — Enforcement Matrix: Flags Must Have Consequences
+"""Enforcement matrix: every detected problem has a binding consequence.
 
-SECTION 2 of Final Closure Pass: Enforcement Hardening.
-
-Problem addressed:
-    The system detects many problems: construct invalidity, alignment
-    divergence, reality conflicts, visibility CRITICAL, and invariant
-    violations. But detection without consequence is DECORATIVE.
-    Flags that don't change output are lies of omission.
-
-Solution:
-    The enforcement matrix takes the full computed state (all layer
-    outputs) and applies binding rules. Each rule maps a CONDITION to
-    an ACTION — downgrade, suppress, exclude, or block.
-
-Design contract:
-    - Every rule has a unique ID, a condition, and a binding action.
-    - No flag is advisory-only. If the system detects a problem,
-      the matrix ENFORCES a consequence.
-    - Enforcement actions are logged with rule tracing.
-    - The matrix output feeds into the truth resolver.
-    - Missing input layers → export BLOCKED (not ignored).
-
-Priority order (highest to lowest):
-    1. Export blocking (missing layers, structural impossibility)
-    2. NON_COMPARABLE enforcement (override everything comparative)
-    3. Construct invalidity (suppress composite)
-    4. Reality conflicts CRITICAL (force ranking_eligible=False)
-    5. Failure visibility CRITICAL/DO_NOT_USE (force usability downgrade)
-    6. Alignment sensitivity UNSTABLE (downgrade usability)
-    7. Producer inversion (force LOW_CONFIDENCE minimum)
-    8. External validation DIVERGENT (flag + downgrade alignment)
+Each rule maps a condition in the computed pipeline state to an action
+(downgrade, suppress, exclude from ranking, or block export). A missing
+or errored input layer blocks export instead of being ignored. The result
+feeds into the truth resolver.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# ENFORCEMENT RULE DEFINITIONS
-# ═══════════════════════════════════════════════════════════════════════════
 
 ENFORCEMENT_RULES: list[dict[str, str]] = [
     {
@@ -119,20 +88,15 @@ TIER_ORDER = {
 
 
 def _tier_worse_or_equal(tier_a: str, tier_b: str) -> bool:
-    """True if tier_a is worse than or equal to tier_b."""
     return TIER_ORDER.get(tier_a, 3) >= TIER_ORDER.get(tier_b, 3)
 
 
 def _worst_tier(tier_a: str, tier_b: str) -> str:
-    """Return the worse of two tiers."""
+    """Return the worse of two tiers. Unknown tiers count as NON_COMPARABLE."""
     if TIER_ORDER.get(tier_a, 3) >= TIER_ORDER.get(tier_b, 3):
         return tier_a
     return tier_b
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# CORE ENFORCEMENT
-# ═══════════════════════════════════════════════════════════════════════════
 
 class EnforcementError(Exception):
     """Raised when enforcement detects a blocking condition."""
@@ -142,9 +106,8 @@ class EnforcementError(Exception):
 def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
     """Apply the enforcement matrix to computed pipeline state.
 
-    Reads all layer outputs from state and produces a set of binding
-    enforcement actions. These MODIFY the effective governance, usability,
-    and ranking eligibility.
+    The returned actions override the effective governance tier,
+    usability and ranking eligibility.
 
     Args:
         state: Full pipeline output dict containing governance,
@@ -164,26 +127,22 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
     block_reasons: list[str] = []
     export_blocked = False
 
-    # Extract current state
     governance = state.get("governance") or {}
     current_tier = governance.get("governance_tier", "NON_COMPARABLE")
     current_ranking = governance.get("ranking_eligible", False)
     current_comparable = governance.get("cross_country_comparable", False)
     current_composite_defensible = governance.get("composite_defensible", False)
 
-    # Track enforced values (start from current)
     enforced_tier = current_tier
     enforced_ranking = current_ranking
     enforced_comparable = current_comparable
     enforced_composite_suppressed = False
     enforced_usability_class = None
 
-    # Extract decision_usability
     du = state.get("decision_usability", {})
     if du:
         enforced_usability_class = du.get("decision_usability_class")
 
-    # ── ENF-001: Missing Layer Blocks Export ──
     required_layers = [
         "governance", "decision_usability", "construct_enforcement",
         "external_validation", "failure_visibility", "reality_conflicts",
@@ -209,7 +168,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "CRITICAL",
         })
 
-    # ── ENF-002: Construct Invalid Suppresses Composite ──
     ce = state.get("construct_enforcement", {})
     if ce and not ce.get("composite_producible", True):
         enforced_composite_suppressed = True
@@ -225,7 +183,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "CRITICAL",
         })
 
-    # ── ENF-003: Alignment DIVERGENT ──
     ev = state.get("external_validation", {})
     overall_alignment = ev.get("overall_alignment") if ev else None
     if overall_alignment == "DIVERGENT":
@@ -240,7 +197,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "ERROR",
         })
 
-    # ── ENF-004: Failure Visibility CRITICAL ──
     fv = state.get("failure_visibility", {})
     trust_level = fv.get("trust_level") if fv else None
     if trust_level == "DO_NOT_USE":
@@ -256,7 +212,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "CRITICAL",
         })
 
-    # ── ENF-005: Reality Conflict CRITICAL ──
     rc = state.get("reality_conflicts", {})
     if rc and rc.get("has_critical", False):
         enforced_ranking = False
@@ -270,7 +225,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "CRITICAL",
         })
 
-    # ── ENF-006: Producer Inversion Threshold ──
     n_inverted = governance.get("n_producer_inverted_axes", 0)
     if n_inverted >= 2:
         enforced_tier = _worst_tier(enforced_tier, "LOW_CONFIDENCE")
@@ -285,7 +239,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "WARNING",
         })
 
-    # ── ENF-007: Alignment Unstable ──
     sens = state.get("alignment_sensitivity", {})
     stability_class = sens.get("stability_class") if sens else None
     if stability_class == "ALIGNMENT_UNSTABLE":
@@ -301,7 +254,6 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "WARNING",
         })
 
-    # ── ENF-008: Invariant CRITICAL ──
     inv = state.get("invariant_assessment", {})
     if inv and inv.get("has_critical", False):
         if enforced_usability_class in ("TRUSTED_COMPARABLE", "COMPARABLE_WITH_CAVEATS"):
@@ -317,13 +269,11 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
             "severity": "CRITICAL",
         })
 
-    # If tier is NON_COMPARABLE, force all comparative flags off
     if enforced_tier == "NON_COMPARABLE":
         enforced_ranking = False
         enforced_comparable = False
         enforced_composite_suppressed = True
 
-    # If tier is LOW_CONFIDENCE, force ranking off
     if enforced_tier == "LOW_CONFIDENCE":
         enforced_ranking = False
 
@@ -350,5 +300,4 @@ def apply_enforcement(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_enforcement_rules() -> list[dict[str, str]]:
-    """Return the full enforcement rule registry."""
     return list(ENFORCEMENT_RULES)

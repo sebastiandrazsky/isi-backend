@@ -1,34 +1,18 @@
-"""
-backend.publishability — Publishability Assessment Engine
+"""Decide whether a country's output is fit for publication.
 
-SECTION 10 of Ultimate Pass: Publishability Determination.
+A ranking can be computable without being defensible under peer review or
+policy scrutiny. The assessment combines truth resolution and governance
+tier, scope restrictions, override history, external authority conflicts
+and data completeness into one status:
 
-Problem addressed:
-    "Technically computable" ≠ "defensibly publishable." The system
-    can compute a ranking for every country, but some rankings are
-    not defensible under peer review, policy scrutiny, or adversarial
-    analysis.
+    PUBLISHABLE: can appear in public reports.
+    PUBLISHABLE_WITH_CAVEATS: can appear only with mandatory context.
+    RESTRICTED: a residual authority conflict; the claim must not be
+        presented as stronger than the evidence.
+    NOT_PUBLISHABLE: must not appear in public reports.
 
-Solution:
-    The publishability engine evaluates whether a country's output
-    is fit for publication, considering:
-    - Governance tier and truth resolution
-    - Data completeness and quality
-    - External authority alignment
-    - Override and conflict history
-    - Scope restrictions
-
-Design contract:
-    - PUBLISHABLE: output can appear in public-facing reports.
-    - PUBLISHABLE_WITH_CAVEATS: output can appear with mandatory context.
-    - NOT_PUBLISHABLE: output must not appear in public reports.
-    - Every non-publishable determination includes an explanation.
-    - The system NEVER publishes without running publishability check.
-
-Honesty note:
-    This is the system's final gate before output. If a country's
-    data fails publishability, it means the system is honest enough
-    to say "I cannot defensibly make this claim in public."
+Every blocked result lists its reasons. This is the last gate before
+output, and nothing is published without it.
 """
 
 from __future__ import annotations
@@ -41,12 +25,7 @@ from backend.epistemic_fault_isolation import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# PUBLISHABILITY STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class PublishabilityStatus:
-    """Classification of publishability."""
     PUBLISHABLE = "PUBLISHABLE"
     PUBLISHABLE_WITH_CAVEATS = "PUBLISHABLE_WITH_CAVEATS"
     RESTRICTED = "RESTRICTED"
@@ -60,10 +39,6 @@ VALID_PUBLISHABILITY_STATUSES = frozenset({
     PublishabilityStatus.NOT_PUBLISHABLE,
 })
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# PUBLISHABILITY ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
 
 def assess_publishability(
     country: str,
@@ -91,7 +66,6 @@ def assess_publishability(
     caveats: list[str] = []
     blockers: list[str] = []
 
-    # ── Check 1: Truth resolution ──
     if truth_result is not None:
         truth_status = truth_result.get("truth_status", "VALID")
         export_blocked = truth_result.get("export_blocked", False)
@@ -148,7 +122,6 @@ def assess_publishability(
                 "detail": "LOW_CONFIDENCE tier requires caveats.",
             })
 
-    # ── Check 2: Scope restrictions ──
     if scope_result is not None:
         scope_level = scope_result.get("scope_level", "FULL")
 
@@ -170,7 +143,6 @@ def assess_publishability(
                 "detail": f"Scope level {scope_level} requires caveats.",
             })
 
-    # ── Check 3: Override summary ──
     if override_summary is not None:
         if override_summary.get("has_blocking", False):
             status = PublishabilityStatus.NOT_PUBLISHABLE
@@ -193,7 +165,6 @@ def assess_publishability(
                 "detail": f"{n_accepted} override(s) accepted.",
             })
 
-    # ── Check 4: Authority conflicts ──
     if authority_conflicts is not None:
         if authority_conflicts.get("has_critical", False):
             status = PublishabilityStatus.NOT_PUBLISHABLE
@@ -214,7 +185,6 @@ def assess_publishability(
                 "detail": f"{n_conflicts} authority conflict(s) require caveats.",
             })
 
-        # ── Check 4b: Residual authority conflicts → RESTRICTED ──
         if authority_conflicts.get("has_residual_conflict", False):
             residual_severity = authority_conflicts.get(
                 "residual_conflict_severity", "WARNING",
@@ -241,7 +211,6 @@ def assess_publishability(
                     ),
                 })
 
-    # ── Check 5: Data completeness ──
     if data_completeness is not None:
         axes_available = data_completeness.get("axes_available", 6)
         axes_required = data_completeness.get("axes_required", 6)
@@ -288,10 +257,6 @@ def assess_publishability(
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SCOPED PUBLISHABILITY ASSESSMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
 def assess_scoped_publishability(
     country: str,
     fault_scope: EpistemicFaultScope | None = None,
@@ -301,19 +266,16 @@ def assess_scoped_publishability(
     authority_conflicts: dict[str, Any] | None = None,
     data_completeness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Assess publishability with fault-scope awareness.
+    """Assess publishability per output, using the epistemic fault scope.
 
-    This is the fault-isolation-aware wrapper around assess_publishability.
-    Instead of a single global publishability status, it produces:
-    - A global baseline (from assess_publishability)
-    - Per-output publishability (from fault scope)
-    - Independent axis publishability (axis failure does NOT suppress unrelated outputs)
-
-    Rule: "Axis failure must not suppress unrelated outputs."
+    Returns the global baseline from assess_publishability plus a status
+    for each output. An axis failure does not suppress unrelated outputs.
 
     Args:
         country: ISO-2 country code.
-        fault_scope: Computed epistemic fault scope (or None for legacy mode).
+        fault_scope: Computed epistemic fault scope. None returns the
+            baseline with scoped=False and no per-output statuses
+            (legacy mode).
         truth_result: Output of resolve_truth().
         scope_result: Output of determine_permitted_scope().
         override_summary: Output of compute_override_summary().
@@ -323,7 +285,6 @@ def assess_scoped_publishability(
     Returns:
         Scoped publishability assessment with per-output status.
     """
-    # ── Step 1: Compute baseline publishability ──
     baseline = assess_publishability(
         country=country,
         truth_result=truth_result,
@@ -333,30 +294,26 @@ def assess_scoped_publishability(
         data_completeness=data_completeness,
     )
 
-    # ── Step 2: If no fault scope, return baseline (legacy mode) ──
     if fault_scope is None:
         baseline["scoped"] = False
         baseline["per_output_publishability"] = {}
         return baseline
 
-    # ── Step 3: Compute per-output publishability ──
     base_status = baseline["publishability_status"]
     per_output = compute_scoped_publishability(
         fault_scope=fault_scope,
         base_publishability=base_status,
     )
 
-    # ── Step 4: Determine effective status ──
-    # The scoped status is the MOST RESTRICTIVE per-output status
-    # that applies to global outputs (ranking, composite, policy).
-    # But per-axis outputs get INDEPENDENT assessment.
+    # The effective status is the most restrictive status among global
+    # outputs (ranking, composite, policy). Per-axis outputs are assessed
+    # independently.
     global_output_statuses = []
     for key, val in per_output.items():
         if key.startswith("publishability_") and not key.startswith("publishability_axis_"):
             if key not in ("publishability_fault_scope_level",):
                 global_output_statuses.append(val)
 
-    # Effective global: most restrictive among global outputs
     status_order = {
         PublishabilityStatus.NOT_PUBLISHABLE: 0,
         PublishabilityStatus.RESTRICTED: 1,
@@ -369,7 +326,6 @@ def assess_scoped_publishability(
         if status_order.get(s, 3) < status_order.get(effective_status, 3):
             effective_status = s
 
-    # ── Step 5: Count independently publishable outputs ──
     n_publishable = sum(
         1 for key, val in per_output.items()
         if key.startswith("publishability_") and val == PublishabilityStatus.PUBLISHABLE

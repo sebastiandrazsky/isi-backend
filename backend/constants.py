@@ -1,19 +1,11 @@
-"""
-backend.constants — Single source of truth for ISI global constants.
+"""Global ISI constants. Import them from here instead of redefining them.
 
-Every module that needs these values MUST import from here.
-No hardcoded duplicates anywhere in the codebase.
-
-Design lifetime: 20 years. Do not add transient configuration here.
+Only long-lived values belong here, not transient configuration.
 """
 
 from __future__ import annotations
 
 import re
-
-# ---------------------------------------------------------------------------
-# Precision
-# ---------------------------------------------------------------------------
 
 ROUND_PRECISION: int = 8
 """All axis scores, composite scores, statistics, shares, and any
@@ -27,10 +19,6 @@ No double-rounding. Values are rounded BEFORE classification, BEFORE
 sorting, BEFORE hashing, BEFORE JSON serialization.
 """
 
-# ---------------------------------------------------------------------------
-# Structural constants
-# ---------------------------------------------------------------------------
-
 NUM_AXES: int = 6
 """Number of ISI axes. Changing this requires a new methodology version."""
 
@@ -40,10 +28,6 @@ MAX_ADJUSTMENT: float = 0.20
 SCENARIO_VERSION: str = "scenario-v1"
 """Wire-format version tag for scenario responses."""
 
-# ---------------------------------------------------------------------------
-# EU-27 country codes — frozen set, canonical order
-# ---------------------------------------------------------------------------
-
 EU27_CODES: frozenset[str] = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "EL", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
@@ -52,10 +36,6 @@ EU27_CODES: frozenset[str] = frozenset([
 
 EU27_SORTED: list[str] = sorted(EU27_CODES)
 """EU-27 codes in deterministic alphabetical order."""
-
-# ---------------------------------------------------------------------------
-# Axis key mappings — canonical ↔ isi.json internal keys
-# ---------------------------------------------------------------------------
 
 CANONICAL_AXIS_KEYS: tuple[str, ...] = (
     "financial_external_supplier_concentration",
@@ -90,10 +70,7 @@ ISI_AXIS_KEYS: tuple[str, ...] = (
 
 ISI_KEY_TO_CANONICAL: dict[str, str] = {v: k for k, v in CANONICAL_TO_ISI_KEY.items()}
 
-# ---------------------------------------------------------------------------
-# Country names — static, avoids external dependency
-# ---------------------------------------------------------------------------
-
+# Hardcoded to avoid an external dependency.
 COUNTRY_NAMES: dict[str, str] = {
     "AT": "Austria", "BE": "Belgium", "BG": "Bulgaria",
     "CY": "Cyprus", "CZ": "Czechia", "DE": "Germany",
@@ -106,10 +83,7 @@ COUNTRY_NAMES: dict[str, str] = {
     "SE": "Sweden", "SI": "Slovenia", "SK": "Slovakia",
 }
 
-# ---------------------------------------------------------------------------
-# Input validation regexes — shared across cache, resolver, API
-# ---------------------------------------------------------------------------
-
+# Input validation patterns shared by the cache, resolver and API.
 METHODOLOGY_RE: re.Pattern[str] = re.compile(r"^v[0-9]{1,10}\.[0-9]{1,10}\Z")
 """Methodology version must match ``^v[0-9]{1,10}\\.[0-9]{1,10}\\Z`` exactly.
 Rejects traversal, unicode, spaces, and any non-standard format."""
@@ -121,34 +95,25 @@ AXIS_ID_RE: re.Pattern[str] = re.compile(r"^[1-9]$")
 """Single digit 1-9 for axis identifiers."""
 
 
-# ---------------------------------------------------------------------------
-# Module type registry — canonical classification of all backend modules.
-#
-# Types:
-#   INPUT       — static data, registries, loaders. No binding decisions.
-#   TRANSFORM   — computation, scoring, classification. May restrict,
-#                 never makes final binding decisions alone.
-#   CONSTRAINT  — makes binding epistemic decisions. Only CONSTRAINT
-#                 modules may set ranking_eligible, publishability,
-#                 governance_tier, or block export. The arbiter is the
-#                 terminal CONSTRAINT.
-#   META        — observation, auditing, complexity tracking, diffing.
-#                 Never restricts or binds. Read-only on epistemic state.
-#   OUTPUT      — materializers, API servers. Serve pre-computed state.
-#                 Must not re-compute or override constraint decisions.
-#
-# Rule: Only CONSTRAINT modules may bind final epistemic outcome.
-# ---------------------------------------------------------------------------
+# Each backend module has one type:
+#   INPUT       static data, registries, loaders. No binding decisions.
+#   TRANSFORM   computation, scoring, classification. May restrict, but
+#               never makes a final binding decision alone.
+#   CONSTRAINT  binding epistemic decisions. Only these modules may set
+#               ranking_eligible, publishability or governance_tier, or
+#               block export. The arbiter is the last CONSTRAINT to run.
+#   META        observation, auditing, complexity tracking, diffing. Never
+#               restricts or binds; read-only on epistemic state.
+#   OUTPUT      materializers and API servers. Serve pre-computed state and
+#               must not recompute or override constraint decisions.
 
 MODULE_TYPES: dict[str, str] = {
-    # CONSTRAINT — modules that make binding epistemic decisions
     "enforcement_matrix": "CONSTRAINT",
     "truth_resolver": "CONSTRAINT",
     "epistemic_arbiter": "CONSTRAINT",
     "publishability": "CONSTRAINT",
     "invariants": "CONSTRAINT",
     "epistemic_invariants": "CONSTRAINT",
-    # TRANSFORM — computation/classification, no final binding
     "governance": "TRANSFORM",
     "severity": "TRANSFORM",
     "eligibility": "TRANSFORM",
@@ -165,7 +130,6 @@ MODULE_TYPES: dict[str, str] = {
     "permitted_scope": "TRANSFORM",
     "external_authority_registry": "TRANSFORM",
     "epistemic_hierarchy": "TRANSFORM",
-    # INPUT — static data and loaders
     "constants": "INPUT",
     "calibration": "INPUT",
     "calibration_config": "INPUT",
@@ -175,12 +139,10 @@ MODULE_TYPES: dict[str, str] = {
     "hashing": "INPUT",
     "benchmark_mapping_audit": "INPUT",
     "causal_graph": "INPUT",
-    # META — observation, no epistemic binding
     "audit_replay": "META",
     "complexity_budget": "META",
     "snapshot_diff": "META",
     "provenance": "META",
-    # OUTPUT — materializers and servers
     "export_snapshot": "OUTPUT",
     "isi_api_v01": "OUTPUT",
     "signing": "OUTPUT",

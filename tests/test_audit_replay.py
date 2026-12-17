@@ -1,7 +1,3 @@
-"""
-tests/test_audit_replay.py — Tests for Audit Replay Engine (Section 7)
-"""
-
 from __future__ import annotations
 
 import unittest
@@ -14,8 +10,6 @@ from backend.audit_replay import (
 
 
 class TestAuditStatus(unittest.TestCase):
-    """Audit statuses must be formally defined."""
-
     def test_three_statuses(self):
         self.assertEqual(len(VALID_AUDIT_STATUSES), 3)
 

@@ -1,15 +1,3 @@
-"""
-tests/test_cache.py — Tests for SnapshotCache and Cache Key Generation
-
-Verifies:
-    1. Cache keys are deterministic.
-    2. Cache stores and retrieves correctly.
-    3. TTL expiry works.
-    4. LRU eviction works.
-    5. Invalidation works (single, all, prefix).
-    6. Stats tracking is correct.
-"""
-
 from __future__ import annotations
 
 import time
@@ -23,8 +11,6 @@ from backend.cache import (
 
 
 class TestCacheKeyGeneration(unittest.TestCase):
-    """Cache key determinism tests."""
-
     def test_same_inputs_same_key(self):
         k1 = compute_cache_key("DE", "v0.1", {"axes": {1: 0.5}})
         k2 = compute_cache_key("DE", "v0.1", {"axes": {1: 0.5}})
@@ -62,8 +48,6 @@ class TestCacheKeyGeneration(unittest.TestCase):
 
 
 class TestSnapshotCacheBasics(unittest.TestCase):
-    """Basic cache operations."""
-
     def test_put_and_get(self):
         cache = SnapshotCache()
         cache.put("key1", {"country": "DE", "score": 0.5})
@@ -93,8 +77,6 @@ class TestSnapshotCacheBasics(unittest.TestCase):
 
 
 class TestSnapshotCacheTTL(unittest.TestCase):
-    """TTL expiry tests."""
-
     def test_expired_entry_returns_none(self):
         cache = SnapshotCache(ttl_seconds=0.05)
         cache.put("k1", {"x": 1})
@@ -118,8 +100,6 @@ class TestSnapshotCacheTTL(unittest.TestCase):
 
 
 class TestSnapshotCacheLRU(unittest.TestCase):
-    """LRU eviction tests."""
-
     def test_evicts_oldest_at_capacity(self):
         cache = SnapshotCache(max_entries=2)
         cache.put("k1", {"a": 1})
@@ -140,8 +120,6 @@ class TestSnapshotCacheLRU(unittest.TestCase):
 
 
 class TestSnapshotCacheInvalidation(unittest.TestCase):
-    """Cache invalidation tests."""
-
     def test_invalidate_single(self):
         cache = SnapshotCache()
         cache.put("k1", {"a": 1})
@@ -174,8 +152,6 @@ class TestSnapshotCacheInvalidation(unittest.TestCase):
 
 
 class TestSnapshotCacheStats(unittest.TestCase):
-    """Cache statistics tests."""
-
     def test_initial_stats(self):
         cache = SnapshotCache()
         stats = cache.stats
@@ -197,7 +173,7 @@ class TestSnapshotCacheStats(unittest.TestCase):
     def test_metadata_stored(self):
         cache = SnapshotCache()
         cache.put("k1", {"a": 1}, metadata={"version": "v0.1"})
-        # Metadata is internal — the get returns only data
+        # get() returns only the data, not the metadata.
         result = cache.get("k1")
         self.assertEqual(result["a"], 1)
 

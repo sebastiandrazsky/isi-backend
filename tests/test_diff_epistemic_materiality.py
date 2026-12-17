@@ -1,14 +1,4 @@
-"""
-tests.test_diff_epistemic_materiality — Epistemic Materiality in Diffs
-
-Verifies:
-    - Diffs must detect suppression status changes.
-    - Diffs must detect ranking eligibility changes.
-    - Diffs must detect authority conflict changes.
-    - Diffs must detect confidence cap changes.
-    - Diffs must detect publishability status changes.
-    - Arbiter status changes are material changes.
-"""
+"""Diffs between arbiter verdicts must flag changes that alter which claims can be made."""
 
 from __future__ import annotations
 
@@ -18,20 +8,10 @@ from backend.epistemic_arbiter import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
-    """Detect epistemically material changes between two arbiter verdicts.
-
-    This is the diff-level materiality check: if the arbiter's
-    verdict changes in a way that affects what claims can be made,
-    the diff MUST surface it.
-    """
+    """List the changes between two arbiter verdicts, each marked material or not."""
     changes: list[dict] = []
 
-    # Status change
     old_status = old_verdict.get("final_epistemic_status")
     new_status = new_verdict.get("final_epistemic_status")
     if old_status != new_status:
@@ -42,7 +22,6 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
             "material": True,
         })
 
-    # Confidence cap change
     old_cap = old_verdict.get("final_confidence_cap", 1.0)
     new_cap = new_verdict.get("final_confidence_cap", 1.0)
     if abs(old_cap - new_cap) > 1e-6:
@@ -53,7 +32,6 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
             "material": abs(old_cap - new_cap) > 0.05,
         })
 
-    # Publishability change
     old_pub = old_verdict.get("final_publishability")
     new_pub = new_verdict.get("final_publishability")
     if old_pub != new_pub:
@@ -64,7 +42,6 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
             "material": True,
         })
 
-    # Allowed claims change
     old_allowed = set(old_verdict.get("final_allowed_claims", []))
     new_allowed = set(new_verdict.get("final_allowed_claims", []))
     lost_claims = old_allowed - new_allowed
@@ -77,7 +54,6 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
             "material": len(lost_claims) > 0,
         })
 
-    # Forbidden claims change
     old_forbidden = set(old_verdict.get("final_forbidden_claims", []))
     new_forbidden = set(new_verdict.get("final_forbidden_claims", []))
     newly_forbidden = new_forbidden - old_forbidden
@@ -90,7 +66,6 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
             "material": len(newly_forbidden) > 0,
         })
 
-    # Binding constraints change
     old_constraints = set(old_verdict.get("binding_constraints", []))
     new_constraints = set(new_verdict.get("binding_constraints", []))
     if old_constraints != new_constraints:
@@ -111,13 +86,7 @@ def _detect_epistemic_diff(old_verdict: dict, new_verdict: dict) -> dict:
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: STATUS CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestStatusChanges:
-    """Arbiter status transitions must be detected."""
-
     def test_valid_to_blocked_detected(self):
         old = adjudicate(country="DE")
         new = adjudicate(
@@ -149,13 +118,7 @@ class TestStatusChanges:
         assert diff["n_epistemic_changes"] == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: RANKING ELIGIBILITY CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestRankingEligibilityChanges:
-    """Changes in ranking eligibility must be material."""
-
     def test_ranking_lost_is_material(self):
         old = adjudicate(country="DE")
         new = adjudicate(
@@ -188,13 +151,7 @@ class TestRankingEligibilityChanges:
         assert diff["has_epistemic_diff"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: CONFIDENCE CAP CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestConfidenceCapChanges:
-    """Confidence cap changes must be detected and assessed for materiality."""
-
     def test_large_cap_change_is_material(self):
         old = adjudicate(country="DE")
         new = adjudicate(
@@ -219,13 +176,7 @@ class TestConfidenceCapChanges:
         assert len(cap_changes) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: PUBLISHABILITY CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPublishabilityChanges:
-    """Publishability status transitions must be material."""
-
     def test_publishable_to_not_publishable_is_material(self):
         old = adjudicate(country="DE")
         new = adjudicate(
@@ -245,13 +196,7 @@ class TestPublishabilityChanges:
         assert len(pub_changes) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: FORBIDDEN CLAIMS CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestForbiddenClaimsChanges:
-    """New forbidden claims must be detected as material."""
-
     def test_newly_forbidden_claims_detected(self):
         old = adjudicate(country="DE")
         new = adjudicate(
@@ -272,13 +217,7 @@ class TestForbiddenClaimsChanges:
         assert len(forbidden_changes) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: BINDING CONSTRAINTS CHANGES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestBindingConstraintsChanges:
-    """Binding constraint additions/removals must be detected."""
-
     def test_new_binding_constraint_detected(self):
         old = adjudicate(country="DE")
         new = adjudicate(

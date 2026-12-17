@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Download the correct Eurostat maritime bilateral freight dataset.
+"""Download the Eurostat maritime freight dataset that has bilateral partners.
 
-The correct dataset for bilateral maritime freight is mar_go_am
-(Maritime transport - goods - annual data - main ports aggregate).
-This has a par_mar (partner maritime country) dimension.
-
-Alternative: mar_go_aa (all ports) — may also have par_mar.
-
-The mar_sg_am_cw dataset (short-sea shipping by coastline weight)
-does NOT have bilateral partner data and is NOT suitable.
+mar_go_am (maritime transport, goods, annual, main ports) has a
+par_mar (partner maritime country) dimension. mar_go_aa (all ports)
+may have it too. mar_sg_am_cw (short-sea shipping by coastline and
+weight) has no partner data, so it cannot be used.
 """
 import csv
 import io
@@ -33,7 +29,7 @@ MARITIME_ISO2 = {
     "SE": "se", "SI": "si",
 }
 
-# Datasets to try, in order. We need one with par_mar column.
+# Tried in order; only a dataset with a partner (par_mar) column is usable.
 DATASETS_TO_TRY = [
     "mar_go_am",     # Main ports - has par_mar
     "mar_go_aa",     # All ports - may have par_mar
@@ -42,7 +38,7 @@ DATASETS_TO_TRY = [
 
 
 def download_and_check(ds_code):
-    """Download dataset and check if it has a partner column."""
+    """Download a dataset; return its text if it has a partner column, else None."""
     url = f"{EUROSTAT_BASE}/{ds_code}/"
     params = {"format": "SDMX-CSV", "compressed": "false"}
     print(f"\n  Trying {ds_code}...")
@@ -56,7 +52,6 @@ def download_and_check(ds_code):
         header = lines[0]
         print(f"    Header: {header}")
         
-        # Check for partner column
         header_lower = header.lower()
         has_partner = any(p in header_lower for p in ["par_mar", "partner"])
         has_reporter = any(p in header_lower for p in ["rep_mar", "geo", "reporter"])
@@ -82,11 +77,10 @@ def download_and_check(ds_code):
 
 
 def split_by_country(csv_text):
-    """Split CSV by reporter country, write per-country files."""
+    """Write one CSV per maritime reporter; return the number of files written."""
     reader = csv.DictReader(io.StringIO(csv_text))
     fieldnames = reader.fieldnames
     
-    # Find reporter column
     reporter_col = None
     for col in fieldnames:
         if col.lower().strip() in ("rep_mar", "geo", "reporter"):
@@ -97,7 +91,6 @@ def split_by_country(csv_text):
         print(f"  No reporter column found")
         return 0
     
-    # Group by country
     by_country = {}
     for row in reader:
         geo = row[reporter_col].strip().upper()
@@ -109,7 +102,6 @@ def split_by_country(csv_text):
             by_country[geo] = []
         by_country[geo].append(row)
     
-    # Write per-country files
     count = 0
     for geo, rows in sorted(by_country.items()):
         iso_lower = MARITIME_ISO2[geo]

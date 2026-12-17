@@ -1,30 +1,18 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 2: Energy Sovereignty (Global Scope)
+"""ISI v1.1 Axis 2 (energy import dependency) for the global expansion countries.
 
-Computes energy import dependency for expansion countries.
+Norway can appear in Eurostat energy data (EFTA reporting); if it is in the
+v1.0 energy output, that score is used as is. AU, CN, GB, JP, KR and US need
+UN Comtrade fuel imports, parsed by parse_comtrade.py.
 
-Data source strategy:
-  - Norway (NO): May appear in Eurostat energy data (EFTA reporting).
-    If present in the existing v1.0 energy pipeline output, use it directly.
-  - AU, CN, GB, JP, KR, US: Require UN Comtrade fuel import data
-    parsed via parse_comtrade.py → energy fuel flat files.
+The v1.0 energy pipeline does not filter to EU-27, so any country Eurostat
+covers already has a score in energy_dependency_2024.csv.
 
-The existing v1.0 energy pipeline (aggregate_energy_fuel_concentration.py,
-compute_energy_axis_score.py) is fully country-agnostic — it processes ALL
-geo codes in its input without EU-27 filtering. Therefore:
-  - If Eurostat covers a country, its score appears in energy_dependency_2024.csv
-  - For non-Eurostat countries, we compute from Comtrade flat data
-
-Energy methodology:
-  For each country i, for each fuel type f:
-    C_i^{f} = HHI on supplier shares for fuel f imports
-    W_i^{f} = total import volume for fuel f
+For country i and fuel f, C_i^f is the HHI of supplier shares and W_i^f the
+import volume:
   EnergyDependency_i = SUM_f [C_i^f * W_i^f] / SUM_f W_i^f
 
-  Single-channel axis (no A/B distinction).
-  basis = "BOTH" (single formula, fully determined).
-
-Producer inversion applies: US, AU, NO are major energy exporters.
+Producer inversion applies: US, AU and NO are major energy exporters.
 
 Inputs:
   data/processed/energy/energy_dependency_2024.csv (Eurostat path, if countries present)
@@ -63,11 +51,8 @@ BOUND_TOL = 1e-9
 
 
 def load_eurostat_energy_scores() -> dict[str, float]:
-    """Load pre-computed energy scores from v1.0 pipeline output.
-
-    Returns dict: geo → energy_dependency score.
-    Only includes Phase 1 countries that happen to be in Eurostat data.
-    """
+    """Return {geo: energy_dependency} from the v1.0 output, for the Phase 1
+    countries that Eurostat happens to cover."""
     scores: dict[str, float] = {}
 
     if not EUROSTAT_ENERGY_FILE.is_file():
@@ -83,19 +68,14 @@ def load_eurostat_energy_scores() -> dict[str, float]:
 
 
 def compute_energy_from_comtrade(flat_path: Path) -> dict[str, float]:
-    """Compute energy dependency from Comtrade flat file.
+    """Return {geo: energy_dependency} from the Comtrade flat file.
 
-    Uses the same weighted-HHI methodology as v1.0.
-    Groups by HS-4 prefix as fuel type proxy:
-      2701 → coal, 2709 → crude, 2710 → petroleum products,
-      2711 → natural gas, 2716 → electricity.
-
-    Returns dict: geo → energy_dependency score.
+    Same weighted-HHI method as v1.0, with the HS-4 prefix standing in for
+    fuel type.
     """
     if not flat_path.is_file():
         return {}
 
-    # Accumulate (reporter, fuel_group, partner) → value
     triple: defaultdict[tuple[str, str, str], float] = defaultdict(float)
 
     HS4_TO_FUEL = {
@@ -118,7 +98,6 @@ def compute_energy_from_comtrade(flat_path: Path) -> dict[str, float]:
             if value <= 0:
                 continue
 
-            # Map HS-6 code to fuel group via HS-4 prefix
             hs4 = code[:4]
             fuel = HS4_TO_FUEL.get(hs4)
             if fuel is None:
@@ -126,13 +105,10 @@ def compute_energy_from_comtrade(flat_path: Path) -> dict[str, float]:
 
             triple[(reporter, fuel, partner)] += value
 
-    # Compute per-fuel HHI and volume, then weighted average
-    # fuel_totals: (reporter, fuel) → total import value
     fuel_totals: defaultdict[tuple[str, str], float] = defaultdict(float)
     for (rep, fuel, _partner), val in triple.items():
         fuel_totals[(rep, fuel)] += val
 
-    # fuel HHI: (reporter, fuel) → HHI
     fuel_hhi: dict[tuple[str, str], float] = {}
     for (rep, fuel), total in fuel_totals.items():
         if total <= 0:
@@ -144,7 +120,6 @@ def compute_energy_from_comtrade(flat_path: Path) -> dict[str, float]:
                 hhi += share ** 2
         fuel_hhi[(rep, fuel)] = hhi
 
-    # Weighted average across fuels
     scores: dict[str, float] = {}
     reporters = {rep for (rep, _) in fuel_totals}
 
@@ -162,8 +137,7 @@ def compute_energy_from_comtrade(flat_path: Path) -> dict[str, float]:
 
 
 def compute_axis_2() -> list[AxisResult]:
-    """Compute Axis 2 for all Phase 1 countries."""
-    # Strategy: try Eurostat first, then Comtrade
+    # Eurostat takes precedence; Comtrade fills the rest.
     eurostat_scores = load_eurostat_energy_scores()
 
     comtrade_flat = COMTRADE_FLAT_DIR / "comtrade_energy_fuels_2022_2024_flat.csv"
@@ -175,11 +149,9 @@ def compute_axis_2() -> list[AxisResult]:
     for country in countries:
         warnings: list[str] = []
 
-        # Producer inversion
         if is_producer_inverted(country, 2):
             warnings.append("W-PRODUCER-INVERSION")
 
-        # Determine score and source
         score = None
         source = ""
 
@@ -191,7 +163,6 @@ def compute_axis_2() -> list[AxisResult]:
             source = "COMTRADE_ENERGY_2022_2024"
             warnings.append("W-HS6-GRANULARITY")  # Comtrade = HS6, not full Eurostat detail
         else:
-            # No data from either source
             result = make_invalid_axis(
                 country=country,
                 axis_id=2,
@@ -202,7 +173,6 @@ def compute_axis_2() -> list[AxisResult]:
             results.append(result)
             continue
 
-        # Bound check
         if score < -BOUND_TOL or score > 1.0 + BOUND_TOL:
             print(
                 f"FATAL: Axis 2 score out of bounds for {country}: {score}",
@@ -211,10 +181,9 @@ def compute_axis_2() -> list[AxisResult]:
             sys.exit(1)
         score = round(max(0.0, min(1.0, score)), ROUND_PRECISION)
 
-        # Energy is single-channel — no structural Channel B exists.
-        # Use basis="BOTH" ONLY when the full fuel-weighted methodology
-        # applies (Eurostat with all fuel types). Comtrade-sourced scores
-        # with reduced granularity use A_ONLY to prevent false comparability.
+        # Energy has no structural Channel B. basis="BOTH" is reserved for the
+        # full fuel-weighted method (Eurostat, all fuel types). Coarser
+        # Comtrade scores get A_ONLY so they are not read as comparable.
         if source == "EUROSTAT_ENERGY_2024":
             basis = "BOTH"
             validity = "VALID"

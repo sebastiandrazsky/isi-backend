@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
-"""ISI v1.1 — Axis 4: Defense Sovereignty (Global Scope)
+"""ISI v1.1 Axis 4 (defense dependency) for the global expansion countries.
 
-Computes defense dependency for expansion countries using:
-  Channel A: Aggregate supplier concentration (HHI on TIV shares)
-  Channel B: Capability-weighted supplier concentration (block-weighted HHI)
+Channel A is the supplier HHI on TIV shares. Channel B is the supplier HHI
+per capability block, weighted by block volume. The channels are combined
+with the same volume-weighted mean as v1.0.
 
-This script reads the SAME intermediate SIPRI bilateral flat CSV
-produced by the existing v1.0 parser (parse_defense_sipri_raw.py).
-The flat file contains ALL recipient/supplier pairs in the SIPRI
-database, not just EU-27. The EU-27 filter is only in the v1.0
-channel computation scripts (compute_defense_channel_a.py, _b.py).
+Reads the SIPRI bilateral flat CSV written by the v1.0 parser
+(parse_defense_sipri_raw.py). That file holds every recipient/supplier pair
+in SIPRI; the EU-27 filter lives only in the v1.0 channel scripts, so this
+script applies the Phase 1 filter itself.
 
-This script computes both channels from the raw flat CSV, filters
-to the Phase 1 scope, then aggregates cross-channel per the same
-weighted-mean methodology as v1.0.
-
-CRITICAL SEMANTIC RULES:
-  - Zero-bilateral-suppliers → score = 0.0, basis = "NO_BILATERAL_SUPPLIERS"
-    (same locked semantic as v1.0 — no bilateral imports = zero concentration)
-  - Major exporters (US, CN) get W-PRODUCER-INVERSION warning
-    (does NOT modify score — flag only)
+A country with no bilateral SIPRI suppliers scores 0.0 (zero external
+concentration, the locked v1.0 rule), not missing. Major exporters (US, CN)
+get W-PRODUCER-INVERSION, which does not change the score.
 
 Input:
   data/processed/defense/sipri_bilateral_2019_2024_flat.csv
@@ -31,7 +24,7 @@ Output:
 Constraint spec references:
   - Section 5.1 (axis validity framework)
   - Section 8.2 (cross-channel aggregation)
-  - Section 8.3 (HHI formula — not percentile)
+  - Section 8.3 (HHI formula, not percentile)
   - Section 10 (producer inversion)
 """
 
@@ -112,7 +105,6 @@ def compute_channel_b(
 
     Returns (concentration_by_country, volume_by_country).
     """
-    # (rec, block, sup) → TIV
     triple_tiv: defaultdict[tuple[str, str, str], float] = defaultdict(float)
 
     for row in flat_rows:
@@ -122,12 +114,10 @@ def compute_channel_b(
         tiv = float(row["tiv"])
         triple_tiv[(rec, blk, sup)] += tiv
 
-    # block totals: (rec, blk) → total
     block_totals: defaultdict[tuple[str, str], float] = defaultdict(float)
     for (rec, blk, sup), val in triple_tiv.items():
         block_totals[(rec, blk)] += val
 
-    # per-recipient totals and block HHIs
     rec_totals: defaultdict[str, float] = defaultdict(float)
     block_hhis: dict[tuple[str, str], float] = {}
 
@@ -163,32 +153,22 @@ def compute_channel_b(
 
 
 def load_flat_csv_for_scope(filepath: Path) -> list[dict[str, str]]:
-    """Load SIPRI flat CSV, filtering to Phase 1 recipient countries.
+    """Load SIPRI flat CSV rows whose recipient is in the Phase 1 scope.
 
-    The flat CSV uses canonical ISO-2 codes produced by
-    parse_defense_sipri_raw.py. The SIPRI parser maps SIPRI recipient
-    names to Eurostat codes for EU-27, but the flat file also contains
-    entries for non-EU countries if they were mapped in SUPPLIER_NAME_TO_CODE.
-
-    For expansion countries, we need to check if the flat file uses
-    SIPRI country names or ISO-2 codes in recipient_country.
-    The existing parser maps recipients via SIPRI_TO_EUROSTAT → ISO-2.
+    recipient_country may hold an ISO-2 code or a SIPRI country name. Names
+    are mapped through SIPRI_TO_CANONICAL_EXPANSION and rewritten in the row.
     """
     rows: list[dict[str, str]] = []
 
-    # Build reverse lookup: ISO-2 codes that are in Phase 1 scope
     scope_codes = PHASE1_EXPANSION_CODES
 
     with open(filepath, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
             rec = row["recipient_country"].strip()
-            # The flat file may contain ISO-2 codes directly, or we may
-            # need SIPRI name → canonical mapping
             if rec in scope_codes:
                 rows.append(row)
             else:
-                # Try SIPRI name mapping
                 canonical = SIPRI_TO_CANONICAL_EXPANSION.get(rec)
                 if canonical is not None:
                     row["recipient_country"] = canonical
@@ -198,7 +178,6 @@ def load_flat_csv_for_scope(filepath: Path) -> list[dict[str, str]]:
 
 
 def compute_axis_4() -> list[AxisResult]:
-    """Compute Axis 4 for all Phase 1 countries."""
     if not INPUT_FILE.is_file():
         print(f"FATAL: SIPRI flat CSV not found: {INPUT_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -223,7 +202,6 @@ def compute_axis_4() -> list[AxisResult]:
         has_a = c_a is not None and w_a > 0.0
         has_b = c_b is not None and w_b > 0.0
 
-        # Producer inversion check
         if is_producer_inverted(country, 4):
             warnings.append("W-PRODUCER-INVERSION")
 
@@ -240,10 +218,8 @@ def compute_axis_4() -> list[AxisResult]:
             basis = "B_ONLY"
             validity = "A_ONLY"
         else:
-            # ZERO-DEPENDENCY SEMANTIC (same as v1.0 locked rule):
-            # Country has NO bilateral SIPRI supplier entries.
-            # This means zero external supplier concentration → score = 0.0
-            # NOT missing data, NOT estimated.
+            # No bilateral SIPRI suppliers means zero external concentration
+            # (locked v1.0 rule). This is a defined 0.0, not missing data.
             score = 0.0
             basis = "BOTH"  # structural zero, fully defined
             validity = "VALID"
@@ -259,7 +235,8 @@ def compute_axis_4() -> list[AxisResult]:
             sys.exit(1)
         score = round(max(0.0, min(1.0, score)), ROUND_PRECISION)
 
-        # Validity override for producer inversion + low score
+        # A major exporter with a near-zero score is treated as a likely
+        # sanctions artifact, not as low dependency.
         if is_producer_inverted(country, 4) and score < 0.05:
             validity = "DEGRADED"
             warnings.append("W-SANCTIONS-DISTORTION")

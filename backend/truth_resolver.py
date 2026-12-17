@@ -1,33 +1,11 @@
-"""
-backend.truth_resolver — Single Authoritative Truth Resolution Layer
+"""Resolve one authoritative value for each exported field.
 
-SECTION 3 of Final Closure Pass: Truth Resolution.
+Layers can disagree: a country can be ranking-eligible by governance and
+excluded by construct enforcement. resolve_truth() settles each conflict by
+the priority order below and records every conflict and resolution. Export
+must use only its final_* values.
 
-Problem addressed:
-    Multiple layers compute governance tier, ranking eligibility,
-    usability class, and comparability — but they can DISAGREE.
-    Without a single resolution point, the system outputs conflicting
-    signals. A country can be simultaneously "ranking eligible" by
-    governance and "excluded" by construct enforcement.
-
-Solution:
-    The truth resolver takes all layer outputs and the enforcement
-    matrix result, and produces a SINGLE set of authoritative final
-    values. These are the ONLY values that may appear in export.
-
-Design contract:
-    - Every exported field has ONE authoritative source.
-    - Conflicts between layers are resolved by priority order.
-    - Resolution decisions are logged and auditable.
-    - The truth_status field indicates overall coherence:
-        VALID:    No conflicts — all layers agree.
-        DEGRADED: Conflicts resolved by priority — output is usable
-                  but some layers disagree.
-        INVALID:  Irreconcilable conflicts — export should include
-                  explicit warnings.
-    - NEVER export without running truth resolution.
-
-Priority order (from highest authority to lowest):
+Priority, highest first:
     1. Enforcement matrix (binding consequences)
     2. Reality conflicts (empirical contradictions)
     3. Construct enforcement (structural validity)
@@ -42,15 +20,10 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TRUTH STATUS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TruthStatus:
-    """Classification of truth resolution outcome."""
-    VALID = "VALID"         # All layers agree — no conflicts
+    VALID = "VALID"         # No conflicts between layers
     DEGRADED = "DEGRADED"   # Conflicts resolved by priority
-    INVALID = "INVALID"     # Irreconcilable contradictions
+    INVALID = "INVALID"     # Enforcement blocked export
 
 
 VALID_TRUTH_STATUSES = frozenset({
@@ -59,7 +32,7 @@ VALID_TRUTH_STATUSES = frozenset({
     TruthStatus.INVALID,
 })
 
-# Governance tier ordering (index = severity, higher = worse)
+# Higher index means a more restrictive tier.
 TIER_ORDER = {
     "FULLY_COMPARABLE": 0,
     "PARTIALLY_COMPARABLE": 1,
@@ -71,24 +44,16 @@ TIER_FROM_ORDER = {v: k for k, v in TIER_ORDER.items()}
 
 
 def _worst_tier(*tiers: str) -> str:
-    """Return the worst (most restrictive) tier from given tiers."""
+    """Return the most restrictive tier. Unknown tiers count as NON_COMPARABLE."""
     worst_idx = max(TIER_ORDER.get(t, 3) for t in tiers)
     return TIER_FROM_ORDER.get(worst_idx, "NON_COMPARABLE")
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TRUTH RESOLUTION
-# ═══════════════════════════════════════════════════════════════════════════
 
 def resolve_truth(
     state: dict[str, Any],
     enforcement_result: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resolve the single authoritative truth from all layer outputs.
-
-    This function takes the complete computed state and the enforcement
-    matrix result, and produces the final, authoritative values for
-    every user-facing field.
+    """Resolve the final value of every user-facing field.
 
     Args:
         state: Complete pipeline state dict.
@@ -108,14 +73,13 @@ def resolve_truth(
     conflicts: list[dict[str, Any]] = []
     resolutions: list[dict[str, Any]] = []
 
-    # ── Start from enforcement result (highest authority) ──
+    # The enforcement result has the highest authority, so start from it.
     final_tier = enforcement_result["enforced_governance_tier"]
     final_ranking = enforcement_result["enforced_ranking_eligible"]
     final_comparable = enforcement_result["enforced_cross_country_comparable"]
     final_composite_suppressed = enforcement_result["enforced_composite_suppressed"]
     final_usability = enforcement_result.get("enforced_usability_class")
 
-    # ── Extract layer opinions ──
     governance = state.get("governance", {})
     gov_tier = governance.get("governance_tier", "NON_COMPARABLE")
     gov_ranking = governance.get("ranking_eligible", False)
@@ -140,9 +104,6 @@ def resolve_truth(
     inv = state.get("invariant_assessment", {})
     inv_critical = inv.get("has_critical", False) if inv else False
 
-    # ── Detect and resolve conflicts ──
-
-    # Conflict 1: Governance tier vs enforcement tier
     if gov_tier != final_tier:
         conflicts.append({
             "conflict_id": "TRUTH-C001",
@@ -161,7 +122,6 @@ def resolve_truth(
             "reason": "Enforcement matrix has highest authority.",
         })
 
-    # Conflict 2: Governance ranking vs enforcement ranking
     if gov_ranking != final_ranking:
         conflicts.append({
             "conflict_id": "TRUTH-C002",
@@ -183,9 +143,8 @@ def resolve_truth(
             ),
         })
 
-    # Conflict 3: Construct producible vs composite suppressed
     if not ce_producible and not final_composite_suppressed:
-        # This shouldn't happen if enforcement is correct, but catch it
+        # Enforcement should already have suppressed it. This is a safety net.
         final_composite_suppressed = True
         conflicts.append({
             "conflict_id": "TRUTH-C003",
@@ -205,7 +164,6 @@ def resolve_truth(
             "reason": "Construct invalidity always suppresses composite.",
         })
 
-    # Conflict 4: Usability class vs trust level
     if fv_trust == "DO_NOT_USE" and final_usability not in (
         "INVALID_FOR_COMPARISON", None
     ):
@@ -228,7 +186,6 @@ def resolve_truth(
             "reason": "DO_NOT_USE trust level overrides all usability.",
         })
 
-    # Conflict 5: Ranking eligible but alignment DIVERGENT
     if final_ranking and ev_alignment == "DIVERGENT":
         final_ranking = False
         conflicts.append({
@@ -248,7 +205,6 @@ def resolve_truth(
             "reason": "DIVERGENT alignment incompatible with ranking.",
         })
 
-    # Conflict 6: Reality conflicts CRITICAL but ranking not excluded
     if rc_critical and final_ranking:
         final_ranking = False
         conflicts.append({
@@ -268,7 +224,6 @@ def resolve_truth(
             "reason": "CRITICAL reality conflicts exclude from ranking.",
         })
 
-    # Conflict 7: Invariant CRITICAL but usability not downgraded
     if inv_critical and final_usability in (
         "TRUSTED_COMPARABLE", "COMPARABLE_WITH_CAVEATS"
     ):
@@ -292,7 +247,6 @@ def resolve_truth(
             "reason": "CRITICAL invariant violations require usability downgrade.",
         })
 
-    # ── Determine truth status ──
     if enforcement_result.get("export_blocked", False):
         truth_status = TruthStatus.INVALID
     elif not conflicts:
@@ -300,18 +254,14 @@ def resolve_truth(
     else:
         truth_status = TruthStatus.DEGRADED
 
-    # If usability wasn't set by any layer, use the original
     if final_usability is None:
         final_usability = du_class
 
-    # ── Consistency assertions ──
-    # NON_COMPARABLE → nothing comparative
     if final_tier == "NON_COMPARABLE":
         final_ranking = False
         final_comparable = False
         final_composite_suppressed = True
 
-    # LOW_CONFIDENCE → no ranking
     if final_tier == "LOW_CONFIDENCE":
         final_ranking = False
 

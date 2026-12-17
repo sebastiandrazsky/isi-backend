@@ -1,32 +1,8 @@
-"""
-backend.epistemic_dependencies — Output Dependency Graph
+"""Output dependency graph: which axes each output type depends on.
 
-TRUE FINAL PASS v3, SECTION 7: Explicit Dependency Graph.
-
-Problem addressed:
-    When a failure occurs in one axis, the system must know WHICH
-    outputs actually depend on that axis. Without an explicit
-    dependency graph, the system either:
-    (a) conservatively kills all outputs (overcollapse), or
-    (b) lets invalid outputs through (undercollapse).
-
-Solution:
-    An explicit, auditable mapping from each output type to the
-    axes it requires. All propagation decisions must consult this
-    graph. No propagation is allowed without explicit dependency.
-
-Design contract:
-    - Every output type has a declared dependency set.
-    - No axis failure propagates unless a dependency chain exists.
-    - Composite depends on ALL axes by default.
-    - Ranking depends on composite.
-    - Per-axis insights depend only on their own axis.
-    - The dependency graph is static and deterministic.
-
-Honesty note:
-    "If we suppress an output because Axis 3 failed but the output
-    has no dependency on Axis 3, we have committed an epistemic
-    error — we punished a valid signal for an unrelated failure."
+An axis failure only affects outputs that declare a dependency on that
+axis. Without the graph, a failure would either take down every output or
+let invalid ones through. The graph is static.
 """
 
 from __future__ import annotations
@@ -34,12 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# OUTPUT TYPES
-# ═══════════════════════════════════════════════════════════════════════════
-
 class OutputType:
-    """Types of outward-facing outputs the system can produce."""
     RANKING = "ranking"
     COMPOSITE = "composite"
     AXIS_INSIGHT = "axis_insight"
@@ -60,20 +31,14 @@ VALID_OUTPUT_TYPES = frozenset({
 })
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# DEPENDENCY GRAPH — output → required axes
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Which axes each output type depends on.
-# An output is ONLY affected by failures in its declared dependencies.
+# An output is only affected by failures in its declared dependencies.
 OUTPUT_DEPENDENCIES: dict[str, frozenset[int]] = {
     # Ranking requires the composite, which requires all axes
     OutputType.RANKING: frozenset({1, 2, 3, 4, 5, 6}),
 
-    # Composite score requires all 6 axes
     OutputType.COMPOSITE: frozenset({1, 2, 3, 4, 5, 6}),
 
-    # Per-axis insight depends ONLY on its own axis
+    # Per-axis insight depends only on its own axis
     OutputType.AXIS_INSIGHT: frozenset(),  # resolved per-axis at query time
 
     # Policy claims require composite + governance (all axes)
@@ -85,23 +50,19 @@ OUTPUT_DEPENDENCIES: dict[str, frozenset[int]] = {
     # Country ordering requires ranking (all axes)
     OutputType.COUNTRY_ORDERING: frozenset({1, 2, 3, 4, 5, 6}),
 
-    # Individual axis score — depends only on that axis
+    # Axis score depends only on its own axis
     OutputType.AXIS_SCORE: frozenset(),  # resolved per-axis at query time
 }
 
 
 def get_axis_insight_dependencies(axis_id: int) -> frozenset[int]:
-    """Get dependencies for a specific axis insight.
+    """Return the dependencies of one axis insight: only its own axis.
 
-    Axis insights depend ONLY on their own axis.
-    This is the core of fault isolation: axis 3 failing
-    cannot affect axis 1 insight.
+    This is what isolates faults: an axis 3 failure cannot affect the
+    axis 1 insight.
 
     Args:
         axis_id: The axis (1–6).
-
-    Returns:
-        Frozenset containing only the specified axis.
     """
     if not 1 <= axis_id <= 6:
         raise ValueError(f"Invalid axis_id: {axis_id}. Must be 1–6.")
@@ -142,18 +103,12 @@ def is_output_affected(
     failed_axes: set[int],
     axis_id: int | None = None,
 ) -> bool:
-    """Check whether a specific output is affected by axis failures.
-
-    This is the fundamental isolation check. An output is affected
-    ONLY IF at least one of its dependencies has failed.
+    """Return True if at least one of the output's dependencies has failed.
 
     Args:
         output_type: The output type to check.
         failed_axes: Set of axis IDs that have failed.
         axis_id: Required for per-axis outputs.
-
-    Returns:
-        True if the output is affected by the failures.
     """
     deps = get_output_dependencies(output_type, axis_id=axis_id)
     return bool(deps & failed_axes)
@@ -164,14 +119,12 @@ def compute_affected_outputs(
 ) -> dict[str, Any]:
     """Compute which outputs are affected by a set of axis failures.
 
-    Uses the explicit dependency graph to determine exactly which
-    outputs must be degraded and which survive.
-
     Args:
         failed_axes: Set of axis IDs that have failed.
 
     Returns:
-        Mapping of each output type to its affected status.
+        Dict with affected_outputs and unaffected_outputs (global output
+        types plus axis_insight_<n> and axis_score_<n>) and per-axis detail.
     """
     if not failed_axes:
         return {
@@ -189,7 +142,6 @@ def compute_affected_outputs(
     affected: list[str] = []
     unaffected: list[str] = []
 
-    # Check global outputs (non-per-axis)
     for otype in sorted(VALID_OUTPUT_TYPES):
         if otype in (OutputType.AXIS_INSIGHT, OutputType.AXIS_SCORE):
             continue  # handled per-axis below
@@ -198,7 +150,6 @@ def compute_affected_outputs(
         else:
             unaffected.append(otype)
 
-    # Check per-axis outputs
     per_axis: dict[int, dict[str, Any]] = {}
     for ax in range(1, 7):
         ax_affected = ax in failed_axes
@@ -234,10 +185,9 @@ def compute_affected_outputs(
 def get_composite_weight_threshold() -> float:
     """Return the weight threshold for composite suppression.
 
-    If the combined weight of failed axes exceeds this threshold,
-    the composite should be SUPPRESSED (not just degraded).
-    Below this threshold, the composite should be DEGRADED with
-    caveats noting which axes are missing.
+    If the failed axes carry more than this share of total weight, the
+    composite is suppressed. Otherwise it is degraded, with caveats naming
+    the missing axes.
 
     Returns:
         Weight threshold (fraction of total weight).
@@ -251,8 +201,8 @@ def should_suppress_composite(
 ) -> dict[str, Any]:
     """Determine whether composite should be suppressed or degraded.
 
-    FI-004: Suppress composite only if weight threshold exceeded
-    or critical axis invalid. Otherwise degrade, do not remove.
+    FI-004: suppress the composite only if the failed weight exceeds the
+    threshold. Otherwise degrade it rather than remove it.
 
     Args:
         failed_axes: Set of failed axis IDs.
@@ -272,7 +222,6 @@ def should_suppress_composite(
         }
 
     if axis_weights is None:
-        # Default equal weights
         axis_weights = {ax: 1.0 / 6 for ax in range(1, 7)}
 
     total_weight = sum(axis_weights.values())

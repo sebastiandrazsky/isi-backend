@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Axis 6: Logistics / Freight Dependency
-Script 2: Parser
+"""ISI Axis 6 (logistics): parse raw Eurostat freight CSVs into one flat CSV.
 
-Reads raw Eurostat freight CSV files (validated by Script 1),
-normalises schemas across transport modes, and produces a single
-canonical flat CSV for Channel A and Channel B computation.
+Reads the raw files checked by ingest_logistics_freight_manual.py,
+normalises schemas across transport modes, and writes the single flat
+input for the Channel A and Channel B computations.
 
-Inputs (raw files, pre-validated by ingest gate):
+Inputs:
   data/raw/logistics/road_go_ia_lgtt.csv
   data/raw/logistics/road_go_ia_ugtt.csv
   data/raw/logistics/rail_go_intgong.csv
@@ -25,9 +24,7 @@ Output (waterfall):
   data/audit/logistics_parser_waterfall.csv
   Schema: stage,count
 
-This script does NOT aggregate.
-This script does NOT compute HHI.
-This script does NOT implement channels.
+No aggregation, HHI or channel logic happens here.
 
 Scope:
   Reporters: EU-27 only
@@ -36,8 +33,6 @@ Scope:
   Flow: imports only
   Modes: road, rail, maritime, iww
   Unit: tonnes (THS_T or derived)
-
-Task: ISI-LOGISTICS-PARSE
 """
 
 import csv
@@ -55,10 +50,6 @@ OUT_FILE = OUT_DIR / "logistics_freight_bilateral_flat.csv"
 AUDIT_FILE = OUT_DIR / "logistics_freight_bilateral_audit.csv"
 WATERFALL_FILE = AUDIT_DIR / "logistics_parser_waterfall.csv"
 
-# ──────────────────────────────────────────────────────────────
-# Canonical output schema
-# ──────────────────────────────────────────────────────────────
-
 FLAT_FIELDNAMES = [
     "reporter",
     "partner",
@@ -75,20 +66,12 @@ AUDIT_FIELDNAMES = [
     "n_years",
 ]
 
-# ──────────────────────────────────────────────────────────────
-# EU-27 canonical set (ISI standard)
-# ──────────────────────────────────────────────────────────────
-
 EU27 = frozenset([
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE",
     "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT",
     "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO",
     "SE", "SI", "SK",
 ])
-
-# ──────────────────────────────────────────────────────────────
-# Aggregate codes to reject (reporters and partners)
-# ──────────────────────────────────────────────────────────────
 
 REJECT_AGGREGATES = frozenset([
     "EU27_2020", "EU28", "EU27_2007", "EU25", "EU15",
@@ -97,15 +80,7 @@ REJECT_AGGREGATES = frozenset([
     "NSP", "NSP_E", "UNK",
 ])
 
-# ──────────────────────────────────────────────────────────────
-# Valid years
-# ──────────────────────────────────────────────────────────────
-
 VALID_YEARS = frozenset(["2022", "2023", "2024"])
-
-# ──────────────────────────────────────────────────────────────
-# Maritime file mapping
-# ──────────────────────────────────────────────────────────────
 
 MARITIME_ISO2_FILE = {
     "BE": "be", "BG": "bg", "CY": "cy", "DE": "de", "DK": "dk",
@@ -115,10 +90,7 @@ MARITIME_ISO2_FILE = {
     "SE": "se", "SI": "si",
 }
 
-# ──────────────────────────────────────────────────────────────
-# Column detection (reuses ingest patterns)
-# ──────────────────────────────────────────────────────────────
-
+# Header substrings tried in order; the same patterns the ingest script uses.
 REPORTER_PATTERNS = ["geo", "reporter", "rep_mar", "declarant"]
 PARTNER_PATTERNS = ["c_unload", "c_load", "partner", "par_mar"]
 VALUE_PATTERNS = ["obs_value", "value", "values"]
@@ -128,7 +100,10 @@ UNIT_PATTERNS = ["unit"]
 
 
 def detect_column(fieldnames, patterns):
-    """Return the first fieldname matching any pattern (case-insensitive)."""
+    """Return the first fieldname containing a pattern, trying patterns in order.
+
+    Matching is case-insensitive.
+    """
     lower_fields = {f: f.lower().strip() for f in fieldnames}
     for pattern in patterns:
         for original, lower in lower_fields.items():
@@ -146,7 +121,6 @@ def normalise_geo(code):
 
 
 def is_aggregate(code):
-    """Check if a geo code is an aggregate or non-country code."""
     code = code.strip().upper()
     if code in REJECT_AGGREGATES:
         return True
@@ -164,8 +138,10 @@ def is_annual(year_str):
 
 
 def parse_value(val_str):
-    """Parse a freight volume value.
-    Returns (float, error_reason). On success: (value, None)."""
+    """Parse a freight volume, dropping Eurostat flag letters (p, e, b, d).
+
+    Returns (value, None) on success or (None, reason) on failure.
+    """
     val_str = val_str.strip()
     if val_str == "" or val_str == ":" or val_str == "c" or val_str == "n":
         return (None, "missing_or_confidential")
@@ -180,10 +156,6 @@ def parse_value(val_str):
         return (None, "negative")
     return (value, None)
 
-
-# ──────────────────────────────────────────────────────────────
-# Per-file parsing
-# ──────────────────────────────────────────────────────────────
 
 def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
                     import_flow_filter=None):
@@ -254,7 +226,6 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
     for row in reader:
         scanned += 1
 
-        # --- Reporter ---
         raw_reporter = row.get(col_reporter, "").strip()
         if raw_reporter == "":
             waterfall["dropped_reporter_empty"] += 1
@@ -270,7 +241,6 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
             waterfall["dropped_reporter_not_eu27"] += 1
             continue
 
-        # --- Partner ---
         raw_partner = row.get(col_partner, "").strip()
         if raw_partner == "":
             waterfall["dropped_partner_empty"] += 1
@@ -282,7 +252,6 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
 
         partner = normalise_geo(raw_partner)
 
-        # --- Time ---
         raw_time = row.get(col_time, "").strip()
         if not is_annual(raw_time):
             waterfall["dropped_time_not_annual"] += 1
@@ -294,7 +263,6 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
 
         year = raw_time
 
-        # --- Flow filter (imports only) ---
         if col_flow is not None and import_flow_filter is not None:
             raw_flow = row.get(col_flow, "").strip().upper()
             accepted, rejected = import_flow_filter
@@ -305,14 +273,12 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
                 waterfall["dropped_flow_not_import"] += 1
                 continue
 
-        # --- Unit filter (tonnes only) ---
         if col_unit is not None:
             raw_unit = row.get(col_unit, "").strip().upper()
             if raw_unit in ("PC", "PC_TOT", "NR", "EUR", "MIO_EUR"):
                 waterfall["dropped_unit_not_tonnes"] += 1
                 continue
 
-        # --- Value ---
         raw_value = row.get(col_value, "").strip()
         value, err = parse_value(raw_value)
         if err == "missing_or_confidential":
@@ -335,34 +301,23 @@ def parse_mode_file(filepath, mode_label, partner_col_patterns, waterfall,
     return rows_out
 
 
-# ──────────────────────────────────────────────────────────────
-# Main
-# ──────────────────────────────────────────────────────────────
-
 def main():
     print("=" * 68)
     print("ISI v0.1 — Axis 6: Logistics / Freight Dependency — Parser")
     print("=" * 68)
     print()
 
-    # ── Verify raw directory ─────────────────────────────────
     if not RAW_DIR.exists():
         print(f"FATAL: raw data directory not found: {RAW_DIR}", file=sys.stderr)
         print(f"Run ingest_logistics_freight_manual.py first.", file=sys.stderr)
         sys.exit(1)
 
-    # ── Waterfall counters ───────────────────────────────────
     waterfall = defaultdict(int)
 
     all_rows = []
 
-    # ══════════════════════════════════════════════════════════
-    # ROAD — loaded goods (road_go_ia_lgtt)
-    # road_go_ia_lgtt: reporter loads goods → partner unloads
-    # From reporter perspective: these are EXPORTS (loaded at reporter)
-    # Partner column: c_unload
-    # ══════════════════════════════════════════════════════════
-
+    # road_go_ia_lgtt: goods loaded in the reporter and unloaded in the
+    # partner, so these are exports from the reporter's side.
     road_lgtt_file = RAW_DIR / "road_go_ia_lgtt.csv"
     if not road_lgtt_file.exists():
         print(f"FATAL: missing {road_lgtt_file.name}", file=sys.stderr)
@@ -378,13 +333,8 @@ def main():
     print(f"  Rows extracted: {len(road_lgtt_rows):,}")
     all_rows.extend(road_lgtt_rows)
 
-    # ══════════════════════════════════════════════════════════
-    # ROAD — unloaded goods (road_go_ia_ugtt)
-    # road_go_ia_ugtt: partner loads goods → reporter unloads
-    # From reporter perspective: these are IMPORTS (unloaded at reporter)
-    # Partner column: c_load
-    # ══════════════════════════════════════════════════════════
-
+    # road_go_ia_ugtt: goods loaded in the partner and unloaded in the
+    # reporter, so these are imports.
     road_ugtt_file = RAW_DIR / "road_go_ia_ugtt.csv"
     if not road_ugtt_file.exists():
         print(f"FATAL: missing {road_ugtt_file.name}", file=sys.stderr)
@@ -399,11 +349,6 @@ def main():
     )
     print(f"  Rows extracted: {len(road_ugtt_rows):,}")
     all_rows.extend(road_ugtt_rows)
-
-    # ══════════════════════════════════════════════════════════
-    # RAIL — international goods (rail_go_intgong)
-    # Partner column: c_unload
-    # ══════════════════════════════════════════════════════════
 
     rail_file = RAW_DIR / "rail_go_intgong.csv"
     if not rail_file.exists():
@@ -420,11 +365,6 @@ def main():
     print(f"  Rows extracted: {len(rail_rows):,}")
     all_rows.extend(rail_rows)
 
-    # ══════════════════════════════════════════════════════════
-    # IWW — inland waterways (iww_go_atygo)
-    # Partner column: c_unload
-    # ══════════════════════════════════════════════════════════
-
     iww_file = RAW_DIR / "iww_go_atygo.csv"
     if not iww_file.exists():
         print(f"FATAL: missing {iww_file.name}", file=sys.stderr)
@@ -440,16 +380,11 @@ def main():
     print(f"  Rows extracted: {len(iww_rows):,}")
     all_rows.extend(iww_rows)
 
-    # ══════════════════════════════════════════════════════════
-    # MARITIME — per-country tables (mar_go_am_{iso2})
-    # Partner column: par_mar
-    # Flow dimension: direct (INWARD = imports, OUTWARD = exports)
-    # ══════════════════════════════════════════════════════════
-
     maritime_total = 0
     maritime_files_parsed = 0
 
-    # Maritime flow filter: accept INWARD only (imports)
+    # Maritime tables have a "direct" flow dimension (INWARD = imports,
+    # OUTWARD = exports). Only imports are kept.
     maritime_flow_filter = (
         frozenset(["INWARD", "IMP", "IN", "1"]),   # accepted
         frozenset(["OUTWARD", "OUT", "EXP", "2", "TOTAL"]),  # rejected
@@ -475,10 +410,6 @@ def main():
     print(f"Parsing: {maritime_files_parsed} maritime files")
     print(f"  Rows extracted: {maritime_total:,}")
 
-    # ══════════════════════════════════════════════════════════
-    # Post-parse checks
-    # ══════════════════════════════════════════════════════════
-
     total_kept = len(all_rows)
     waterfall["kept"] = total_kept
 
@@ -492,7 +423,6 @@ def main():
         print("FATAL: zero rows survived parsing.", file=sys.stderr)
         sys.exit(1)
 
-    # Verify all reporters are EU-27
     reporters_seen = set()
     partners_seen = set()
     years_seen = set()
@@ -521,7 +451,6 @@ def main():
     print(f"  Years:              {sorted(years_seen)}")
     print()
 
-    # Per-mode reporter coverage
     mode_reporters = defaultdict(set)
     for reporter, partner, mode, year, tonnes in all_rows:
         mode_reporters[mode].add(reporter)
@@ -531,10 +460,6 @@ def main():
         print(f"  {mode:10s} reporters: {len(reps):>3}/27  "
               f"{sorted(reps)}")
     print()
-
-    # ══════════════════════════════════════════════════════════
-    # Sort and write flat output
-    # ══════════════════════════════════════════════════════════
 
     all_rows.sort(key=lambda r: (r[0], r[2], r[1], r[3]))
 
@@ -549,10 +474,6 @@ def main():
 
     print(f"Flat output:  {OUT_FILE}")
     print(f"  Rows: {total_kept:,}")
-
-    # ══════════════════════════════════════════════════════════
-    # Audit per reporter × mode
-    # ══════════════════════════════════════════════════════════
 
     audit_key_partners = defaultdict(set)
     audit_key_tonnes = defaultdict(float)
@@ -581,10 +502,6 @@ def main():
     print(f"Audit:        {AUDIT_FILE}")
     print(f"  Entries: {audit_entries} (reporter x mode)")
 
-    # ══════════════════════════════════════════════════════════
-    # Waterfall
-    # ══════════════════════════════════════════════════════════
-
     waterfall_stages = [
         ("raw_rows_scanned", waterfall["raw_rows_scanned"]),
         ("dropped_reporter_empty", waterfall["dropped_reporter_empty"]),
@@ -611,20 +528,12 @@ def main():
 
     print(f"Waterfall:    {WATERFALL_FILE}")
 
-    # ══════════════════════════════════════════════════════════
-    # Print waterfall summary
-    # ══════════════════════════════════════════════════════════
-
     print()
     print("-" * 68)
     print("PARSER WATERFALL")
     print("-" * 68)
     for stage, count in waterfall_stages:
         print(f"  {stage:40s} {count:>12,}")
-
-    # ══════════════════════════════════════════════════════════
-    # Final checks
-    # ══════════════════════════════════════════════════════════
 
     print()
     print("=" * 68)
@@ -633,7 +542,6 @@ def main():
         print("Parser: FAIL — zero rows in output.", file=sys.stderr)
         sys.exit(1)
 
-    # Verify no GR leaked through
     gr_leak = [r for r in all_rows if r[0] == "GR" or r[1] == "GR"]
     if gr_leak:
         print(f"FATAL: GR (Greece) code leaked into output. "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Channel B: Portfolio Debt Securities Holder Shares (2024)
+"""ISI v0.1 Channel B: portfolio debt securities holder shares (2024).
 
 Input:
   data/processed/finance/cpis_debt_inward_2024_flat.csv
@@ -21,8 +21,6 @@ Constraints:
   - Hard-fail if any share < 0 or > 1
   - Skip reference_country where total_volume == 0 (log warning)
   - No pandas; csv.reader / csv.writer only
-
-Task: ISI-FINANCE-CPIS-SHARES
 """
 
 import csv
@@ -51,7 +49,6 @@ SHARE_SUM_TOLERANCE = 1e-9
 
 
 def main():
-    # ── Verify input ──
     if not INPUT_FILE.exists():
         print(f"FATAL: input file not found: {INPUT_FILE}", file=sys.stderr)
         sys.exit(1)
@@ -60,8 +57,7 @@ def main():
     print(f"Shares:  {SHARES_FILE}")
     print(f"Volumes: {VOLUMES_FILE}")
 
-    # ── Pass 1: accumulate volumes per (ref, cp) and totals per ref ──
-    # Memory: bounded by number of bilateral pairs (~5-6k from flat file)
+    # Memory is bounded by the number of bilateral pairs (about 5-6k in the flat file).
     pair_values = defaultdict(float)
     ref_totals = defaultdict(float)
     rows_read = 0
@@ -86,14 +82,12 @@ def main():
     print(f"  Rows read: {rows_read}")
     print(f"  Reference countries: {len(ref_totals)}")
 
-    # ── Check for zero-volume reference countries ──
     zero_vol_refs = sorted([r for r, t in ref_totals.items() if t == 0.0])
     if zero_vol_refs:
         print(f"  WARNING: {len(zero_vol_refs)} reference countries with zero total volume (skipped):")
         for r in zero_vol_refs:
             print(f"    {r}")
 
-    # ── Write shares and volumes ──
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     share_rows_written = 0
@@ -112,14 +106,11 @@ def main():
         for ref in sorted(ref_totals.keys()):
             total = ref_totals[ref]
 
-            # Write volume row
             vw.writerow([ref, total])
 
-            # Skip zero-volume countries
             if total == 0.0:
                 continue
 
-            # Collect counterparties for this ref
             cp_pairs = sorted(
                 [(cp, val) for (r, cp), val in pair_values.items() if r == ref],
                 key=lambda x: x[0],
@@ -130,7 +121,6 @@ def main():
             for cp, val in cp_pairs:
                 share = val / total
 
-                # Hard-fail bounds check
                 if share < 0.0:
                     print(f"FATAL: negative share {share} for {ref} -> {cp}", file=sys.stderr)
                     sys.exit(1)
@@ -147,12 +137,10 @@ def main():
                 if share > max_share:
                     max_share = share
 
-            # Verify shares sum to 1.0
             if abs(share_sum - 1.0) > SHARE_SUM_TOLERANCE:
                 print(f"FATAL: shares for {ref} sum to {share_sum}, not 1.0", file=sys.stderr)
                 sys.exit(1)
 
-    # ── Report ──
     countries_with_shares = len(ref_totals) - len(zero_vol_refs)
 
     print()

@@ -1,15 +1,4 @@
-"""
-tests.test_api_no_laundering — Anti-Laundering Tests for API Outputs
-
-Verifies:
-    - API outputs cannot present ranking if arbiter forbids it.
-    - API outputs cannot present comparison if arbiter forbids it.
-    - API outputs cannot exceed confidence cap.
-    - API outputs cannot omit required warnings.
-    - Blocked/suppressed outputs cannot claim publication.
-    - Composite score cannot appear if forbidden.
-    - Policy claims cannot appear if forbidden.
-"""
+"""API outputs must not claim more than the epistemic arbiter's verdict allows."""
 
 from __future__ import annotations
 
@@ -20,12 +9,7 @@ from backend.epistemic_arbiter import (
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HELPERS
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _verdict_blocking_all() -> dict:
-    """Arbiter verdict that blocks everything."""
     return adjudicate(
         country="DE",
         truth_resolution={"truth_status": "INVALID", "export_blocked": True},
@@ -33,7 +17,6 @@ def _verdict_blocking_all() -> dict:
 
 
 def _verdict_forbidding_ranking() -> dict:
-    """Arbiter verdict that forbids ranking."""
     return adjudicate(
         country="DE",
         override_pressure={
@@ -46,21 +29,15 @@ def _verdict_forbidding_ranking() -> dict:
 
 
 def _verdict_valid() -> dict:
-    """Arbiter verdict with no restrictions."""
     return adjudicate(country="DE")
 
 
 def _verdict_with_warnings() -> dict:
-    """Arbiter verdict requiring warnings."""
     return adjudicate(
         country="DE",
         truth_resolution={"truth_status": "DEGRADED", "n_conflicts": 3},
     )
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: RANKING LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestRankingLaundering:
     """Ranking must not appear in output when arbiter forbids it."""
@@ -83,14 +60,9 @@ class TestRankingLaundering:
         verdict = _verdict_forbidding_ranking()
         output = {"rank": None, "ranking_eligible": False}
         result = validate_output_against_arbiter(output, verdict)
-        # Check that ranking violations are absent
         rank_violations = [v for v in result["violations"] if v["field"] == "ranking"]
         assert len(rank_violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: COMPARISON LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestComparisonLaundering:
     """Comparability must not appear in output when arbiter forbids it."""
@@ -110,10 +82,6 @@ class TestComparisonLaundering:
         comp_violations = [v for v in result["violations"] if v["field"] == "comparison"]
         assert len(comp_violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: CONFIDENCE LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestConfidenceLaundering:
     """Output confidence must not exceed arbiter cap."""
@@ -150,10 +118,6 @@ class TestConfidenceLaundering:
         assert len(conf_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: REQUIRED WARNINGS LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestWarningsLaundering:
     """Required warnings must be present in output."""
 
@@ -184,10 +148,6 @@ class TestWarningsLaundering:
                 assert result["passed"] is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5: PUBLICATION LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestPublicationLaundering:
     """Blocked/suppressed outputs must not claim publication."""
 
@@ -213,10 +173,6 @@ class TestPublicationLaundering:
         assert result["passed"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 6: COMPOSITE LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCompositeLaundering:
     """Composite score must not appear when forbidden."""
 
@@ -235,10 +191,6 @@ class TestCompositeLaundering:
         comp_violations = [v for v in result["violations"] if v["field"] == "composite"]
         assert len(comp_violations) == 0
 
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: POLICY LAUNDERING
-# ═══════════════════════════════════════════════════════════════════════════
 
 class TestPolicyLaundering:
     """Policy claims must not appear when forbidden."""
@@ -259,12 +211,8 @@ class TestPolicyLaundering:
         assert len(pol_violations) == 0
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: CLEAN OUTPUT
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCleanOutput:
-    """Completely clean output against valid verdict should pass."""
+    """Clean output against an unrestricted verdict passes."""
 
     def test_clean_output_passes(self):
         verdict = _verdict_valid()

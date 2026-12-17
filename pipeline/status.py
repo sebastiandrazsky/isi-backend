@@ -1,22 +1,12 @@
-"""
-pipeline.status — Canonical status enums for the ISI pipeline.
+"""Status enums shared by ingestion, validation and orchestration.
 
-ALL ingestion modules, validation, and orchestration MUST use these
-enums. No raw strings. No ambiguity.
-
-Taxonomy:
-    IngestionStatus  — outcome of a single source ingestion attempt
-    ValidationStatus — outcome of validation checks on a dataset
-    AxisStatus       — final composite status for a reporter × axis
-
-Design rules:
-    - STRUCTURAL_LIMITATION: the source genuinely does not cover this
-      reporter/region and no alternative exists. E.g., Eurostat logistics
-      for non-EU countries.
-    - IMPLEMENTATION_LIMITATION: the data exists in principle but is not
-      yet ingested by the current pipeline. E.g., SIPRI data for Japan
-      exists in the SIPRI database but has not been downloaded yet.
-    - FAILED: ingestion was attempted and produced invalid/unusable data.
+AxisStatus values other than PASS and WARNING:
+    - STRUCTURAL_LIMITATION: the source does not cover this reporter or
+      region and no alternative exists, e.g. Eurostat logistics for
+      non-EU countries.
+    - IMPLEMENTATION_LIMITATION: the data exists but the pipeline does not
+      ingest it yet, e.g. SIPRI data for Japan that has not been downloaded.
+    - FAILED: ingestion ran and produced invalid or unusable data.
 """
 
 from __future__ import annotations
@@ -80,7 +70,7 @@ class ValidationStatus(str, Enum):
 
 
 class AxisStatus(str, Enum):
-    """Final status for a reporter × axis after all sources are processed."""
+    """Final status for a reporter and axis after all sources are processed."""
 
     PASS = "PASS"
     WARNING = "WARNING"
@@ -89,7 +79,8 @@ class AxisStatus(str, Enum):
     FAILED = "FAILED"
 
 
-# Statuses considered acceptable for pipeline completion
+# Everything but FAILED. A limitation is a known gap in coverage, not a
+# pipeline error.
 ACCEPTABLE_STATUSES = frozenset({
     AxisStatus.PASS,
     AxisStatus.WARNING,

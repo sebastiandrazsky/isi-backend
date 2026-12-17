@@ -1,20 +1,8 @@
-"""
-backend.cache — Per-Layer Caching and Compute Isolation
+"""Deterministic, hash-keyed caching for pipeline layer outputs.
 
-Provides deterministic, hash-keyed caching for pipeline layer outputs.
-The API serves cached snapshots — it NEVER recomputes synchronously.
-
-Design contract:
-    - Cache key = (country, version, inputs_hash) — deterministic.
-    - Cache is invalidated on version change or input change.
-    - Cached results include timing and metadata.
-    - Cache misses return None — they never trigger recomputation.
-    - Thread-safe via simple dict (CPython GIL is sufficient here).
-
-Honesty note:
-    Caching does NOT improve correctness — it only improves performance.
-    A correct but slow system is preferable to a fast but stale one.
-    Cache invalidation is the ONLY structural risk.
+The API serves cached snapshots only. A miss returns None and never
+triggers recomputation. Keys hash (country, version, inputs), so a new
+version or changed inputs produce a new key.
 """
 
 from __future__ import annotations
@@ -25,12 +13,7 @@ import time
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CACHE KEY GENERATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 def _canonical_json(obj: Any) -> str:
-    """Serialize object to canonical JSON for hashing."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
@@ -83,15 +66,10 @@ def compute_layer_cache_key(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SNAPSHOT RESULT CACHE
-# ═══════════════════════════════════════════════════════════════════════════
-
 class SnapshotCache:
-    """In-memory cache for computed country snapshots.
+    """In-memory cache of country snapshots with TTL expiry and LRU eviction.
 
-    Thread-safe under CPython GIL. Supports TTL-based expiry
-    and version-aware invalidation.
+    Thread safety relies on the CPython GIL.
     """
 
     def __init__(self, ttl_seconds: float = 3600.0, max_entries: int = 1000):
@@ -109,7 +87,7 @@ class SnapshotCache:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
         self._store: dict[str, dict[str, Any]] = {}
-        self._access_order: list[str] = []  # LRU tracking
+        self._access_order: list[str] = []  # LRU order, oldest first
         self._hits = 0
         self._misses = 0
 
@@ -129,7 +107,6 @@ class SnapshotCache:
             self._misses += 1
             return None
 
-        # Check TTL
         if time.monotonic() - entry["_cached_at_mono"] > self._ttl:
             del self._store[cache_key]
             if cache_key in self._access_order:
@@ -138,7 +115,6 @@ class SnapshotCache:
             return None
 
         self._hits += 1
-        # Update access order
         if cache_key in self._access_order:
             self._access_order.remove(cache_key)
         self._access_order.append(cache_key)
@@ -157,7 +133,6 @@ class SnapshotCache:
             data: The snapshot data to cache.
             metadata: Optional metadata (version, timing, etc.).
         """
-        # Evict if at capacity (LRU)
         while len(self._store) >= self._max_entries and self._access_order:
             oldest_key = self._access_order.pop(0)
             self._store.pop(oldest_key, None)
@@ -216,12 +191,10 @@ class SnapshotCache:
 
     @property
     def size(self) -> int:
-        """Current number of entries in the cache."""
         return len(self._store)
 
     @property
     def stats(self) -> dict[str, Any]:
-        """Cache performance statistics."""
         total = self._hits + self._misses
         return {
             "size": self.size,

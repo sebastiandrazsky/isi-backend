@@ -1,10 +1,6 @@
-"""
-pipeline.config — Central configuration for the ISI ingestion pipeline.
+"""Paths, thresholds and country code mappings for the ingestion pipeline.
 
-Every path, threshold, country mapping, and structural constant
-lives HERE. No magic numbers anywhere else in the pipeline.
-
-Design lifetime: 20 years. Extend via REGISTRY dicts, never delete.
+Extend the registry dicts rather than deleting entries.
 """
 
 from __future__ import annotations
@@ -13,26 +9,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# Project root — resolved ONCE
-# ---------------------------------------------------------------------------
-
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 DATA_ROOT: Path = PROJECT_ROOT / "data"
-
-# ---------------------------------------------------------------------------
-# Layer paths — the four canonical pipeline layers
-# ---------------------------------------------------------------------------
 
 RAW_DIR: Path = DATA_ROOT / "raw"
 STAGING_DIR: Path = DATA_ROOT / "staging"
 VALIDATED_DIR: Path = DATA_ROOT / "validated"
 META_DIR: Path = DATA_ROOT / "meta"
 AUDIT_DIR: Path = DATA_ROOT / "audit" / "pipeline"
-
-# ---------------------------------------------------------------------------
-# Source identifiers — one per upstream dataset
-# ---------------------------------------------------------------------------
 
 SOURCES = (
     "imf_cpis",
@@ -45,10 +29,6 @@ SOURCES = (
     "national_stats",
 )
 
-# ---------------------------------------------------------------------------
-# Axis registry — maps axis_id to slug and data sources
-# ---------------------------------------------------------------------------
-
 AXIS_REGISTRY: dict[int, dict[str, Any]] = {
     1: {
         "slug": "financial",
@@ -56,7 +36,6 @@ AXIS_REGISTRY: dict[int, dict[str, Any]] = {
         "description": "Financial external supplier concentration",
         "channel_a": "bis_lbs",
         "channel_b": "imf_cpis",
-        # ── Interpretability metadata (Task 1 + Task 4) ──────────────
         "value_type": "USD_MN",
         "value_label": "USD millions (nominal)",
         "scope": "Cross-border banking claims (BIS LBS) + portfolio investment positions (IMF CPIS)",
@@ -231,11 +210,7 @@ AXIS_REGISTRY: dict[int, dict[str, Any]] = {
 
 AXIS_SLUGS: dict[int, str] = {k: v["slug"] for k, v in AXIS_REGISTRY.items()}
 
-# ---------------------------------------------------------------------------
-# ISO country code mappings — comprehensive, auditable
-# ---------------------------------------------------------------------------
-
-# ISO-3 alpha → ISO-2 alpha (complete for all ISI-relevant countries)
+# ISO-3 to ISO-2 for every ISI country and its major trade partners.
 ISO3_TO_ISO2: dict[str, str] = {
     # EU-27
     "AUT": "AT", "BEL": "BE", "BGR": "BG", "CYP": "CY", "CZE": "CZ",
@@ -284,7 +259,7 @@ BIS_TO_ISO2: dict[str, str] = {
     "1R": "__AGGREGATE__",  # All countries
 }
 
-# SIPRI country name → ISO-2 (comprehensive)
+# SIPRI country name to ISO-2.
 # Audited against data/raw/sipri/trade-register.csv (5532 rows, 69 suppliers, 172 recipients)
 SIPRI_TO_ISO2: dict[str, str] = {
     "Afghanistan": "AF", "Albania": "AL", "Algeria": "DZ",
@@ -349,17 +324,14 @@ SIPRI_TO_ISO2: dict[str, str] = {
     "Uzbekistan": "UZ", "Vanuatu": "VU",
     "Venezuela": "VE", "Viet Nam": "VN", "Vietnam": "VN",
     "Yemen": "YE", "Zambia": "ZM", "Zimbabwe": "ZW",
-    # Non-state / aggregate entities — classified by type for audit transparency.
-    # MULTINATIONAL: intergovernmental organizations with recognized legal status.
-    #   These are dropped because they lack a single ISO-2 sovereign code,
-    #   but they represent legitimate state-backed procurement, not illicit flows.
-    # NONSTATE: armed non-state actors, sub-national factions, rebel groups.
-    #   These are dropped because they are not sovereign entities and their
-    #   procurement patterns do not represent national-level dependency.
-    # UNKNOWN: unidentified or unresolvable entities in SIPRI data.
-    #
-    # All three categories are dropped from ISI computation and tracked
-    # separately in ingestion statistics for full audit transparency.
+    # Non-state and aggregate entities. All three types are dropped from ISI
+    # computation and counted separately in the ingestion statistics.
+    # MULTINATIONAL: intergovernmental organizations. They have no single
+    #   ISO-2 code, but their procurement is state-backed, not illicit.
+    # NONSTATE: armed non-state actors, sub-national factions and rebel
+    #   groups. They are not sovereign, so their procurement does not
+    #   reflect national dependency.
+    # UNKNOWN: entities SIPRI does not identify.
     "Unknown recipient(s)": "__UNKNOWN__",
     "unknown recipient(s)": "__UNKNOWN__",
     "unknown supplier(s)": "__UNKNOWN__",
@@ -372,10 +344,9 @@ SIPRI_TO_ISO2: dict[str, str] = {
     "RSF (Sudan)*": "__NONSTATE__",
 }
 
-# Comtrade numeric → ISO-2 (most common; rest resolved via ISO3)
+# Comtrade M49 numeric code to ISO-2 for common codes. Others resolve via ISO-3.
 COMTRADE_NUM_TO_ISO2: dict[int, str] = {
-    # UN Comtrade M49 numeric codes → ISO-2
-    # Note: Comtrade uses 842 (not 840) for USA in practice
+    # Comtrade uses 842 (not 840) for the USA in practice.
     4: "AF",   8: "AL",  12: "DZ",  20: "AD",  24: "AO",
     28: "AG",  31: "AZ",  32: "AR",  36: "AU",  40: "AT",
     44: "BS",  48: "BH",  50: "BD",  51: "AM",  52: "BB",
@@ -417,19 +388,13 @@ COMTRADE_NUM_TO_ISO2: dict[int, str] = {
     818: "EG", 826: "GB", 834: "TZ", 840: "US", 842: "US",
     854: "BF", 858: "UY", 860: "UZ", 862: "VE", 876: "WF",
     882: "WS", 887: "YE", 894: "ZM",
-    # Aggregates / special (map to None via AGGREGATE logic)
-    # 0: "World", 490: "Other Asia nes", 899: "Other nes"
 }
 
-# Map known aggregate numeric codes
+# Aggregate partner codes, e.g. 0 (World), 490 (Other Asia nes), 899 (Other nes).
 COMTRADE_AGGREGATE_CODES: frozenset[int] = frozenset({
     0, 97, 290, 490, 492, 527, 568, 577, 636, 637,
     838, 839, 879, 896, 897, 898, 899,
 })
-
-# ---------------------------------------------------------------------------
-# Aggregate / reject patterns — partners to ALWAYS reject
-# ---------------------------------------------------------------------------
 
 AGGREGATE_PARTNER_NAMES: frozenset[str] = frozenset({
     "World", "WORLD", "world",
@@ -453,45 +418,37 @@ AGGREGATE_PARTNER_ISO2: frozenset[str] = frozenset({
     "__AGGREGATE__", "__UNKNOWN__", "__NONSTATE__", "__MULTINATIONAL__",
 })
 
-# ---------------------------------------------------------------------------
-# Validation thresholds
-# ---------------------------------------------------------------------------
-
 # Minimum number of bilateral partners for a valid distribution
 MIN_PARTNER_COUNT_MAJOR: int = 20     # for G7 + large economies
 MIN_PARTNER_COUNT_SMALL: int = 10     # for small open economies
-MIN_PARTNER_COUNT_ABSOLUTE: int = 3   # below this → always reject
+MIN_PARTNER_COUNT_ABSOLUTE: int = 3   # below this, always reject
 
-# Source-specific overrides: some sources have structurally fewer reporters
-# BIS LBS only has ~30 reporting countries worldwide
+# Some sources have structurally fewer reporters.
 SOURCE_PARTNER_COUNT_OVERRIDE: dict[str, int] = {
     "bis_lbs": 15,    # BIS LBS: ~30 reporting countries, 20+ expected for majors
     "sipri": 3,       # SIPRI: arms transfers are sparse by nature
 }
 
-# Major economies that MUST appear as partners (sanity check)
+# Major economies expected to appear as partners (sanity check).
 MAJOR_ECONOMY_ISO2: frozenset[str] = frozenset({
     "US", "CN", "DE", "JP", "GB", "FR", "IN",
 })
 
-# Sum integrity
 MIN_TOTAL_VALUE: float = 0.0          # must be > 0
 
-# Extreme concentration flag
 EXTREME_CONCENTRATION_THRESHOLD: float = 0.95  # single partner > 95%
 
-# Missing key partner flag (how many of MAJOR_ECONOMY_ISO2 must appear)
+# How many of MAJOR_ECONOMY_ISO2 must appear as partners.
 MIN_MAJOR_PARTNERS_PRESENT: int = 3
 
-# Economic sanity thresholds
-# Top-10 coverage: share of total captured by top 10 partners
+# Share of the total captured by the top 10 partners.
 COVERAGE_TOP10_MIN: float = 0.50      # top-10 must capture ≥50%
 COVERAGE_TOP10_MAX: float = 0.9999    # top-10 < 100% (at least 1 "other")
 
-# Aggregate mass threshold: if removed aggregates > this share → FAIL
-AGGREGATE_MASS_FAIL_THRESHOLD: float = 0.50  # >50% removed → suspicious
+# Fail if removed aggregates exceed this share of the total.
+AGGREGATE_MASS_FAIL_THRESHOLD: float = 0.50
 
-# Economic sanity: minimum plausible total values by source (USD)
+# Minimum plausible total value per source, in that source's units.
 SANITY_MIN_TOTAL_VALUE: dict[str, float] = {
     "un_comtrade": 1_000_000,       # $1M minimum trade for any axis
     "bis_lbs": 1_000,               # $1B (values in millions) minimum
@@ -500,30 +457,27 @@ SANITY_MIN_TOTAL_VALUE: dict[str, float] = {
     "eurostat_logistics": 1.0,      # 1 thousand tonnes minimum
 }
 
-# Countries that SHOULD appear as partners for economic plausibility
-# (source-aware — e.g., US/CN must appear in trade data for major economies)
+# Partners expected in each source's data for a plausible distribution.
 EXPECTED_TRADE_PARTNERS: dict[str, frozenset[str]] = {
     "un_comtrade": frozenset({"US", "CN", "DE"}),
     "bis_lbs": frozenset({"US", "GB", "FR"}),
     "imf_cpis": frozenset({"US"}),
 }
 
-# EU-27 ISO-2 codes — used to determine Eurostat coverage
-# Note: Greece uses ISO-standard "GR" here, not Eurostat's "EL".
+# EU-27 ISO-2 codes, used to decide Eurostat coverage.
+# Greece is the ISO "GR" here, not Eurostat's "EL".
 EU27_ISO2: frozenset[str] = frozenset({
     "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "GR", "ES",
     "FI", "FR", "HR", "HU", "IE", "IT", "LT", "LU", "LV", "MT",
     "NL", "PL", "PT", "RO", "SE", "SI", "SK",
 })
 
-# Eurostat uses non-standard codes for some countries.
-# This mapping normalizes Eurostat codes → ISO-3166-1 alpha-2.
+# Eurostat uses non-standard codes for some countries. Map them to ISO 3166-1 alpha-2.
 EUROSTAT_TO_ISO2: dict[str, str] = {
-    "EL": "GR",  # Greece — Eurostat convention → ISO standard
-    "UK": "GB",  # United Kingdom — Eurostat convention → ISO standard
+    "EL": "GR",  # Greece
+    "UK": "GB",  # United Kingdom
 }
 
-# HS code definitions per axis
 ENERGY_HS_CODES: frozenset[str] = frozenset({
     "2701",   # coal
     "2709",   # crude oil
@@ -566,19 +520,13 @@ CRITICAL_INPUTS_HS_CODES: frozenset[str] = frozenset({
     "2804",   # silicon
 })
 
-# ---------------------------------------------------------------------------
-# Year defaults
-# ---------------------------------------------------------------------------
-
 DEFAULT_YEAR_RANGE: tuple[int, int] = (2022, 2024)
 CPIS_YEAR: int = 2024
 BIS_QUARTER: str = "2024-Q4"
 SIPRI_YEAR_RANGE: tuple[int, int] = (2020, 2025)
 
-# ---------------------------------------------------------------------------
-# Scope imports (reuse from backend)
-# ---------------------------------------------------------------------------
-
+# Put the project root on sys.path so the country scope can be imported
+# from backend instead of being duplicated here.
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.scope import (  # noqa: E402

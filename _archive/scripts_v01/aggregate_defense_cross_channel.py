@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ISI v0.1 — Defense Axis: Cross-Channel Aggregation (2019-2024)
+"""ISI v0.1 defense axis: cross-channel aggregation (2019-2024).
 
 Inputs:
   data/processed/defense/sipri_channel_a_concentration.csv
@@ -13,31 +13,24 @@ Outputs:
 
   data/processed/defense/defense_dependency_2024_eu27_audit.csv
   Schema: geo,channel_a_concentration,channel_a_volume,channel_b_concentration,channel_b_volume,
-          defense_dependency,score_basis
+          defense_dependency,score_basis,dependency_semantic
 
 Methodology (locked):
   DefenseDependency_i = (C_i^{A} * W_i^{A} + C_i^{B} * W_i^{B}) / (W_i^{A} + W_i^{B})
 
-  If one channel has zero volume → reduce to the other channel.
+  If one channel has zero volume, the score is the other channel's.
 
-  ZERO-DEPENDENCY SEMANTIC RULE (LOCKED):
-  If an EU-27 country has NO bilateral SIPRI supplier entries
-  (both channels have zero volume), its external defense dependency
-  is defined as ZERO (score = 0), NOT missing, NOT estimated.
-  This represents zero external supplier concentration and maximal
-  sovereignty on defense supply. Academically defensible: a country
-  with no recorded arms imports has no import concentration.
-  Applies to countries whose arms procurement occurs via licensed
-  production, joint EU procurement, or domestic manufacturing.
-  Machine-readable flag: score_basis = "NO_BILATERAL_SUPPLIERS"
+  A country with no bilateral SIPRI supplier entries (zero volume in both
+  channels) scores 0, not missing: no recorded arms imports means no import
+  concentration. This covers countries that rely on licensed production,
+  joint EU procurement or domestic manufacturing. Such rows have
+  score_basis = "NO_BILATERAL_SUPPLIERS".
 
 Constraints:
   - Defense dependency in [0, 1]
   - EU-27 only (Eurostat geo codes, EL for Greece)
   - Hard-fail if score out of bounds
   - Must produce exactly 27 rows (one per EU-27 country)
-
-Task: ISI-DEFENSE-AGGREGATE
 """
 
 import csv
@@ -141,13 +134,8 @@ def main():
                 basis = "CHANNEL_B_ONLY"
                 single_channel_b += 1
             else:
-                # ZERO-DEPENDENCY SEMANTIC (LOCKED RULE):
-                # Country has NO bilateral SIPRI supplier entries.
-                # This is NOT missing data — it is a definitive zero:
-                #   - zero external supplier concentration
-                #   - maximal sovereignty on defense supply
-                # Applies to countries with licensed production,
-                # joint EU procurement, or domestic manufacturing.
+                # No bilateral SIPRI suppliers: a defined zero, not missing
+                # data (see the module docstring).
                 score = 0.0
                 basis = "NO_BILATERAL_SUPPLIERS"
                 semantic = "no_bilateral_suppliers"
@@ -193,7 +181,6 @@ def main():
         print(f"  Zero-bilateral countries: {zero_geos}")
         print("  Semantic: no bilateral SIPRI suppliers → defense dependency := 0")
 
-    # Hard-fail if we don't have exactly 27 countries
     if scored != 27:
         print(f"FATAL: expected 27 scored countries, got {scored}", file=sys.stderr)
         sys.exit(1)

@@ -1,23 +1,5 @@
-"""
-tests.test_eligibility_hardening — Test suite for the theoretical
-country eligibility model (backend/eligibility.py) and governance
-hardening pass.
-
-Tests cover:
-    TASK 1:  Remaining-issues inventory
-    TASK 2:  Code-fixable hardening
-    TASK 3:  Theoretical eligibility model
-    TASK 4:  Four distinct questions
-    TASK 5:  Country eligibility registry
-    TASK 6:  Theoretical "can compile now" answer
-    TASK 7:  Sensitivity hardening of eligibility
-    TASK 8:  Anti-pseudo-rigor hardening
-    TASK 9:  Explanation objects
-    TASK 10: Export/API eligibility propagation
-    TASK 11: Theoretical vs empirical distinction
-    TASK 12: Final state-of-system answer
-    TASK 13: Self-audit for overreach
-"""
+"""Tests for the theoretical country eligibility model in backend/eligibility.py
+and the governance and export checks built on it."""
 
 from __future__ import annotations
 
@@ -25,13 +7,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 3: THEORETICAL ELIGIBILITY MODEL
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestTheoreticalEligibilityModel:
-    """The eligibility model must define and enforce clear classes."""
-
     def test_all_classes_defined(self) -> None:
         from backend.eligibility import TheoreticalEligibility, VALID_ELIGIBILITY_CLASSES
         assert TheoreticalEligibility.COMPILE_READY in VALID_ELIGIBILITY_CLASSES
@@ -64,12 +40,8 @@ class TestTheoreticalEligibilityModel:
         assert hasattr(WeaknessType, "SANCTIONS_DISTORTION")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 4: FOUR DISTINCT QUESTIONS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestFourDistinctQuestions:
-    """The system must answer four different questions per country."""
+    """can_compile, can_rate, can_rank and can_compare are answered separately."""
 
     def test_can_compile_returns_correct_structure(self) -> None:
         from backend.eligibility import can_compile
@@ -109,13 +81,11 @@ class TestFourDistinctQuestions:
         assert "caveat" in result
 
     def test_four_questions_not_identical_for_us(self) -> None:
-        """US should have different answers for compile vs rate vs rank vs compare."""
         from backend.eligibility import can_compile, can_rate, can_rank, can_compare
         c = can_compile("US")
         r = can_rate("US")
         k = can_rank("US")
         p = can_compare("US")
-        # US should compile but NOT be comparable
         assert c["result"] is True
         assert p["result"] is False
 
@@ -128,7 +98,6 @@ class TestFourDistinctQuestions:
         assert r["result"] is False
 
     def test_every_caveat_says_theoretical(self) -> None:
-        """Every answer must include 'theoretical' language."""
         from backend.eligibility import can_compile, can_rate, can_rank, can_compare
         for fn in [can_compile, can_rate, can_rank, can_compare]:
             result = fn("DE")
@@ -154,13 +123,7 @@ class TestFourDistinctQuestions:
                 assert c["result"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 5: COUNTRY ELIGIBILITY REGISTRY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestCountryEligibilityRegistry:
-    """Registry must cover all required countries with correct classifications."""
-
     def test_all_eu27_in_registry(self) -> None:
         from backend.eligibility import build_full_registry
         from backend.constants import EU27_CODES
@@ -208,18 +171,16 @@ class TestCountryEligibilityRegistry:
         assert us["n_producer_inversions"] >= 3
 
     def test_clean_eu_countries_comparable(self) -> None:
-        """Large EU members without inversions should be comparable."""
+        """Large EU members without producer inversions should be rankable."""
         from backend.eligibility import classify_country, TheoreticalEligibility
         for code in ["IT", "ES", "NL", "PL"]:
             result = classify_country(code)
             assert result["can_rank"] is True, f"{code} should be rankable"
 
     def test_fr_de_caveated_due_to_defense_inversion(self) -> None:
-        """FR and DE have defense inversion."""
         from backend.eligibility import classify_country
         for code in ["FR", "DE"]:
             result = classify_country(code)
-            # Should have at least 1 producer inversion
             assert result["n_producer_inversions"] >= 1
 
     def test_axis_strength_summary_present(self) -> None:
@@ -245,12 +206,8 @@ class TestCountryEligibilityRegistry:
         assert it["producer_inversion_materially_degrades"] is False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 6: THEORETICAL "CAN COMPILE NOW" ANSWER
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestTheoreticalCompileAnswer:
-    """Explicit rule-based answer to 'who can compile/rate/rank'."""
+    """get_registry_summary() lists who can compile, rate, rank and compare."""
 
     def test_registry_summary_structure(self) -> None:
         from backend.eligibility import get_registry_summary
@@ -313,13 +270,7 @@ class TestTheoreticalCompileAnswer:
         assert isinstance(computable_nd, list)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 7: SENSITIVITY HARDENING OF ELIGIBILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEligibilitySensitivity:
-    """Eligibility must be tested against threshold perturbations."""
-
     def test_sensitivity_analysis_runs(self) -> None:
         from backend.eligibility import run_eligibility_sensitivity
         result = run_eligibility_sensitivity(perturbation_pct=0.15)
@@ -337,10 +288,8 @@ class TestEligibilitySensitivity:
         assert total == len(ALL_ASSESSABLE_COUNTRIES)
 
     def test_clean_eu_countries_are_stable(self) -> None:
-        """Core EU members without structural issues should be stable."""
         from backend.eligibility import run_eligibility_sensitivity
         result = run_eligibility_sensitivity(perturbation_pct=0.15)
-        # IT, ES, NL, PL should be in stable list
         for code in ["IT", "ES"]:
             assert code in result["stable_countries"], (
                 f"{code} should be stable but is in fragile list"
@@ -360,15 +309,10 @@ class TestEligibilitySensitivity:
         assert r20["perturbation_pct"] == 0.20
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 8: ANTI-PSEUDO-RIGOR HARDENING
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestAntiPseudoRigor:
-    """Every output must avoid pseudo-rigor."""
+    """Outputs must not overstate certainty or claim empirical validation."""
 
     def test_no_state_of_the_art_in_outputs(self) -> None:
-        """Outputs should not claim 'state-of-the-art' without evidence."""
         from backend.eligibility import build_eligibility_explanation
         for country in ["DE", "IT", "US", "RU"]:
             expl = build_eligibility_explanation(country)
@@ -378,10 +322,9 @@ class TestAntiPseudoRigor:
             )
 
     def test_confidence_numbers_carry_caveats(self) -> None:
-        """Numeric confidence values must be accompanied by calibration caveats."""
         from backend.eligibility import classify_country
         result = classify_country("DE")
-        assert result["theoretical_caveat"]  # Must exist
+        assert result["theoretical_caveat"]
         assert "NOT" in result["theoretical_caveat"]
 
     def test_governance_tiers_described_as_theoretical(self) -> None:
@@ -394,18 +337,11 @@ class TestAntiPseudoRigor:
         from backend.eligibility import get_registry_summary
         summary = get_registry_summary()
         text = str(summary)
-        # Should NOT claim empirical validation
         assert "empirically validated" not in text.lower()
         assert "proven" not in text.lower()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 9: EXPLANATION OBJECTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestExplanationObjects:
-    """Every country must have a comprehensive explanation object."""
-
     def test_explanation_structure(self) -> None:
         from backend.eligibility import build_eligibility_explanation
         expl = build_eligibility_explanation("DE")
@@ -471,13 +407,7 @@ class TestExplanationObjects:
         assert "theoretical" in expl["theoretical_caveat"].lower()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 10: EXPORT ELIGIBILITY PROPAGATION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestExportEligibilityPropagation:
-    """Exports must carry eligibility distinctions."""
-
     def test_governance_gate_suppresses_ranking(self) -> None:
         """NON_COMPARABLE countries must have ranking suppressed."""
         from backend.governance import gate_export
@@ -513,7 +443,6 @@ class TestExportEligibilityPropagation:
         assert gated["exclude_from_rankings"] is True
 
     def test_low_confidence_not_ranking_eligible(self) -> None:
-        """LOW_CONFIDENCE countries must not be ranking-eligible."""
         from backend.governance import gate_export
         result = {
             "country": "CN",
@@ -552,9 +481,7 @@ class TestExportEligibilityPropagation:
         assert len(violations) > 0
 
     def test_isi_json_has_truthfulness_caveat(self) -> None:
-        """build_isi_json should include a truthfulness caveat."""
         from backend.export_snapshot import build_isi_json
-        # Minimal test data
         scores = {
             i: {c: 0.5 for c in sorted({"AT", "BE", "BG", "CY", "CZ", "DE", "DK",
                 "EE", "EL", "ES", "FI", "FR", "HR", "HU", "IE", "IT", "LT",
@@ -565,7 +492,6 @@ class TestExportEligibilityPropagation:
         assert "_truthfulness_caveat" in isi
 
     def test_isi_json_rows_have_governance_tier(self) -> None:
-        """Every row in build_isi_json must include governance_tier."""
         from backend.export_snapshot import build_isi_json
         scores = {
             i: {c: 0.5 for c in sorted({"AT", "BE", "BG", "CY", "CZ", "DE", "DK",
@@ -580,7 +506,6 @@ class TestExportEligibilityPropagation:
             assert "cross_country_comparable" in row, f"{row['country']} missing cross_country_comparable"
 
     def test_isi_json_fr_de_have_inversions(self) -> None:
-        """FR and DE should show limited comparability in isi.json due to inversions."""
         from backend.export_snapshot import build_isi_json
         scores = {
             i: {c: 0.5 for c in sorted({"AT", "BE", "BG", "CY", "CZ", "DE", "DK",
@@ -590,17 +515,14 @@ class TestExportEligibilityPropagation:
         }
         isi = build_isi_json(scores, "v1.0", 2024, "2022-2024")
         rows_by_country = {r["country"]: r for r in isi["countries"]}
-        # FR and DE have defense inversion but only 1 axis → should still be comparable
+        # FR and DE are producer-inverted on defense only, and one inverted
+        # axis is not enough to lose comparability.
         assert rows_by_country["FR"]["governance_tier"] in ("FULLY_COMPARABLE", "PARTIALLY_COMPARABLE")
         assert rows_by_country["DE"]["governance_tier"] in ("FULLY_COMPARABLE", "PARTIALLY_COMPARABLE")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 11: THEORETICAL VS EMPIRICAL DISTINCTION
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestTheoreticalVsEmpirical:
-    """The system must never confuse theoretical readiness with empirical validation."""
+    """Outputs must present readiness as theoretical, not empirically validated."""
 
     def test_eligibility_class_names_say_within_model(self) -> None:
         from backend.eligibility import TheoreticalEligibility
@@ -622,7 +544,6 @@ class TestTheoreticalVsEmpirical:
             assert "externally validated" in result["theoretical_caveat"].lower()
 
     def test_no_claim_of_correctness(self) -> None:
-        """No output should claim ISI scores are 'correct'."""
         from backend.eligibility import build_eligibility_explanation
         for code in ["DE", "US", "RU"]:
             expl = build_eligibility_explanation(code)
@@ -632,27 +553,14 @@ class TestTheoreticalVsEmpirical:
                 assert "not" in text.lower() or "does not" in text.lower()
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 12: FINAL STATE-OF-SYSTEM ANSWER
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestFinalStateOfSystem:
-    """The system must produce a coherent state-of-system answer."""
-
     def test_state_of_system_answerable(self) -> None:
-        """The registry summary should answer all six questions from TASK 12."""
         from backend.eligibility import get_registry_summary
         summary = get_registry_summary()
         answers = summary["answers"]
-        # A: code-fixable issues — addressed by this module existing
-        # B: non-code-fixable — in honesty_note
-        # C: compile-ready
         assert len(answers["theoretically_compile_ready"]) > 0
-        # D: rateable
         assert len(answers["theoretically_rateable"]) > 0
-        # E: rankable
         assert len(answers["theoretically_rankable"]) > 0
-        # F: refused/caveated
         assert "RU" not in answers["theoretically_rateable"]
 
     def test_compile_ready_is_superset_of_rateable(self) -> None:
@@ -663,18 +571,13 @@ class TestFinalStateOfSystem:
         rateable = set(a["theoretically_rateable"])
         rankable = set(a["theoretically_rankable"])
         comparable = set(a["theoretically_comparable"])
-        # Strict hierarchy
         assert comparable <= rankable
         assert rankable <= rateable
         assert rateable <= compilable
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# TASK 13: SELF-AUDIT FOR OVERREACH
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestSelfAuditOverreach:
-    """The system must identify where it might still overstate certainty."""
+    """Checks for outputs that could overstate certainty."""
 
     def test_fragility_notes_exist(self) -> None:
         from backend.eligibility import build_full_registry
@@ -683,17 +586,14 @@ class TestSelfAuditOverreach:
             assert len(entry["fragility_note"]) > 0
 
     def test_some_countries_are_fragile(self) -> None:
-        """At least some countries should be classified as threshold-sensitive."""
         from backend.eligibility import run_eligibility_sensitivity
         result = run_eligibility_sensitivity()
-        # It's suspicious if NO country is fragile
-        # (Some boundary countries should be sensitive)
-        # We allow for the possibility that the system is robust,
-        # but flag it if truly zero fragile
+        # Zero fragile countries would be suspicious, but a robust model is
+        # possible, so this only checks that the analysis ran.
         assert result["n_stable"] + result["n_fragile"] > 0
 
     def test_sanctions_country_never_rateable(self) -> None:
-        """Russia must NEVER appear as rateable under any interpretation."""
+        """Russia must never be rateable, rankable or comparable."""
         from backend.eligibility import classify_country
         ru = classify_country("RU")
         assert ru["can_rate"] is False
@@ -701,39 +601,33 @@ class TestSelfAuditOverreach:
         assert ru["can_compare"] is False
 
     def test_us_never_comparable(self) -> None:
-        """US must NEVER appear as cross-country comparable."""
         from backend.eligibility import classify_country
         us = classify_country("US")
         assert us["can_compare"] is False
 
     def test_theoretical_label_present_everywhere(self) -> None:
-        """Every major output must carry 'theoretical' label."""
         from backend.eligibility import (
             get_registry_summary,
             classify_country,
             build_eligibility_explanation,
         )
-        # Registry summary
         s = get_registry_summary()
         assert "THEORETICAL" in str(s)
-        # Classify
         c = classify_country("DE")
         assert "theoretical" in c["theoretical_caveat"].lower()
-        # Explanation
         e = build_eligibility_explanation("DE")
         assert "theoretical" in e["theoretical_caveat"].lower()
 
     def test_no_hidden_empirical_claims(self) -> None:
-        """The eligibility module should not claim empirical grounding.
+        """backend/eligibility.py must not claim empirical grounding.
 
-        Every occurrence of 'empirically validated' in source must be in a
-        NEGATIVE context (i.e., preceded by 'not' / 'NOT' / 'does not').
+        Every 'empirically validated' in its source must be negated, for
+        example by a preceding 'not' or 'does not'.
         """
         import inspect
         import re
         import backend.eligibility as mod
         source = inspect.getsource(mod)
-        # Find all occurrences of "empirically validated"
         for m in re.finditer(r"empirically validated", source, re.IGNORECASE):
             start = max(0, m.start() - 40)
             context = source[start:m.end()].lower()
@@ -743,13 +637,7 @@ class TestSelfAuditOverreach:
             )
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestEligibilityIntegration:
-    """Integration tests for the full eligibility pipeline."""
-
     def test_full_registry_builds_without_error(self) -> None:
         from backend.eligibility import build_full_registry
         registry = build_full_registry()
@@ -783,22 +671,15 @@ class TestEligibilityIntegration:
         assert hasattr(elig, "can_compare")
 
     def test_governance_and_eligibility_consistent(self) -> None:
-        """Governance tier should be consistent with eligibility class."""
         from backend.eligibility import classify_country, TheoreticalEligibility
-        # NON_COMPARABLE governance should NOT yield COMPARABLE eligibility
+        # NON_COMPARABLE governance rules out the rankable and comparable classes.
         us = classify_country("US")
         if us["governance_tier"] == "NON_COMPARABLE":
             assert us["eligibility_class"] != TheoreticalEligibility.COMPARABLE_WITHIN_MODEL
             assert us["eligibility_class"] != TheoreticalEligibility.RANKABLE_WITHIN_MODEL
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# AXIS-BY-COUNTRY READINESS REGISTRY (Tasks 1.2, 1.5, 1.6)
-# ═══════════════════════════════════════════════════════════════════════════
-
 class TestReadinessLevels:
-    """ReadinessLevel must be well-defined and ordered."""
-
     def test_all_readiness_levels_defined(self) -> None:
         from backend.eligibility import ReadinessLevel, VALID_READINESS_LEVELS
         assert ReadinessLevel.SOURCE_CONFIDENT in VALID_READINESS_LEVELS
@@ -821,8 +702,6 @@ class TestReadinessLevels:
 
 
 class TestAxisSourceProfile:
-    """AXIS_SOURCE_PROFILE must cover all 6 axes with required fields."""
-
     def test_all_six_axes_present(self) -> None:
         from backend.eligibility import AXIS_SOURCE_PROFILE
         for ax in range(1, 7):
@@ -861,13 +740,12 @@ class TestAxisSourceProfile:
             assert len(text) > 20, f"Axis {ax} what_it_does_NOT_measure too short"
 
     def test_axes_not_collapsed_into_same_construct(self) -> None:
-        """Axes 2, 3, 5 use Comtrade but have DIFFERENT constructs."""
+        """Axes 2, 3 and 5 share Comtrade as a source but measure different constructs."""
         from backend.eligibility import AXIS_SOURCE_PROFILE
         constructs = {
             ax: AXIS_SOURCE_PROFILE[ax]["construct"]
             for ax in [2, 3, 5]
         }
-        # All three should be unique strings
         assert len(set(constructs.values())) == 3, (
             "Axes 2, 3, 5 constructs must be distinct — they measure "
             "different things despite sharing the same source"
@@ -875,8 +753,6 @@ class TestAxisSourceProfile:
 
 
 class TestPerAxisReadiness:
-    """Per-axis readiness must vary correctly by axis + country."""
-
     def test_eu_country_all_six_axes_source_present(self) -> None:
         from backend.eligibility import build_axis_readiness_matrix
         matrix = build_axis_readiness_matrix("DE")
@@ -886,7 +762,6 @@ class TestPerAxisReadiness:
             )
 
     def test_eu_logistics_is_source_confident(self) -> None:
-        """EU-27 should get SOURCE_CONFIDENT for logistics (axis 6)."""
         from backend.eligibility import build_axis_readiness_matrix, ReadinessLevel
         matrix = build_axis_readiness_matrix("IT")
         ax6 = [r for r in matrix if r["axis_id"] == 6][0]
@@ -908,7 +783,6 @@ class TestPerAxisReadiness:
             assert ax6["proxy_used"] is True
 
     def test_axis_3_non_eu_has_hs6_granularity_issue(self) -> None:
-        """Non-EU technology axis should flag HS6 granularity loss."""
         from backend.eligibility import build_axis_readiness_matrix, ReadinessLevel
         matrix = build_axis_readiness_matrix("JP")
         ax3 = [r for r in matrix if r["axis_id"] == 3][0]
@@ -919,7 +793,7 @@ class TestPerAxisReadiness:
         assert len(hs6_issues) == 1
 
     def test_axis_3_eu_is_source_confident(self) -> None:
-        """EU technology axis has CN8 available — SOURCE_CONFIDENT."""
+        """EU technology data is available at CN8, so axis 3 is SOURCE_CONFIDENT."""
         from backend.eligibility import build_axis_readiness_matrix, ReadinessLevel
         matrix = build_axis_readiness_matrix("DE")
         ax3 = [r for r in matrix if r["axis_id"] == 3][0]
@@ -927,12 +801,7 @@ class TestPerAxisReadiness:
         assert ax3["source_confident"] is True
 
     def test_axis_4_always_tiv_lumpiness(self) -> None:
-        """Defense axis should flag TIV_LUMPINESS for every country.
-
-        Note: countries with producer inversion on defense (e.g., DE, FR)
-        will be CONSTRUCT_SUBSTITUTION (inversion overrides lumpiness).
-        Countries WITHOUT inversion should be SOURCE_USABLE.
-        """
+        """Defense axis should flag TIV_LUMPINESS for every country."""
         from backend.eligibility import build_axis_readiness_matrix, ReadinessLevel
         from backend.governance import PRODUCER_INVERSION_REGISTRY
         for code in ["DE", "IT", "JP", "AU"]:
@@ -953,7 +822,6 @@ class TestPerAxisReadiness:
             assert len(tiv_issues) >= 1
 
     def test_axis_2_energy_source_confident_for_all_comtrade(self) -> None:
-        """Energy axis should be SOURCE_CONFIDENT for any Comtrade reporter."""
         from backend.eligibility import (
             build_axis_readiness_matrix, ReadinessLevel, COMTRADE_REPORTERS,
         )
@@ -964,18 +832,16 @@ class TestPerAxisReadiness:
             assert ax2["readiness_level"] == ReadinessLevel.SOURCE_CONFIDENT
 
     def test_axis_5_critical_inputs_source_confident(self) -> None:
-        """Critical inputs axis should be SOURCE_CONFIDENT for Comtrade reporters."""
         from backend.eligibility import build_axis_readiness_matrix, ReadinessLevel
         matrix = build_axis_readiness_matrix("DE")
         ax5 = [r for r in matrix if r["axis_id"] == 5][0]
         assert ax5["readiness_level"] == ReadinessLevel.SOURCE_CONFIDENT
 
     def test_russia_sanctions_distorted_on_available_axes(self) -> None:
-        """Russia should have sanctions distortion on every axis where source is present.
+        """Russia should have sanctions distortion on every axis with a source.
 
-        Note: RU is NOT in BIS_REPORTERS or CPIS_PARTICIPANTS, so axis 1
-        (financial) has source_present=False and sanctions cannot apply.
-        All other axes (2-6) have sources and should show sanctions distortion.
+        RU is not in BIS_REPORTERS or CPIS_PARTICIPANTS, so axis 1 (financial)
+        has no source and the sanctions check does not apply. Axes 2-6 do.
         """
         from backend.eligibility import build_axis_readiness_matrix
         matrix = build_axis_readiness_matrix("RU")
@@ -987,7 +853,6 @@ class TestPerAxisReadiness:
                 )
                 assert r["source_confident"] is False
             else:
-                # No source → sanctions check is irrelevant
                 assert r["readiness_level"] == "NOT_AVAILABLE"
 
     def test_producer_inversion_flagged(self) -> None:
@@ -1003,7 +868,6 @@ class TestPerAxisReadiness:
         assert 5 in inverted_axes, "US should have critical inputs inversion"
 
     def test_every_readiness_dict_has_required_fields(self) -> None:
-        """Every readiness assessment must have the full schema."""
         from backend.eligibility import build_axis_readiness_matrix, VALID_READINESS_LEVELS
         required = {
             "axis_id", "axis_name", "readiness_level", "source_present",
@@ -1017,7 +881,6 @@ class TestPerAxisReadiness:
             assert r["readiness_level"] in VALID_READINESS_LEVELS
 
     def test_every_issue_has_rule_id(self) -> None:
-        """Every issue in readiness assessments must have a rule_id."""
         from backend.eligibility import build_axis_readiness_matrix, ALL_ASSESSABLE_COUNTRIES
         import re
         for country in sorted(ALL_ASSESSABLE_COUNTRIES):
@@ -1034,8 +897,6 @@ class TestPerAxisReadiness:
 
 
 class TestFullReadinessRegistry:
-    """Full readiness registry must cover all countries × all axes."""
-
     def test_registry_covers_all_countries(self) -> None:
         from backend.eligibility import build_full_readiness_registry, ALL_ASSESSABLE_COUNTRIES
         registry = build_full_readiness_registry()
@@ -1073,7 +934,6 @@ class TestFullReadinessRegistry:
         from backend.eligibility import get_registry_summary, ReadinessLevel
         summary = get_registry_summary()
         ax4_levels = summary["axis_readiness_summary"][4]
-        # SOURCE_CONFIDENT should be 0 or absent — every country has TIV lumpiness
         sc_count = ax4_levels.get(ReadinessLevel.SOURCE_CONFIDENT, 0)
         assert sc_count == 0, (
             f"Axis 4 should have 0 SOURCE_CONFIDENT, got {sc_count}"
@@ -1114,17 +974,15 @@ class TestConstructSubstitutionExplicit:
         expl = build_eligibility_explanation("US")
         for axis in expl["axes"]:
             assert "rule_ids" in axis
-            # US has issues on some axes — those should have rule_ids
+            # Only axes with issues are expected to list rule IDs.
             if axis["issues"]:
                 assert len(axis["rule_ids"]) > 0
 
     def test_backward_compat_logistics_gap_alias(self) -> None:
-        """LOGISTICS_GAP alias should still work for backward compatibility."""
         from backend.eligibility import LOGISTICS_GAP, WeaknessType
         assert LOGISTICS_GAP == WeaknessType.CONSTRUCT_SUBSTITUTION
 
     def test_non_eu_logistics_explanation_mentions_proxy(self) -> None:
-        """Non-EU logistics axis explanation must explicitly say 'proxy' and 'trade value'."""
         from backend.eligibility import build_eligibility_explanation
         expl = build_eligibility_explanation("JP")
         ax6 = [a for a in expl["axes"] if a["axis_id"] == 6][0]
@@ -1134,7 +992,7 @@ class TestConstructSubstitutionExplicit:
 
 
 class TestRuleProvenance:
-    """Every blocking rule must have traceable provenance."""
+    """Every upgrade blocker must carry an ELIG- rule ID."""
 
     def test_all_blockers_have_rule_id(self) -> None:
         from backend.eligibility import classify_country, ALL_ASSESSABLE_COUNTRIES
@@ -1149,7 +1007,6 @@ class TestRuleProvenance:
                 )
 
     def test_rule_id_prefixes_are_elig(self) -> None:
-        """All rule IDs should start with ELIG- prefix."""
         from backend.eligibility import classify_country
         import re
         for country in ["DE", "US", "RU", "JP", "CN"]:

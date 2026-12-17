@@ -1,23 +1,15 @@
-"""
-pipeline.rebuild — Deterministic rebuild and reproducibility verification.
-
-This module provides the end-to-end reproducibility proof for ISI:
-
-    1. Wipe all derived outputs (staging, validated, meta)
-    2. Rebuild from raw data only
-    3. Compare output hashes across runs
-    4. Fail loudly if outputs differ
+"""Helpers to wipe derived outputs and check that ingestion is deterministic.
 
 Source-of-truth rules:
-    - data/raw/          → CANONICAL (input, never generated)
-    - data/staging/      → DERIVED (generated from raw by pipeline)
-    - data/validated/    → DERIVED (filtered staging that passed validation)
-    - data/meta/         → DERIVED (metadata computed from raw/staging)
-    - data/audit/        → DERIVED (audit logs from pipeline runs)
-    - _archive/          → INERT (quarantined legacy, never read)
+    - data/raw/        canonical input, never generated
+    - data/staging/    derived from raw by the pipeline
+    - data/validated/  staging files that passed validation
+    - data/meta/       metadata computed from raw and staging
+    - data/audit/      audit logs from pipeline runs
+    - _archive/        legacy code, never read
 
-If any code path reads from staging/validated/meta as a SOURCE
-(rather than as a cache), it is a correctness bug.
+Reading staging, validated or meta as a source rather than as a cache is
+a bug.
 """
 
 from __future__ import annotations
@@ -42,46 +34,37 @@ from pipeline.config import (
 logger = logging.getLogger("pipeline.rebuild")
 
 
-# ---------------------------------------------------------------------------
-# Source-of-truth validation
-# ---------------------------------------------------------------------------
-
-# Directories that are DERIVED (generated, not canonical source)
 DERIVED_DIRS: tuple[Path, ...] = (
     STAGING_DIR,
     VALIDATED_DIR,
-    # META_DIR excluded: contains SIPRI manifest (canonical reference)
+    # META_DIR is not wiped: it holds the canonical SIPRI manifest.
     AUDIT_DIR,
 )
 
 
 def verify_source_of_truth() -> list[str]:
-    """Verify that raw data exists and is the canonical source.
+    """Return source-of-truth violations, or an empty list.
 
-    Returns list of violations (empty = all good).
+    Checks that RAW_DIR and the SIPRI trade register exist, and that no
+    ingest module uses STAGING_DIR or VALIDATED_DIR.
     """
     violations: list[str] = []
 
-    # RAW must exist
     if not RAW_DIR.is_dir():
         violations.append(f"RAW_DIR does not exist: {RAW_DIR}")
 
-    # Check SIPRI canonical file exists
     sipri_canonical = RAW_DIR / "sipri" / "trade-register.csv"
     if not sipri_canonical.is_file():
         violations.append(f"SIPRI canonical file missing: {sipri_canonical}")
 
-    # Check that no ingestion module reads from STAGING or VALIDATED
-    # (This is a static check — more thorough version in tests)
     import ast
     ingest_dir = RAW_DIR.parent.parent / "pipeline" / "ingest"
     for py_file in ingest_dir.glob("*.py"):
         if py_file.name == "__init__.py":
             continue
         source = py_file.read_text(encoding="utf-8")
-        # Check for references to STAGING_DIR or VALIDATED_DIR
         if "STAGING_DIR" in source or "VALIDATED_DIR" in source:
-            # Check if it's in an import or actual usage
+            # Only Name nodes are flagged, so an import alone does not count.
             tree = ast.parse(source)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Name):
@@ -94,19 +77,15 @@ def verify_source_of_truth() -> list[str]:
     return violations
 
 
-# ---------------------------------------------------------------------------
-# Derived output management
-# ---------------------------------------------------------------------------
-
 def wipe_derived(reporter: str | None = None) -> dict[str, int]:
-    """Delete all derived outputs for a clean rebuild.
+    """Delete derived outputs before a clean rebuild.
 
     Args:
-        reporter: If set, only wipe outputs for this reporter.
-                  If None, wipe ALL derived outputs.
+        reporter: If set, wipe only this reporter's outputs; if None, wipe
+            everything in DERIVED_DIRS.
 
     Returns:
-        Dict of {directory: files_deleted}.
+        {directory: number of files deleted}.
     """
     stats: dict[str, int] = {}
     for derived_dir in DERIVED_DIRS:
@@ -134,13 +113,8 @@ def wipe_derived(reporter: str | None = None) -> dict[str, int]:
     return stats
 
 
-# ---------------------------------------------------------------------------
-# Reproducibility verification
-# ---------------------------------------------------------------------------
-
 @dataclass
 class ReproducibilityResult:
-    """Result of a reproducibility check."""
     reporter: str
     axis: str
     source: str
@@ -172,10 +146,9 @@ class ReproducibilityResult:
 def verify_reproducibility_sipri(
     reporters: list[str],
 ) -> list[ReproducibilityResult]:
-    """Run SIPRI ingestion twice for each reporter and compare.
+    """Ingest SIPRI twice per reporter and compare hash, record count and total.
 
-    This is the PROOF of reproducibility. If hashes differ,
-    the system has non-determinism.
+    Any mismatch means ingestion is not deterministic.
     """
     from pipeline.ingest.sipri import ingest_sipri
 
@@ -232,17 +205,15 @@ def verify_reproducibility_sipri(
 def verify_reproducibility_full(
     reporters: list[str],
 ) -> dict[str, Any]:
-    """Full reproducibility check: wipe, rebuild, compare.
+    """Run the source-of-truth check and the SIPRI reproducibility check.
 
-    Returns structured report.
+    Nothing is wiped. Returns a report dict with the violations, the
+    per-reporter results and summary counts.
     """
-    # Phase 1: Source-of-truth validation
     sot_violations = verify_source_of_truth()
 
-    # Phase 2: SIPRI reproducibility
     sipri_results = verify_reproducibility_sipri(reporters)
 
-    # Phase 3: Summary
     all_deterministic = all(r.deterministic for r in sipri_results)
 
     return {

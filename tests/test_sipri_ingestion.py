@@ -1,26 +1,7 @@
-"""
-tests.test_sipri_ingestion — Comprehensive SIPRI ingestion test suite.
+"""Tests for SIPRI arms-transfer ingestion.
 
-Covers:
-    - SIPRI_TO_ISO2 mapping completeness (Turkiye, UAE, non-state entities)
-    - Manifest verification (canonical + deprecated entries)
-    - Schema enforcement (4 required columns with alias support)
-    - Year window enforcement (2020–2025)
-    - Partial year metadata (2025 flagged)
-    - Canonical file constant (trade-register.csv, UTF-8)
-    - Country resolution (direct + case-insensitive + non-state filtering)
-    - TIV parsing edge cases
-    - Delivery year parsing edge cases
-    - End-to-end synthetic CSV ingestion (old + new column formats)
-    - Global coverage (no EU-only guard — all countries supported)
-    - Non-state entity handling (__NONSTATE__ filtering)
-    - Real data integration (Japan, Germany, France, etc.)
-
-Test philosophy:
-    - Every test is DETERMINISTIC (no randomness, no network calls)
-    - Synthetic tests use synthetic data (no dependency on raw files)
-    - Real data tests verify actual trade-register.csv integration
-    - Failure messages are diagnostic (tell you WHAT failed and WHY)
+Synthetic tests write their own CSVs. The real-data tests read the canonical
+trade-register.csv. No test uses randomness or the network.
 """
 
 from __future__ import annotations
@@ -33,13 +14,7 @@ from pathlib import Path
 import pytest
 
 
-# ===========================================================================
-# SIPRI_TO_ISO2 MAPPING COMPLETENESS
-# ===========================================================================
-
 class TestSIPRICountryMappings:
-    """Ensure SIPRI_TO_ISO2 covers ALL known country name variants."""
-
     def test_turkiye_mapped(self):
         """Turkey's 2022 rename to Turkiye must be in SIPRI_TO_ISO2."""
         from pipeline.config import SIPRI_TO_ISO2
@@ -47,7 +22,6 @@ class TestSIPRICountryMappings:
         assert SIPRI_TO_ISO2["Turkiye"] == "TR"
 
     def test_turkey_still_mapped(self):
-        """Original 'Turkey' must also remain mapped."""
         from pipeline.config import SIPRI_TO_ISO2
         assert "Turkey" in SIPRI_TO_ISO2
         assert SIPRI_TO_ISO2["Turkey"] == "TR"
@@ -64,7 +38,7 @@ class TestSIPRICountryMappings:
         assert SIPRI_TO_ISO2["United Arab Emirates"] == "AE"
 
     def test_unknown_supplier_mapped(self):
-        """'unknown supplier(s)' must map to __UNKNOWN__ to be properly dropped."""
+        """'unknown supplier(s)' maps to __UNKNOWN__ so its rows are dropped and counted."""
         from pipeline.config import SIPRI_TO_ISO2
         assert "unknown supplier(s)" in SIPRI_TO_ISO2, (
             "Missing SIPRI mapping: 'unknown supplier(s)' — "
@@ -78,7 +52,6 @@ class TestSIPRICountryMappings:
         assert SIPRI_TO_ISO2["Unknown recipient(s)"] == "__UNKNOWN__"
 
     def test_turkiye_resolves_to_tr(self):
-        """End-to-end: _resolve_sipri_country('Turkiye') → 'TR'."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("Turkiye") == "TR"
 
@@ -87,14 +60,12 @@ class TestSIPRICountryMappings:
         assert _resolve_sipri_country("UAE") == "AE"
 
     def test_unknown_supplier_resolves_none(self):
-        """Unknown supplier → None (dropped, not mapped to a country)."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("unknown supplier(s)") is None
 
     def test_all_eu27_recipients_mapped(self):
-        """Every EU-27 country name that SIPRI uses must be in the mapping."""
         from pipeline.config import SIPRI_TO_ISO2, EU27_ISO2
-        # These are the SIPRI display names for EU-27 countries
+        # EU-27 names as SIPRI spells them.
         eu_sipri_names = [
             "Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus",
             "Czechia", "Denmark", "Estonia", "Finland", "France",
@@ -109,7 +80,6 @@ class TestSIPRICountryMappings:
             assert iso2 in EU27_ISO2, f"{name} maps to {iso2} which is not in EU27_ISO2"
 
     def test_major_suppliers_mapped(self):
-        """All major arms suppliers must be mapped."""
         from pipeline.config import SIPRI_TO_ISO2
         major_suppliers = {
             "United States": "US",
@@ -135,7 +105,6 @@ class TestSIPRICountryMappings:
             )
 
     def test_korea_variants_all_kr(self):
-        """All Korea variant names must resolve to KR."""
         from pipeline.config import SIPRI_TO_ISO2
         korea_names = ["Korea, South", "Korea South", "South Korea", "Republic of Korea"]
         for name in korea_names:
@@ -143,21 +112,13 @@ class TestSIPRICountryMappings:
             assert SIPRI_TO_ISO2[name] == "KR", f"{name} maps to {SIPRI_TO_ISO2[name]}, not KR"
 
 
-# ===========================================================================
-# MANIFEST VERIFICATION
-# ===========================================================================
-
 class TestSIPRIManifest:
-    """Tests for SIPRI manifest system."""
-
     def test_manifest_file_exists(self):
-        """SIPRI manifest must exist at data/meta/sipri_manifest.json."""
         from pipeline.config import META_DIR
         manifest_path = META_DIR / "sipri_manifest.json"
         assert manifest_path.is_file(), f"Missing SIPRI manifest at {manifest_path}"
 
     def test_manifest_valid_json(self):
-        """Manifest must be valid JSON."""
         from pipeline.config import META_DIR
         import json
         manifest_path = META_DIR / "sipri_manifest.json"
@@ -167,14 +128,12 @@ class TestSIPRIManifest:
         assert manifest["source"] == "sipri"
 
     def test_manifest_has_file_entry(self):
-        """Manifest must have at least one file entry with canonical file."""
         from pipeline.config import META_DIR
         import json
         with open(META_DIR / "sipri_manifest.json", "r") as f:
             manifest = json.load(f)
         assert "files" in manifest
         assert len(manifest["files"]) >= 1
-        # Find the canonical entry
         canonical = [e for e in manifest["files"] if e.get("status") == "canonical"]
         assert len(canonical) >= 1, "Manifest must have a canonical file entry"
         entry = canonical[0]
@@ -185,13 +144,11 @@ class TestSIPRIManifest:
         assert "data_rows" in entry
 
     def test_manifest_hash_matches_file(self):
-        """SHA-256 in manifest must match the actual canonical raw file."""
         from pipeline.config import META_DIR, RAW_DIR
         import hashlib
         import json
         with open(META_DIR / "sipri_manifest.json", "r") as f:
             manifest = json.load(f)
-        # Find canonical entry
         canonical = [e for e in manifest["files"] if e.get("status") == "canonical"]
         assert len(canonical) >= 1
         entry = canonical[0]
@@ -213,22 +170,14 @@ class TestSIPRIManifest:
             assert entry is not None, "Manifest verification failed for canonical file"
 
     def test_verify_manifest_nonexistent_file(self):
-        """_verify_manifest() handles nonexistent file gracefully."""
         from pipeline.ingest.sipri import _verify_manifest
         result = _verify_manifest(Path("/nonexistent/file.csv"))
-        # Should return None (not crash) — file doesn't exist in manifest
+        # A path that is not in the manifest returns None instead of raising.
         assert result is None
 
 
-# ===========================================================================
-# SCHEMA ENFORCEMENT
-# ===========================================================================
-
 class TestSIPRISchemaEnforcement:
-    """Tests for SIPRI column schema enforcement."""
-
     def test_required_columns_defined(self):
-        """SIPRI_REQUIRED_COLUMNS must include the 4 essential fields."""
         from pipeline.ingest.sipri import SIPRI_REQUIRED_COLUMNS
         required = set(SIPRI_REQUIRED_COLUMNS)
         assert "Recipient" in required
@@ -237,7 +186,6 @@ class TestSIPRISchemaEnforcement:
         assert "TIV delivery values" in required
 
     def test_malformed_csv_missing_columns(self):
-        """CSV with wrong columns must return MALFORMED_FILE."""
         from pipeline.ingest.sipri import ingest_sipri
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = Path(tmpdir) / "bad.csv"
@@ -264,15 +212,8 @@ class TestSIPRISchemaEnforcement:
             assert stats["status"] == "MALFORMED_FILE"
 
 
-# ===========================================================================
-# YEAR WINDOW ENFORCEMENT
-# ===========================================================================
-
 class TestSIPRIYearWindow:
-    """Tests for SIPRI year range filtering."""
-
     def test_default_year_range(self):
-        """Default SIPRI_YEAR_RANGE must be defined and reasonable."""
         from pipeline.config import SIPRI_YEAR_RANGE
         assert len(SIPRI_YEAR_RANGE) == 2
         assert SIPRI_YEAR_RANGE[0] < SIPRI_YEAR_RANGE[1]
@@ -280,7 +221,6 @@ class TestSIPRIYearWindow:
         assert SIPRI_YEAR_RANGE[1] <= 2030
 
     def test_year_filtering_excludes_out_of_range(self):
-        """Records with delivery years outside range must be excluded."""
         from pipeline.ingest.sipri import ingest_sipri
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = Path(tmpdir) / "sipri_years.csv"
@@ -296,14 +236,14 @@ class TestSIPRIYearWindow:
                     "SIPRI TIV per unit", "SIPRI TIV for total order",
                     "SIPRI TIV of delivered weapons",
                 ])
-                # Delivery in 2020 — inside (2020, 2022)
+                # Delivered 2020 and 2021: inside the window.
                 writer.writerow([
                     "Germany", "United States", "2018", "",
                     "5", "", "Patriot", "SAM system", "2", "",
                     "2020; 2021", "New", "",
                     "100", "500", "200",
                 ])
-                # Delivery in 2025 — outside (2020, 2022)
+                # Delivered 2025: outside the window.
                 writer.writerow([
                     "Germany", "France", "2023", "",
                     "3", "", "MARS", "MRL", "1", "",
@@ -319,19 +259,12 @@ class TestSIPRIYearWindow:
             assert all(2020 <= y <= 2022 for y in years_in_data)
 
 
-# ===========================================================================
-# PARTIAL YEAR HANDLING
-# ===========================================================================
-
 class TestSIPRIPartialYear:
-    """Tests for SIPRI partial year metadata."""
-
     def test_partial_year_flag_exists(self):
         from pipeline.ingest.sipri import SIPRI_LATEST_YEAR_PARTIAL
         assert isinstance(SIPRI_LATEST_YEAR_PARTIAL, bool)
 
     def test_partial_year_in_stats(self):
-        """Stats should note when latest year may be partial."""
         from pipeline.ingest.sipri import ingest_sipri
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = Path(tmpdir) / "sipri_partial.csv"
@@ -360,13 +293,7 @@ class TestSIPRIPartialYear:
             assert stats.get("latest_year_partial") is True or stats.get("partial_year") is not None
 
 
-# ===========================================================================
-# TIV PARSING
-# ===========================================================================
-
 class TestSIPRITIVParsing:
-    """Tests for _parse_tiv edge cases."""
-
     def test_normal_number(self):
         from pipeline.ingest.sipri import _parse_tiv
         assert _parse_tiv("6.56") == 6.56
@@ -400,13 +327,7 @@ class TestSIPRITIVParsing:
         assert _parse_tiv("N/A") == 0.0
 
 
-# ===========================================================================
-# DELIVERY YEAR PARSING
-# ===========================================================================
-
 class TestSIPRIDeliveryYearParsing:
-    """Tests for _parse_delivery_years edge cases."""
-
     def test_single_year(self):
         from pipeline.ingest.sipri import _parse_delivery_years
         assert _parse_delivery_years("2023") == [2023]
@@ -438,13 +359,7 @@ class TestSIPRIDeliveryYearParsing:
         assert result == []
 
 
-# ===========================================================================
-# COUNTRY RESOLUTION
-# ===========================================================================
-
 class TestSIPRICountryResolution:
-    """Tests for _resolve_sipri_country function."""
-
     def test_direct_lookup(self):
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("United States") == "US"
@@ -465,7 +380,6 @@ class TestSIPRICountryResolution:
         assert _resolve_sipri_country("unknown supplier(s)") is None
 
     def test_nonstate_returns_none(self):
-        """Non-state entities (mapped to __NONSTATE__) must resolve to None."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("NATO**") is None
         assert _resolve_sipri_country("Hezbollah (Lebanon)*") is None
@@ -475,27 +389,19 @@ class TestSIPRICountryResolution:
         assert _resolve_sipri_country("Planet Mars") is None
 
 
-# ===========================================================================
-# CANONICAL FILE CONSTANT
-# ===========================================================================
-
 class TestSIPRICanonicalFile:
-    """Tests for SIPRI canonical file infrastructure."""
-
     def test_canonical_file_defined(self):
         from pipeline.ingest.sipri import SIPRI_CANONICAL_FILE
         assert isinstance(SIPRI_CANONICAL_FILE, str)
         assert SIPRI_CANONICAL_FILE.endswith(".csv")
 
     def test_canonical_file_exists(self):
-        """The canonical SIPRI file must exist on disk."""
         from pipeline.ingest.sipri import SIPRI_CANONICAL_FILE
         from pipeline.config import RAW_DIR
         path = RAW_DIR / "sipri" / SIPRI_CANONICAL_FILE
         assert path.is_file(), f"Canonical SIPRI file missing: {path}"
 
     def test_canonical_file_is_readable(self):
-        """The canonical file must be readable as UTF-8."""
         from pipeline.ingest.sipri import SIPRI_CANONICAL_FILE
         from pipeline.config import RAW_DIR
         path = RAW_DIR / "sipri" / SIPRI_CANONICAL_FILE
@@ -508,16 +414,10 @@ class TestSIPRICanonicalFile:
         assert SIPRI_METADATA_LINES == 11
 
 
-# ===========================================================================
-# END-TO-END SYNTHETIC INGESTION
-# ===========================================================================
-
 class TestSIPRISyntheticIngestion:
-    """End-to-end tests with synthetic SIPRI CSV data."""
-
     @staticmethod
     def _make_sipri_csv(path: Path, rows: list[list[str]]) -> Path:
-        """Create a synthetic SIPRI CSV with proper structure."""
+        """Write a CSV in the old SIPRI layout: 11 metadata lines, header, rows."""
         with open(path, "w", encoding="latin-1", newline="") as f:
             for i in range(11):
                 f.write(f"Metadata line {i+1}\n")
@@ -535,7 +435,6 @@ class TestSIPRISyntheticIngestion:
         return path
 
     def test_basic_ingestion(self):
-        """Basic two-supplier ingestion for Germany."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -583,7 +482,6 @@ class TestSIPRISyntheticIngestion:
             assert abs(year_values[2021] - 100.0) < 0.01
 
     def test_zero_tiv_skipped(self):
-        """Records with 0 or empty TIV should be skipped."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -605,7 +503,6 @@ class TestSIPRISyntheticIngestion:
             assert "US" in partners
 
     def test_turkiye_as_supplier(self):
-        """Turkiye (Turkey's 2022 name) must resolve as supplier."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -623,7 +520,6 @@ class TestSIPRISyntheticIngestion:
             assert "TR" in partners, "Turkiye should resolve to TR"
 
     def test_uae_as_supplier(self):
-        """UAE abbreviation must resolve as supplier."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -641,7 +537,6 @@ class TestSIPRISyntheticIngestion:
             assert "AE" in partners, "UAE should resolve to AE"
 
     def test_unknown_supplier_dropped(self):
-        """'unknown supplier(s)' should be dropped, not crash."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -660,8 +555,8 @@ class TestSIPRISyntheticIngestion:
             assert result is not None
             partners = {r.partner for r in result.records}
             assert "__UNKNOWN__" not in partners
-            # Unknown supplier is in SIPRI_TO_ISO2 (maps to __UNKNOWN__),
-            # so it counts as unknown_supplier (three-way entity classification)
+            # 'unknown supplier(s)' maps to __UNKNOWN__, so it is counted as an
+            # unknown supplier rather than a non-state or unmapped one.
             assert (stats["rows_unknown_supplier"] >= 1
                     or stats["rows_nonstate_supplier"] >= 1
                     or stats["rows_unmapped_supplier"] >= 1), (
@@ -669,7 +564,6 @@ class TestSIPRISyntheticIngestion:
             )
 
     def test_no_data_for_reporter(self):
-        """Reporter with no matching rows should get NO_DATA."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -686,7 +580,6 @@ class TestSIPRISyntheticIngestion:
             assert stats["status"] == "NO_DATA"
 
     def test_custom_path_works_for_any_country(self):
-        """Explicit raw_path for any country produces data."""
         with tempfile.TemporaryDirectory() as tmpdir:
             csv_path = self._make_sipri_csv(
                 Path(tmpdir) / "test.csv",
@@ -704,21 +597,13 @@ class TestSIPRISyntheticIngestion:
             assert result.reporter == "JP"
 
 
-# Import helper at module level for synthetic tests
 def ingest_sipri_fn(*args, **kwargs):
     from pipeline.ingest.sipri import ingest_sipri
     return ingest_sipri(*args, **kwargs)
 
 
-# ===========================================================================
-# GLOBAL COVERAGE — NO EU-ONLY GUARD
-# ===========================================================================
-
 class TestSIPRIGlobalCoverage:
-    """Tests verifying global coverage (coverage guard removed)."""
-
     def test_eu27_countries_produce_data(self):
-        """EU-27 countries should produce OK or NO_DATA (never IMPLEMENTATION_LIMITATION)."""
         from pipeline.config import EU27_ISO2
         from pipeline.ingest.sipri import ingest_sipri
         for country in sorted(EU27_ISO2):
@@ -728,7 +613,6 @@ class TestSIPRIGlobalCoverage:
             )
 
     def test_non_eu_countries_no_limitation(self):
-        """Non-EU countries must NOT get IMPLEMENTATION_LIMITATION with global data."""
         from pipeline.ingest.sipri import ingest_sipri
         for country in ["JP", "US", "CN", "AU", "KR", "NO", "GB"]:
             result, stats = ingest_sipri(country)
@@ -741,7 +625,6 @@ class TestSIPRIGlobalCoverage:
                 assert stats["status"] == "OK"
 
     def test_japan_produces_real_data(self):
-        """Japan must now return OK with real partner data."""
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("JP")
         assert result is not None
@@ -752,45 +635,34 @@ class TestSIPRIGlobalCoverage:
         assert "US" in partners, f"JP: US must be a partner, got {partners}"
 
     def test_no_coverage_guard_constant(self):
-        """SIPRI_RECIPIENT_COVERAGE should no longer exist in the module."""
         import pipeline.ingest.sipri as sipri_mod
         assert not hasattr(sipri_mod, "SIPRI_RECIPIENT_COVERAGE"), (
             "SIPRI_RECIPIENT_COVERAGE should be removed — global data covers all countries"
         )
 
 
-# ===========================================================================
-# NON-STATE ENTITY HANDLING
-# ===========================================================================
-
 class TestSIPRINonStateEntities:
-    """Tests for non-state actor / aggregate entity filtering."""
-
     def test_nonstate_resolves_none(self):
-        """Non-state entities mapped to __NONSTATE__ must resolve to None."""
         from pipeline.ingest.sipri import _resolve_sipri_country
         assert _resolve_sipri_country("NATO**") is None
         assert _resolve_sipri_country("Hezbollah (Lebanon)*") is None
         assert _resolve_sipri_country("Houthi rebels (Yemen)*") is None
 
     def test_nonstate_in_mapping(self):
-        """Non-state/multinational entities must be in SIPRI_TO_ISO2 with correct sentinel code.
+        """Non-state and multinational entities map to their sentinel codes.
 
-        Three-way classification:
-            __MULTINATIONAL__ — intergovernmental orgs (NATO, AU, UN)
-            __NONSTATE__      — armed non-state actors (Hezbollah, Houthis, etc.)
-            __UNKNOWN__       — unresolvable entities
-        All are dropped from ISI computation; the distinction is for audit transparency.
+        __MULTINATIONAL__: intergovernmental organizations (NATO, AU, UN)
+        __NONSTATE__: armed non-state actors (Hezbollah, Houthis)
+        __UNKNOWN__: entities that cannot be resolved
+        All three are dropped from the ISI; the split exists for the audit trail.
         """
         from pipeline.config import SIPRI_TO_ISO2
-        # Multinational organizations → __MULTINATIONAL__
         multinational_names = ["NATO**", "African Union**", "United Nations**"]
         for name in multinational_names:
             assert name in SIPRI_TO_ISO2, f"Missing multinational mapping: {name}"
             assert SIPRI_TO_ISO2[name] == "__MULTINATIONAL__", (
                 f"{name} should map to __MULTINATIONAL__, got {SIPRI_TO_ISO2[name]}"
             )
-        # Armed non-state actors → __NONSTATE__
         nonstate_names = [
             "Hezbollah (Lebanon)*", "Houthi rebels (Yemen)*",
             "House of Representatives (Libya)*", "RSF (Sudan)*",
@@ -819,13 +691,11 @@ class TestSIPRINonStateEntities:
                     "Status", "SIPRI estimate", "TIV deal unit",
                     "TIV delivery values", "Local production",
                 ])
-                # NATO** as recipient (non-state)
                 writer.writerow([
                     "1", "United States", "NATO**", "Patriot", "SAM",
                     "Air-defence systems", "2020", "", "5", "",
                     "2022", "", "New", "", "", "100", "",
                 ])
-                # Real country row
                 writer.writerow([
                     "2", "France", "Germany", "MILAN", "ATGM",
                     "Missiles", "2021", "", "3", "",
@@ -840,15 +710,10 @@ class TestSIPRINonStateEntities:
                     or stats["rows_reporter_mismatch"] >= 1)
 
 
-# ===========================================================================
-# REAL DATA INTEGRATION (Japan defense axis — primary deliverable)
-# ===========================================================================
-
 class TestSIPRIRealDataSanity:
     """Sanity checks using the actual SIPRI raw data file (trade-register.csv)."""
 
     def test_germany_has_partners(self):
-        """Germany must have multiple arms suppliers in the data."""
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("DE")
         assert result is not None
@@ -858,7 +723,6 @@ class TestSIPRIRealDataSanity:
         )
 
     def test_france_has_us_partner(self):
-        """France must have US as an arms supplier."""
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("FR")
         assert result is not None
@@ -866,7 +730,6 @@ class TestSIPRIRealDataSanity:
         assert "US" in partners, f"FR: US missing from partners {partners}"
 
     def test_total_tiv_positive(self):
-        """Total TIV for countries with data must be > 0."""
         from pipeline.ingest.sipri import ingest_sipri
         for country in ["DE", "FR", "IT", "PL", "GR", "JP", "AU", "KR"]:
             result, stats = ingest_sipri(country)
@@ -876,7 +739,6 @@ class TestSIPRIRealDataSanity:
                 )
 
     def test_years_within_range(self):
-        """All records must have years within SIPRI_YEAR_RANGE."""
         from pipeline.ingest.sipri import ingest_sipri
         from pipeline.config import SIPRI_YEAR_RANGE
         result, _ = ingest_sipri("DE")
@@ -887,7 +749,6 @@ class TestSIPRIRealDataSanity:
                 )
 
     def test_all_records_defense_axis(self):
-        """Every SIPRI record must have axis='defense'."""
         from pipeline.ingest.sipri import ingest_sipri
         result, _ = ingest_sipri("DE")
         if result is not None:
@@ -895,7 +756,6 @@ class TestSIPRIRealDataSanity:
                 assert r.axis == "defense"
 
     def test_all_records_sipri_source(self):
-        """Every SIPRI record must have source='sipri'."""
         from pipeline.ingest.sipri import ingest_sipri
         result, _ = ingest_sipri("DE")
         if result is not None:
@@ -903,7 +763,6 @@ class TestSIPRIRealDataSanity:
                 assert r.source == "sipri"
 
     def test_japan_real_data_ok(self):
-        """Japan must produce real defense data from global register."""
         from pipeline.ingest.sipri import ingest_sipri
         result, stats = ingest_sipri("JP")
         assert result is not None, "JP should have real SIPRI data"
@@ -920,7 +779,6 @@ class TestSIPRIRealDataSanity:
         assert "GB" in partners, "JP must have GB as partner"
 
     def test_japan_us_dominance(self):
-        """Japan's arms imports must be heavily US-dominated."""
         from pipeline.ingest.sipri import ingest_sipri
         result, _ = ingest_sipri("JP")
         assert result is not None
@@ -932,7 +790,6 @@ class TestSIPRIRealDataSanity:
         )
 
     def test_japan_partial_year_flagged(self):
-        """Japan stats should flag 2025 as partial year."""
         from pipeline.ingest.sipri import ingest_sipri
         _, stats = ingest_sipri("JP")
         assert stats.get("partial_year") == 2025 or stats.get("partial_year_risk") is True, (

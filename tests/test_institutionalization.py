@@ -1,12 +1,7 @@
 """
-tests/test_institutionalization.py — Tests for Institutionalization Pass
-
-Covers:
-    Section 1: Benchmark Authority Hierarchy
-    Section 2: Contextual Decision Usability (dimensions + failure modes)
-    Section 4: Failure Visibility Enforcement (wired into export)
-    Section 7: Invariant Expansion (FAILURE_VISIBILITY, AUTHORITY_CONSISTENCY)
-    Section 8: Export Honesty (visibility block in country JSON)
+Tests for benchmark authority levels, decision usability dimensions and failure
+modes, failure visibility in exports, and the FAILURE_VISIBILITY and
+AUTHORITY_CONSISTENCY invariants.
 """
 
 from __future__ import annotations
@@ -15,14 +10,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: BENCHMARK AUTHORITY HIERARCHY
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestBenchmarkAuthorityHierarchy:
-    """Tests for benchmark authority levels and weighted alignment."""
-
     def test_benchmark_authority_enum_values(self):
         from backend.benchmark_registry import BenchmarkAuthority
         assert BenchmarkAuthority.STRUCTURAL == "STRUCTURAL"
@@ -54,7 +42,6 @@ class TestBenchmarkAuthorityHierarchy:
             )
 
     def test_structural_benchmarks_exist(self):
-        """At least one STRUCTURAL benchmark must exist."""
         from backend.benchmark_registry import get_benchmark_registry
         structural = [
             entry["benchmark_id"] for entry in get_benchmark_registry()
@@ -63,7 +50,6 @@ class TestBenchmarkAuthorityHierarchy:
         assert len(structural) >= 1
 
     def test_supporting_benchmarks_exist(self):
-        """At least one SUPPORTING benchmark must exist."""
         from backend.benchmark_registry import get_benchmark_registry
         supporting = [
             entry["benchmark_id"] for entry in get_benchmark_registry()
@@ -76,12 +62,10 @@ class TestBenchmarkAuthorityHierarchy:
         assert AUTHORITY_WEIGHTS["STRUCTURAL"] == 1.0
         assert AUTHORITY_WEIGHTS["HIGH_CONFIDENCE"] == 0.7
         assert AUTHORITY_WEIGHTS["SUPPORTING"] == 0.4
-        # Hierarchy: STRUCTURAL > HIGH_CONFIDENCE > SUPPORTING
         assert AUTHORITY_WEIGHTS["STRUCTURAL"] > AUTHORITY_WEIGHTS["HIGH_CONFIDENCE"]
         assert AUTHORITY_WEIGHTS["HIGH_CONFIDENCE"] > AUTHORITY_WEIGHTS["SUPPORTING"]
 
     def test_authority_conflicts_in_alignment_result(self):
-        """assess_country_alignment returns authority_conflicts field."""
         from backend.external_validation import assess_country_alignment
         axis_scores = {1: 0.4, 2: 0.5, 3: 0.6, 4: 0.5, 5: 0.45, 6: 0.55}
         result = assess_country_alignment("DE", axis_scores)
@@ -89,7 +73,6 @@ class TestBenchmarkAuthorityHierarchy:
         assert isinstance(result["authority_conflicts"], list)
 
     def test_weighted_alignment_score_in_alignment_result(self):
-        """assess_country_alignment returns weighted_alignment_score."""
         from backend.external_validation import assess_country_alignment
         axis_scores = {1: 0.4, 2: 0.5, 3: 0.6, 4: 0.5, 5: 0.45, 6: 0.55}
         result = assess_country_alignment("DE", axis_scores)
@@ -106,14 +89,7 @@ class TestBenchmarkAuthorityHierarchy:
         assert "alignment_confidence" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: CONTEXTUAL DECISION USABILITY
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestDecisionUsabilityDimensions:
-    """Tests for per-dimension usability and failure modes."""
-
     def _make_governance(
         self,
         tier: str = "FULLY_COMPARABLE",
@@ -175,11 +151,10 @@ class TestDecisionUsabilityDimensions:
         assert dims["stress_testing"] is True
 
     def test_trusted_comparable_no_failure_modes(self):
-        """TRUSTED_COMPARABLE should have zero or minimal failure modes."""
         from backend.eligibility import classify_decision_usability
         gov = self._make_governance()
         result = classify_decision_usability("DE", gov)
-        # May have conditions like governance caveats, but no CRITICAL/ERROR
+        # Governance caveats may still appear, but none may be CRITICAL.
         for fm in result["failure_modes"]:
             assert fm["severity"] != "CRITICAL"
 
@@ -213,7 +188,6 @@ class TestDecisionUsabilityDimensions:
         )
         result = classify_decision_usability("DE", gov)
         fm = result["failure_modes"]
-        # Should have a governance tier failure mode
         tier_modes = [
             m for m in fm if "LOW_CONFIDENCE" in m["condition"]
         ]
@@ -233,7 +207,6 @@ class TestDecisionUsabilityDimensions:
         assert any(m["severity"] == "CRITICAL" for m in inversion_modes)
 
     def test_failure_modes_structure(self):
-        """Each failure mode must have condition, effect, severity."""
         from backend.eligibility import classify_decision_usability
         gov = self._make_governance(
             tier="LOW_CONFIDENCE", ranking=False, comparable=False,
@@ -246,7 +219,6 @@ class TestDecisionUsabilityDimensions:
             assert fm["severity"] in ("WARNING", "ERROR", "CRITICAL")
 
     def test_dimensions_hierarchy_ranking_requires_policy(self):
-        """ranking=True implies policy_design=True (hierarchy)."""
         from backend.eligibility import classify_decision_usability
         gov = self._make_governance()
         result = classify_decision_usability("DE", gov)
@@ -257,14 +229,7 @@ class TestDecisionUsabilityDimensions:
             assert dims["stress_testing"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: FAILURE VISIBILITY ENFORCEMENT
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestFailureVisibilityEnforcement:
-    """Tests that failure_visibility.py is wired into export."""
-
     def test_build_visibility_block_basic(self):
         from backend.failure_visibility import build_visibility_block
         result = build_visibility_block("DE")
@@ -334,9 +299,7 @@ class TestFailureVisibilityEnforcement:
         assert result["final_class"] == "INVALID_FOR_COMPARISON"
 
     def test_export_snapshot_includes_visibility(self):
-        """build_country_json must include failure_visibility key."""
         from backend.export_snapshot import build_country_json
-        # Use valid EU-27 scores
         all_scores = {
             ax: {"DE": 0.5} for ax in range(1, 7)
         }
@@ -359,13 +322,8 @@ class TestFailureVisibilityEnforcement:
         assert result["exclude_from_ranking"] is True
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 7: INVARIANT EXPANSION
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestInvariantExpansion:
-    """Tests for new invariant types: FAILURE_VISIBILITY, AUTHORITY_CONSISTENCY."""
+    """Tests for the FAILURE_VISIBILITY and AUTHORITY_CONSISTENCY invariant types."""
 
     def test_invariant_type_failure_visibility_exists(self):
         from backend.invariants import InvariantType
@@ -404,12 +362,9 @@ class TestInvariantExpansion:
         assert len(INVARIANT_REGISTRY) == 47
 
     def test_fv001_fires_when_block_empty(self):
-        """FV-001: visibility block present but empty → no violation.
-        FV-001 fires when block is None (only in export context via explicit passing).
-        """
+        """FV-001 fires only when the block is None. An empty dict does not trigger it."""
         from backend.invariants import check_failure_visibility_invariants
         result = check_failure_visibility_invariants("DE", visibility_block=None)
-        # Should fire FV-001
         assert len(result) >= 1
         assert result[0]["invariant_id"] == "FV-001"
         assert result[0]["severity"] == "CRITICAL"
@@ -476,7 +431,7 @@ class TestInvariantExpansion:
             "authority_conflicts": [],
             "weighted_alignment_score": {
                 "weight_composition": {
-                    "STRUCTURAL": 0.5,  # Wrong! Should be 1.0
+                    "STRUCTURAL": 0.5,  # should be 1.0
                     "HIGH_CONFIDENCE": 0.7,
                     "SUPPORTING": 0.4,
                 }
@@ -507,7 +462,6 @@ class TestInvariantExpansion:
         assert len(auth002) == 0
 
     def test_assess_country_invariants_with_visibility_block(self):
-        """assess_country_invariants includes FV checks when block provided."""
         from backend.invariants import assess_country_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.3, 4: 0.6, 5: 0.45, 6: 0.35}
         gov = {
@@ -529,7 +483,6 @@ class TestInvariantExpansion:
         assert result["n_violations"] == 0
 
     def test_assess_country_invariants_backward_compatible_no_visibility(self):
-        """assess_country_invariants without visibility_block is backward-compatible."""
         from backend.invariants import assess_country_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.6, 4: 0.5, 5: 0.45, 6: 0.55}
         gov = {
@@ -550,11 +503,10 @@ class TestInvariantExpansion:
             ],
         }
         result = assess_country_invariants("DE", scores, gov)
-        # Should still work without visibility_block — no FV violations
+        # FV checks only run when a visibility block is passed.
         assert result["n_violations"] == 0
 
     def test_assess_country_invariants_with_authority_conflicts(self):
-        """Authority invariants fire when alignment has conflicts."""
         from backend.invariants import assess_country_invariants
         scores = {1: 0.4, 2: 0.5, 3: 0.6, 4: 0.5, 5: 0.45, 6: 0.55}
         gov = {
@@ -601,11 +553,6 @@ class TestInvariantExpansion:
         )
         auth = [v for v in result["violations"] if v["invariant_id"] == "AUTH-001"]
         assert len(auth) >= 1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 8: EXPORT HONESTY HARDENING
-# ═══════════════════════════════════════════════════════════════════════════
 
 
 class TestExportHonestyHardening:
@@ -669,30 +616,19 @@ class TestExportHonestyHardening:
         assert "policy_usability_class" in de_row[0]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# CROSS-CUTTING: INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestInstitutionalizationIntegration:
-    """Cross-module integration tests for the institutionalization pass."""
-
     def test_full_pipeline_country_de(self):
-        """Full pipeline for a clean country produces all layers."""
         from backend.export_snapshot import build_country_json
         all_scores = {ax: {"DE": 0.5} for ax in range(1, 7)}
         result = build_country_json("DE", all_scores, "v1.0", 2024, "2022-2024")
 
-        # Composite computed
         assert result["isi_composite"] is not None
 
-        # Governance present
         assert result["governance"]["governance_tier"] in (
             "FULLY_COMPARABLE", "PARTIALLY_COMPARABLE",
             "LOW_CONFIDENCE", "NON_COMPARABLE",
         )
 
-        # Decision usability with dimensions
         usab = result["decision_usability"]
         assert usab["decision_usability_class"] in (
             "TRUSTED_COMPARABLE", "CONDITIONALLY_USABLE",
@@ -701,7 +637,6 @@ class TestInstitutionalizationIntegration:
         assert isinstance(usab["decision_usability_dimensions"], dict)
         assert isinstance(usab["failure_modes"], list)
 
-        # Failure visibility present
         vis = result["failure_visibility"]
         assert vis["trust_level"] in (
             "STRUCTURALLY_SOUND", "USE_WITH_DOCUMENTED_CAVEATS",
@@ -709,25 +644,21 @@ class TestInstitutionalizationIntegration:
         )
 
     def test_full_pipeline_non_comparable_country(self):
-        """Non-comparable country gets appropriate visibility."""
         from backend.export_snapshot import build_country_json
-        # Give a country known to be producer-inverted
         all_scores = {ax: {"US": 0.1} for ax in range(1, 7)}
         result = build_country_json("US", all_scores, "v1.0", 2024, "2022-2024")
 
-        # US has 3 inverted axes → NON_COMPARABLE
+        # US has 3 producer-inverted axes, which makes it NON_COMPARABLE.
         gov = result["governance"]
         assert gov["governance_tier"] == "NON_COMPARABLE"
         assert gov["ranking_eligible"] is False
 
-        # Decision usability should reflect this
         usab = result["decision_usability"]
         dims = usab.get("decision_usability_dimensions", {})
         if dims:
             assert dims.get("ranking") is False
 
     def test_authority_hierarchy_weights_are_correct(self):
-        """Verify the mathematical hierarchy is respected."""
         from backend.external_validation import AUTHORITY_WEIGHTS
         w = AUTHORITY_WEIGHTS
         assert w["STRUCTURAL"] > w["HIGH_CONFIDENCE"] > w["SUPPORTING"]
@@ -736,7 +667,6 @@ class TestInstitutionalizationIntegration:
         assert w["SUPPORTING"] > 0.0
 
     def test_all_benchmark_entries_structurally_valid(self):
-        """Every benchmark entry has all required fields."""
         from backend.benchmark_registry import get_benchmark_registry
         required = {
             "benchmark_id", "name", "data_source",
@@ -751,7 +681,6 @@ class TestInstitutionalizationIntegration:
                 )
 
     def test_invariant_types_cover_all_registry_entries(self):
-        """Every invariant in registry has a valid type."""
         from backend.invariants import INVARIANT_REGISTRY, VALID_INVARIANT_TYPES
         for entry in INVARIANT_REGISTRY:
             assert entry["type"] in VALID_INVARIANT_TYPES, (
@@ -777,7 +706,6 @@ class TestInstitutionalizationIntegration:
             )
 
     def test_failure_modes_severity_values(self):
-        """All failure mode severities must be valid."""
         from backend.eligibility import _compute_failure_modes
         modes = _compute_failure_modes(
             usability_class="STRUCTURALLY_LIMITED",

@@ -1,21 +1,5 @@
-"""
-tests.test_final_hardening — Tests for Final Adversarial Hardening Pass
-
-Covers:
-    SECTION 1: construct_enforcement.py — construct validity enforcement
-    SECTION 2: benchmark_mapping_audit.py — benchmark mapping validity
-    SECTION 3: alignment_sensitivity.py — alignment robustness testing
-    SECTION 4: snapshot_diff.py — policy impact assessment
-    SECTION 5: failure_visibility.py — usability hardening + visibility
-    SECTION 6: failure_visibility.py — anti-bullshit layer
-    Integration: invariants.py — new CE-INV invariants
-
-Test discipline:
-    - Every function is tested for expected and edge-case inputs.
-    - Every classification boundary is tested.
-    - All new invariant IDs are exercised.
-    - All downgrade rules are verified.
-"""
+"""Tests for construct enforcement, benchmark mapping audit, alignment
+sensitivity, policy impact, failure visibility and the CE-INV invariants."""
 
 from __future__ import annotations
 
@@ -23,14 +7,7 @@ import pytest
 from typing import Any
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 1: CONSTRUCT ENFORCEMENT TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestConstructValidityClass:
-    """Tests for ConstructValidityClass enum."""
-
     def test_valid_classes_exist(self):
         from backend.construct_enforcement import ConstructValidityClass
         assert ConstructValidityClass.VALID == "CONSTRUCT_VALID"
@@ -46,8 +23,6 @@ class TestConstructValidityClass:
 
 
 class TestEnforceConstructValidity:
-    """Tests for enforce_construct_validity()."""
-
     def test_full_data_no_proxy_is_valid(self):
         from backend.construct_enforcement import enforce_construct_validity
         result = enforce_construct_validity(
@@ -87,7 +62,7 @@ class TestEnforceConstructValidity:
         assert "CE-002" in result["applied_rules"]
 
     def test_proxy_without_alignment_degrades(self):
-        """CE-003: proxy without alignment → DEGRADED (for non-Axis 6 proxies)."""
+        """CE-003 applies only to Axis 6, so an Axis 5 proxy is not forced to DEGRADED."""
         from backend.construct_enforcement import enforce_construct_validity
         result = enforce_construct_validity(
             axis_id=5,
@@ -95,7 +70,6 @@ class TestEnforceConstructValidity:
             is_proxy=True,
             external_alignment_class=None,
         )
-        # Proxy should trigger some rule
         assert result["construct_validity_class"] in (
             "CONSTRUCT_DEGRADED", "CONSTRUCT_VALID",
         )
@@ -126,10 +100,8 @@ class TestEnforceConstructValidity:
 
 
 class TestEnforceAllAxes:
-    """Tests for enforce_all_axes()."""
-
     def _make_readiness_matrix(self, overrides=None):
-        """Build a default readiness matrix for 6 axes."""
+        """Return a FULL_DATA matrix for axes 1-6; overrides maps axis_id to field updates."""
         matrix = []
         for ax_id in range(1, 7):
             entry = {
@@ -173,7 +145,7 @@ class TestEnforceAllAxes:
             3: {"readiness_level": "CONSTRUCT_SUBSTITUTION", "construct_substitution": True},
             4: {"readiness_level": "CONSTRUCT_SUBSTITUTION", "construct_substitution": True},
         })
-        # All substitutions with divergent alignment → INVALID
+        # Substitution plus DIVERGENT alignment makes each axis INVALID (CE-002).
         axis_alignment = {
             1: "DIVERGENT",
             2: "DIVERGENT",
@@ -181,14 +153,12 @@ class TestEnforceAllAxes:
             4: "DIVERGENT",
         }
         result = enforce_all_axes(matrix, axis_alignment)
-        # 4 invalid axes → fewer than 3 valid → blocked
+        # 4 invalid axes leave 2 valid, below the CE-004 minimum of 3.
         assert result["n_invalid"] >= 4
         assert not result["composite_producible"]
 
 
 class TestComputeConstructAdjustedComposite:
-    """Tests for compute_construct_adjusted_composite()."""
-
     def test_all_valid_returns_normal_mean(self):
         from backend.construct_enforcement import (
             enforce_all_axes,
@@ -226,8 +196,6 @@ class TestComputeConstructAdjustedComposite:
 
 
 class TestShouldExcludeFromRankingConstruct:
-    """Tests for should_exclude_from_ranking() in construct_enforcement."""
-
     def test_excluded_when_composite_blocked(self):
         from backend.construct_enforcement import should_exclude_from_ranking
         enforcement = {
@@ -259,14 +227,7 @@ class TestShouldExcludeFromRankingConstruct:
         assert not result["exclude_from_ranking"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 2: BENCHMARK MAPPING AUDIT TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestBenchmarkMappingAudit:
-    """Tests for benchmark_mapping_audit module."""
-
     def test_mapping_validity_classes_exist(self):
         from backend.benchmark_mapping_audit import MappingValidityClass
         assert MappingValidityClass.VALID_MAPPING == "VALID_MAPPING"
@@ -297,8 +258,6 @@ class TestBenchmarkMappingAudit:
 
 
 class TestValidateBenchmarkMapping:
-    """Tests for validate_benchmark_mapping()."""
-
     def test_valid_mapping_returns_valid(self):
         from backend.benchmark_mapping_audit import validate_benchmark_mapping
         result = validate_benchmark_mapping("EXT_COMTRADE_XVAL")
@@ -317,8 +276,6 @@ class TestValidateBenchmarkMapping:
 
 
 class TestValidateAllMappings:
-    """Tests for validate_all_mappings()."""
-
     def test_returns_all_benchmarks(self):
         from backend.benchmark_mapping_audit import (
             validate_all_mappings, BENCHMARK_MAPPING_AUDIT,
@@ -328,12 +285,9 @@ class TestValidateAllMappings:
 
 
 class TestShouldDowngradeAlignment:
-    """Tests for should_downgrade_alignment()."""
-
     def test_invalid_mapping_forces_incomparable(self):
-        """INVALID_MAPPING → force STRUCTURALLY_INCOMPARABLE."""
         from backend.benchmark_mapping_audit import should_downgrade_alignment
-        # BIS_CBS is WEAK, not INVALID, so it should downgrade STRONGLY to WEAKLY
+        # No audited benchmark is INVALID_MAPPING, so this checks the WEAK EXT_BIS_CBS downgrade.
         result = should_downgrade_alignment(
             benchmark_id="EXT_BIS_CBS",
             raw_alignment_class="STRONGLY_ALIGNED",
@@ -377,14 +331,7 @@ class TestShouldDowngradeAlignment:
         assert result["adjusted_alignment_class"] == "STRUCTURALLY_INCOMPARABLE"
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 3: ALIGNMENT SENSITIVITY TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestAlignmentStabilityClass:
-    """Tests for AlignmentStabilityClass."""
-
     def test_classes_exist(self):
         from backend.alignment_sensitivity import AlignmentStabilityClass
         assert AlignmentStabilityClass.STABLE == "ALIGNMENT_STABLE"
@@ -394,8 +341,6 @@ class TestAlignmentStabilityClass:
 
 
 class TestRunAlignmentSensitivity:
-    """Tests for run_alignment_sensitivity()."""
-
     def test_no_benchmarks_returns_not_assessed(self):
         from backend.alignment_sensitivity import run_alignment_sensitivity
         result = run_alignment_sensitivity(
@@ -408,7 +353,6 @@ class TestRunAlignmentSensitivity:
         assert result["stability_class"] == "ALIGNMENT_SENSITIVITY_NOT_ASSESSED"
 
     def test_deterministic_output(self):
-        """Sensitivity analysis must be deterministic (no random)."""
         from backend.alignment_sensitivity import run_alignment_sensitivity
         scores = {1: 0.5, 2: 0.6, 3: 0.4, 4: 0.3, 5: 0.7, 6: 0.5}
         benchmarks = [
@@ -441,8 +385,6 @@ class TestRunAlignmentSensitivity:
 
 
 class TestShouldDowngradeForInstability:
-    """Tests for should_downgrade_for_instability()."""
-
     def test_unstable_forces_downgrade(self):
         from backend.alignment_sensitivity import should_downgrade_for_instability
         result = should_downgrade_for_instability({
@@ -467,14 +409,7 @@ class TestShouldDowngradeForInstability:
         assert not result["downgrade_required"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 4: POLICY IMPACT ASSESSMENT TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestPolicyImpactClass:
-    """Tests for PolicyImpactClass."""
-
     def test_classes_exist(self):
         from backend.snapshot_diff import PolicyImpactClass
         assert PolicyImpactClass.NO_IMPACT == "NO_IMPACT"
@@ -488,8 +423,6 @@ class TestPolicyImpactClass:
 
 
 class TestAssessCountryPolicyImpact:
-    """Tests for assess_country_policy_impact()."""
-
     def test_unchanged_is_no_impact(self):
         from backend.snapshot_diff import assess_country_policy_impact
         diff = {
@@ -604,8 +537,6 @@ class TestAssessCountryPolicyImpact:
 
 
 class TestAssessPolicyImpact:
-    """Tests for assess_policy_impact() (global)."""
-
     def test_empty_diff_returns_no_impact(self):
         from backend.snapshot_diff import assess_policy_impact
         diff_result = {"per_country": {}}
@@ -680,14 +611,7 @@ class TestAssessPolicyImpact:
         assert "honesty_note" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION 5 & 6: FAILURE VISIBILITY TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestFlagSeverity:
-    """Tests for FlagSeverity and flag construction."""
-
     def test_severity_levels(self):
         from backend.failure_visibility import FlagSeverity
         assert FlagSeverity.INFO == "INFO"
@@ -701,8 +625,6 @@ class TestFlagSeverity:
 
 
 class TestCollectValidityWarnings:
-    """Tests for collect_validity_warnings()."""
-
     def test_non_comparable_governance_is_critical(self):
         from backend.failure_visibility import collect_validity_warnings
         warnings = collect_validity_warnings(
@@ -759,8 +681,6 @@ class TestCollectValidityWarnings:
 
 
 class TestCollectConstructFlags:
-    """Tests for collect_construct_flags()."""
-
     def test_substitution_flagged(self):
         from backend.failure_visibility import collect_construct_flags
         flags = collect_construct_flags(
@@ -801,8 +721,6 @@ class TestCollectConstructFlags:
 
 
 class TestCollectAlignmentFlags:
-    """Tests for collect_alignment_flags()."""
-
     def test_divergent_alignment_is_error(self):
         from backend.failure_visibility import collect_alignment_flags
         flags = collect_alignment_flags(
@@ -839,8 +757,6 @@ class TestCollectAlignmentFlags:
 
 
 class TestCollectInvariantFlags:
-    """Tests for collect_invariant_flags()."""
-
     def test_converts_violations_to_flags(self):
         from backend.failure_visibility import collect_invariant_flags
         flags = collect_invariant_flags({
@@ -871,8 +787,6 @@ class TestCollectInvariantFlags:
 
 
 class TestBuildVisibilityBlock:
-    """Tests for build_visibility_block()."""
-
     def test_minimal_input_returns_sound(self):
         from backend.failure_visibility import build_visibility_block
         block = build_visibility_block("DE")
@@ -927,8 +841,6 @@ class TestBuildVisibilityBlock:
 
 
 class TestShouldDowngradeUsability:
-    """Tests for should_downgrade_usability()."""
-
     def test_critical_construct_downgrades_to_invalid(self):
         from backend.failure_visibility import (
             build_visibility_block,
@@ -1014,8 +926,6 @@ class TestShouldDowngradeUsability:
 
 
 class TestShouldExcludeFromRankingVisibility:
-    """Tests for should_exclude_from_ranking() in failure_visibility."""
-
     def test_do_not_use_excludes(self):
         from backend.failure_visibility import (
             build_visibility_block,
@@ -1038,14 +948,7 @@ class TestShouldExcludeFromRankingVisibility:
         assert not result["exclude_from_ranking"]
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# SECTION: INVARIANTS — NEW CE-INV INVARIANTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestInvariantRegistryHardening:
-    """Tests for new invariants in the registry."""
-
     def test_registry_has_construct_enforcement_invariants(self):
         from backend.invariants import INVARIANT_REGISTRY
         ce_inv_ids = [
@@ -1064,13 +967,10 @@ class TestInvariantRegistryHardening:
 
     def test_total_invariants_increased(self):
         from backend.invariants import INVARIANT_REGISTRY
-        # Had 17, added 4 → now 21
         assert len(INVARIANT_REGISTRY) >= 28
 
 
 class TestCheckConstructEnforcementInvariants:
-    """Tests for check_construct_enforcement_invariants()."""
-
     def test_ce_inv_001_invalid_construct_with_nonzero_weight(self):
         from backend.invariants import check_construct_enforcement_invariants
         violations = check_construct_enforcement_invariants(
@@ -1232,8 +1132,6 @@ class TestCheckConstructEnforcementInvariants:
 
 
 class TestAssessCountryInvariantsHardened:
-    """Tests that assess_country_invariants() accepts new parameters."""
-
     def test_accepts_construct_enforcement_parameter(self):
         from backend.invariants import assess_country_invariants
         result = assess_country_invariants(
@@ -1278,16 +1176,8 @@ class TestAssessCountryInvariantsHardened:
         assert "n_violations" in result
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# INTEGRATION TESTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-
 class TestEndToEndVisibilityPipeline:
-    """Integration tests for the full visibility pipeline."""
-
     def test_full_pipeline_produces_complete_block(self):
-        """Build a visibility block with all inputs and verify completeness."""
         from backend.failure_visibility import build_visibility_block
 
         block = build_visibility_block(
@@ -1335,7 +1225,6 @@ class TestEndToEndVisibilityPipeline:
         assert block["severity_summary"]["total_flags"] >= 0
 
     def test_worst_case_country_is_do_not_use(self):
-        """A country with everything wrong should be DO_NOT_USE."""
         from backend.failure_visibility import build_visibility_block
 
         block = build_visibility_block(
@@ -1375,7 +1264,6 @@ class TestEndToEndVisibilityPipeline:
         assert block["severity_summary"]["n_critical"] >= 3
 
     def test_clean_country_is_structurally_sound(self):
-        """A perfectly clean country should be STRUCTURALLY_SOUND."""
         from backend.failure_visibility import build_visibility_block
 
         block = build_visibility_block(
@@ -1403,8 +1291,6 @@ class TestEndToEndVisibilityPipeline:
 
 
 class TestModuleImports:
-    """Verify all new modules are importable."""
-
     def test_import_construct_enforcement(self):
         import backend.construct_enforcement
         assert hasattr(backend.construct_enforcement, "enforce_construct_validity")

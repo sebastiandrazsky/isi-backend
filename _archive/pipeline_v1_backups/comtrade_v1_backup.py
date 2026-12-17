@@ -1,21 +1,9 @@
 """
-pipeline.ingest.comtrade — UN Comtrade bilateral trade data ingestion.
+pipeline.ingest.comtrade: UN Comtrade bilateral trade data ingestion.
 
-Input:
-    data/raw/comtrade/ directory containing bulk download CSVs:
-        - comtrade_semiconductors_2022_2024.csv (tech)
-        - comtrade_critical_materials_2022_2024.csv (critical_inputs)
-        - comtrade_energy_fuels_2022_2024.csv (energy)
-
-UN Comtrade CSV schema (bulk download):
-    Classification, Year, Period, PeriodDesc, AggLevel,
-    IsLeaf, ReporterCode, ReporterISO, ReporterDesc,
-    PartnerCode, PartnerISO, PartnerDesc,
-    FlowCode, FlowDesc, CmdCode, CmdDesc,
-    QtyUnitCode, QtyUnitAbbr, Qty, AltQtyUnitCode,
-    AltQtyUnitAbbr, AltQty, NetWgt, GrossWgt,
-    Cifvalue, Fobvalue, PrimaryValue, LegacyEstimation,
-    IsReported
+Reads the bulk-download CSVs in data/raw/comtrade/ (one each for energy
+fuels, semiconductors and critical materials) and returns a BilateralDataset
+per reporter and axis with source="un_comtrade".
 
 Key fields:
     ReporterISO  = reporter country (ISO-3 alpha)
@@ -24,19 +12,8 @@ Key fields:
     CmdCode      = HS commodity code
     PrimaryValue = trade value in USD
 
-ISI perspective:
-    Import flows (FlowCode=M): reporter imports FROM partner
-    This gives bilateral import dependency.
-
-Parameterization:
-    Each axis uses different HS code sets:
-    - energy:          {2701, 2709, 2710, 2711, 2716}
-    - technology:      {8541, 8542}
-    - critical_inputs: {2504, 2602, 2605, 2610, 2611, 2612, 2614,
-                        2615, 2804, 2825, 2836, 2846, 7110, 8105, 8108}
-
-Output:
-    BilateralDataset per reporter/axis with source="un_comtrade"
+Only import flows (reporter imports from partner) are used, because the
+index measures bilateral import dependency.
 """
 
 from __future__ import annotations
@@ -64,11 +41,7 @@ from pipeline.normalize import (
 
 logger = logging.getLogger("pipeline.ingest.comtrade")
 
-# ---------------------------------------------------------------------------
-# Comtrade field names (case-insensitive lookup)
-# ---------------------------------------------------------------------------
-
-# Primary field names (Comtrade bulk CSV)
+# Comtrade bulk CSV field names, looked up case-insensitively.
 FLD_REPORTER_ISO = "ReporterISO"
 FLD_PARTNER_ISO = "PartnerISO"
 FLD_FLOW_CODE = "FlowCode"
@@ -78,17 +51,15 @@ FLD_YEAR = "Year"
 FLD_PRIMARY_VALUE = "PrimaryValue"
 FLD_CIF_VALUE = "Cifvalue"
 
-# Flow code for imports
+# Imports appear as "M" or as the numeric flow code "1".
 FLOW_IMPORTS = "M"
 FLOW_IMPORTS_NUMERIC = "1"
 
 
 def _resolve_comtrade_field(row: dict, field_name: str) -> str:
     """Case-insensitive field lookup for Comtrade CSVs."""
-    # Try exact match first
     if field_name in row:
         return row[field_name].strip()
-    # Try lowercase variants
     lower = field_name.lower()
     for key in row:
         if key.lower() == lower:
@@ -103,11 +74,9 @@ def _iso3_to_iso2(iso3: str) -> str | None:
 
     iso3_upper = iso3.upper()
 
-    # Direct mapping
     if iso3_upper in ISO3_TO_ISO2:
         return ISO3_TO_ISO2[iso3_upper]
 
-    # Already ISO-2?
     if len(iso3) == 2 and iso3.isalpha():
         return iso3.upper()
 
@@ -125,10 +94,6 @@ def _matches_hs_set(cmd_code: str, hs_codes: frozenset[str]) -> bool:
             return True
     return False
 
-
-# ---------------------------------------------------------------------------
-# Axis-specific configuration
-# ---------------------------------------------------------------------------
 
 AXIS_CONFIG = {
     "energy": {
@@ -148,10 +113,6 @@ AXIS_CONFIG = {
     },
 }
 
-
-# ---------------------------------------------------------------------------
-# Main ingestion function
-# ---------------------------------------------------------------------------
 
 def ingest_comtrade(
     reporter_iso2: str,
@@ -184,7 +145,6 @@ def ingest_comtrade(
     if hs_codes is None:
         hs_codes = cfg["hs_codes"]
 
-    # Convert reporter ISO-2 to ISO-3 for matching
     from pipeline.config import ISO2_TO_ISO3
     reporter_iso3 = ISO2_TO_ISO3.get(reporter_iso2, "")
 
@@ -228,13 +188,11 @@ def ingest_comtrade(
         for row in reader:
             stats["rows_read"] += 1
 
-            # Flow filter (imports only)
             flow_code = _resolve_comtrade_field(row, FLD_FLOW_CODE)
             if flow_code not in (FLOW_IMPORTS, FLOW_IMPORTS_NUMERIC):
                 stats["rows_flow_filtered"] += 1
                 continue
 
-            # Year filter
             year_str = _resolve_comtrade_field(row, FLD_YEAR)
             try:
                 year = int(year_str)
@@ -244,13 +202,11 @@ def ingest_comtrade(
                 stats["rows_year_filtered"] += 1
                 continue
 
-            # HS code filter
             cmd_code = _resolve_comtrade_field(row, FLD_CMD_CODE)
             if hs_codes and not _matches_hs_set(cmd_code, hs_codes):
                 stats["rows_hs_filtered"] += 1
                 continue
 
-            # Reporter match
             reporter_iso3_raw = _resolve_comtrade_field(row, FLD_REPORTER_ISO)
             rep_iso2 = _iso3_to_iso2(reporter_iso3_raw)
 
@@ -258,7 +214,6 @@ def ingest_comtrade(
                 stats["rows_reporter_mismatch"] += 1
                 continue
 
-            # Partner resolution
             partner_iso3_raw = _resolve_comtrade_field(row, FLD_PARTNER_ISO)
             partner_iso2 = _iso3_to_iso2(partner_iso3_raw)
 
@@ -266,11 +221,9 @@ def ingest_comtrade(
                 stats["rows_unmapped_partner"] += 1
                 continue
 
-            # Self-pair check
             if partner_iso2 == reporter_iso2:
                 continue
 
-            # Value extraction
             value_str = _resolve_comtrade_field(row, FLD_PRIMARY_VALUE)
             if not value_str:
                 value_str = _resolve_comtrade_field(row, FLD_CIF_VALUE)
@@ -283,7 +236,6 @@ def ingest_comtrade(
                 stats["rows_zero_negative"] += 1
                 continue
 
-            # Map HS code to sub-category
             sub_cat = map_hs_to_category(cmd_code, axis)
             cmd_desc = _resolve_comtrade_field(row, FLD_CMD_DESC)
 
@@ -310,20 +262,12 @@ def ingest_comtrade(
         )
         return None, stats
 
-    # ---------------------------------------------------------------------------
-    # Normalize
-    # ---------------------------------------------------------------------------
-
     normalized, norm_audit = normalize_records(
         raw_records,
         source="un_comtrade",
         axis=axis,
         reporter_filter=reporter_iso2,
     )
-
-    # ---------------------------------------------------------------------------
-    # Build BilateralDataset
-    # ---------------------------------------------------------------------------
 
     dataset = BilateralDataset(
         reporter=reporter_iso2,
