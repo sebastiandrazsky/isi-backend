@@ -1,7 +1,6 @@
 # Falsification Framework
 
 > **Module:** `backend/falsification.py`  
-> **Layer:** 2 of 4 — Institutional Upgrade  
 > **Status:** STRUCTURAL falsification operational, EMPIRICAL benchmarks defined but NOT integrated
 
 ---

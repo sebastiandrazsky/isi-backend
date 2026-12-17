@@ -1596,8 +1596,7 @@ def get_axis_calibration_notes() -> dict[int, dict[str, Any]]:
 
 
 # Supplementary metadata only. backend/eligibility.py decides eligibility
-# (classify_country, classify_decision_usability, classify_policy_usability);
-# see docs/AUTHORITY_UNIFICATION.md.
+# (classify_country, classify_decision_usability, classify_policy_usability).
 
 class EligibilityClass:
     """Supplementary eligibility label, kept for backward compatibility.

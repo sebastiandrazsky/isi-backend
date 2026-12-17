@@ -2,7 +2,6 @@
 
 > **Scope**: FastAPI backend serving pre-computed ISI snapshots.
 > **Posture**: Read-only data, no user accounts, no PII, no write-back.
-> **Last updated**: 2025-07-11 (NSA-finish phase)
 
 ---
 
@@ -120,7 +119,7 @@ Every value from the HTTP layer is adversarial until validated.
 
 ## 5. Invariants (Enforced by Tests)
 
-These properties are verified by the 283-test suite and CI pipeline:
+These properties are verified by the test suite and the CI pipeline:
 
 | # | Invariant | Enforcement |
 |---|---|---|
@@ -143,22 +142,22 @@ These properties are verified by the 283-test suite and CI pipeline:
 
 ## 6. CI Integrity Pipeline (`.github/workflows/integrity.yml`)
 
-Every push and PR triggers:
-1. **Ruff lint** — static analysis
-2. **Bandit** — security-focused static analysis
-3. **pip-audit** — known vulnerability scan of dependencies
-4. **Import smoke test** — verifies `backend.isi_api_v01` loads without error
-5. **Full test suite** — 283 tests
-6. **Snapshot integrity verification** — `verify_snapshot --methodology v1.0 --year 2024 --json`
-7. **Canonical JSON determinism** — re-serialize every snapshot JSON; diff must be empty
-8. **MANIFEST byte-level verification** — recompute SHA-256 of every file; compare to MANIFEST
-9. **HASH_SUMMARY verification** — recompute root hash; compare to HASH_SUMMARY
+Each push to main and each pull request against main runs these steps:
+1. Ruff, limited to syntax errors, invalid comparisons and undefined names (`E9,F63,F7,F82`)
+2. Bandit, skipping B104 and B110
+3. An import check of `backend.isi_api_v01`
+4. The full test suite
+5. `verify_snapshot --methodology v1.0 --year 2024 --json`
+6. A determinism check that re-serializes every snapshot JSON and fails on any difference
+7. A SHA-256 check of every file the v1.0/2024 snapshot's `MANIFEST.json` lists
+8. A recomputation of the snapshot hash, compared with `HASH_SUMMARY`
 
 ## 7. Residual Risk
 
 | Risk | Likelihood | Impact | Acceptance |
 |---|---|---|---|
 | TLS termination misconfiguration at Railway | Low | High | Accepted — outside application boundary |
-| Python runtime CVE | Low | High | Mitigated by pinned 3.11-slim + pip-audit in CI |
+| Python runtime CVE | Low | High | Partly mitigated by the python:3.11-slim base image |
+| Known vulnerabilities in starlette 0.41.3 | Present | Not assessed | Open; `make audit` reports them and CI does not run pip-audit |
 | Snapshot data quality (not correctness of source data) | N/A | N/A | Out of scope — this model covers integrity, not accuracy |
 | Side-channel timing attacks on cache | Very low | Low | Accepted — no secrets in cache lookup paths |

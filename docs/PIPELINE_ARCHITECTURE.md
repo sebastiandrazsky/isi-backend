@@ -136,7 +136,7 @@ Source API/File → ingest_*(reporter) → list[BilateralRecord]
 | `normalize_records(records, ...)`  | normalize.py    | All ingestion modules|
 | `validate_dataset(dataset)`       | validate.py     | orchestrator.py      |
 
-## 9. Consistency Guarantee (Task 12)
+## 9. Consistency Guarantee
 
 The test suite includes architectural invariant tests (`TestPipelineConsistencyGuarantee`)
 that prevent regression on all hardening work:

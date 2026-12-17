@@ -2,8 +2,6 @@
 
 > **Epistemic status**: THEORETICAL — derived from internal rules, data
 > architecture profile, and governance thresholds. NOT externally validated.
->
-> **Last updated**: Audit-grade hardening pass (Tasks 1.1–1.10).
 
 ---
 

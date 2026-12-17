@@ -1,6 +1,5 @@
 # ISI — True Limitations
 
-**Version**: Post–real-data integration hardening pass
 **Date**: 2026-03
 **Purpose**: Honest, complete enumeration of what ISI cannot do.
 No marketing language. No hedging. No aspirational claims.

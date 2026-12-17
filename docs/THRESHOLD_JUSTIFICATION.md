@@ -1,15 +1,14 @@
 # Threshold Justification Registry
 
 > **Module:** `backend/threshold_registry.py`  
-> **Layer:** 1 of 4 — Institutional Upgrade  
-> **Status:** COMPLETE — 27 thresholds registered, 0 empirically calibrated
+> **Status:** COMPLETE — 31 thresholds registered, 0 empirically calibrated
 
 ---
 
 ## Purpose
 
 Every numerical threshold in ISI now has a machine-readable justification.  
-An institutional reviewer (BIS/ECB/IMF level) can query:
+A reviewer can query:
 
 1. **Why this value?** → `justification` field  
 2. **What if it's wrong?** → `risk_if_misspecified`, `risk_level`, `breakpoints`  
@@ -51,8 +50,9 @@ Each entry contains:
 
 ### Honesty Note
 
-ISI currently has **zero purely empirical thresholds**. All thresholds are
-heuristic or structural. This is explicitly stated in the registry and tested:
+ISI currently has **zero purely empirical thresholds**. Of the 31, 11 are
+semi-empirical, 13 heuristic and 7 structural. This is explicitly stated in
+the registry and tested:
 
 ```python
 def test_no_empirical_thresholds(self):
