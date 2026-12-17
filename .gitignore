@@ -7,3 +7,6 @@ data/processed/
 
 # Audit artifacts (generated)
 docs/audit/
+
+# macOS
+.DS_Store
