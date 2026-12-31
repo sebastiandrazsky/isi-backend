@@ -2,7 +2,7 @@
 
 Data pipelines and a read-only HTTP API for the International Sovereignty Index (ISI). For each EU-27 country, the index measures how concentrated its foreign partners are on six axes: finance (foreign creditors), energy, technology (semiconductors), defense equipment, critical raw materials and freight logistics. A score near 0 means imports or holdings are spread over many partners. A score of 1 means a single partner accounts for all of them.
 
-The scores for reference year 2024 are committed next to the code. Composites run from 0.236 for France to 0.517 for Malta. The dashboard that reads this API is [isi-frontend](https://github.com/sebastiandrazsky/isi-frontend). The repository is archived.
+The scores for reference year 2024 are committed next to the code. Composites run from 0.236 for France to 0.517 for Malta. The dashboard that reads this API is at [isi.internationalsovereignty.org](https://isi.internationalsovereignty.org). The repository is archived.
 
 ## Install
 
